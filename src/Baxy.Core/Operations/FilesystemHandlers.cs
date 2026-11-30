@@ -74,6 +74,13 @@ internal sealed class FilesystemHandler(string operation, IFilesystemProvider pr
         try
         {
             JsonElement arguments = invocation.Arguments;
+            // FILE1 (VIVO25 nº 7): a file or folder made at a name alone is made where the person never said (their
+            // home); refused before any effect, with the folders the tool takes.
+            if (operation is "file.write" or "filesystem.create.directory"
+                && OptionalString(arguments, "expectedSha256") is null
+                && _provider.RefusalForNoFolder(
+                    RequiredString(arguments, "path"), operation, OptionalBoolean(arguments, "append")) is { } refusal)
+                throw refusal;
             JsonElement result = operation switch
             {
                 "backup.create" => VerifiedBackup(_provider.CreateBackup(

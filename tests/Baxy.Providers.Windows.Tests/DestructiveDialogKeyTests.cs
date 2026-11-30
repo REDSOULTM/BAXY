@@ -108,6 +108,56 @@ public sealed class DestructiveDialogKeyTests
         });
     }
 
+    // GUA7 (RVT1 G2, G5): Enter on the focused «No guardar» of «¿Quieres guardar los cambios…?» (words that name no
+    // loss) went straight; in the dialog an application answered BAXY's own close with (AskedOnCloseDialogs) Enter
+    // presses one of its buttons, and waited for the yes as a click on it does, whatever the focus. SEG1 (RVG14 N1), red
+    // on cand-166 with the yes: it pressed the focused button, which no question named; refused, it goes by its label.
+    [TestCase("No guardar", true, true)]
+    [TestCase("Guardar", true, true)]
+    [TestCase("Cancelar", true, true)]
+    [TestCase(null, true, true)]
+    [TestCase("No guardar", false, false)]
+    [TestCase("Guardar", false, false)]
+    public void EnterOnTheDiscardOfTheDialogBaxysCloseProvokedIsRefused(string? focused, bool askedOnClose, bool refused)
+    {
+        Pressed pressed = PressInDialog(
+            "Bloc de notas",
+            [("Text", "¿Quieres guardar los cambios en Sin título?"), ("Button", "Guardar"), ("Button", "No guardar"),
+                ("Button", "Cancelar")],
+            """{"key":"enter"}""",
+            focused is null ? """{"ok":false,"error":"focus_not_found"}""" : Focus("Button", focused),
+            askedOnClose: askedOnClose);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(pressed.Response.ErrorCode == "dialog_press_unnamed", Is.EqualTo(refused));
+            Assert.That(pressed.Keys, Is.EqualTo(refused ? 0 : 1));
+        });
+    }
+
+    // SEG1 (RVG14 N1), red on cand-166: asked, the person's yes let the key go and it pressed whatever button had the
+    // focus or was the default one («No guardar»), which the question never named. Refused before the yes.
+    [TestCase("No guardar")]
+    [TestCase("Guardar")]
+    [TestCase(null)]
+    public void NoYesLetsAKeyPressAButtonOfTheDialogBaxysCloseProvoked(string? focused)
+    {
+        Pressed pressed = PressInDialog(
+            "Bloc de notas",
+            [("Text", "¿Quieres guardar los cambios en Sin título?"), ("Button", "Guardar"), ("Button", "No guardar"),
+                ("Button", "Cancelar")],
+            """{"key":"enter"}""",
+            focused is null ? """{"ok":false,"error":"focus_not_found"}""" : Focus("Button", focused),
+            confirm: true,
+            askedOnClose: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(pressed.Keys, Is.Zero);
+            Assert.That(pressed.Response.ErrorCode, Is.EqualTo("dialog_press_unnamed"));
+        });
+    }
+
     // Enter in a text field of an ordinary window (no dialog) whose fields hold no text: goes, and no look of the window
     // is taken for it (only its focus and, for an undeclared Enter, whether a field holds text).
     [TestCase("""{"key":"enter"}""")]
@@ -180,11 +230,14 @@ public sealed class DestructiveDialogKeyTests
         string focus,
         bool confirm = false,
         bool owned = true,
-        string held = """{"ok":true,"held":false}""")
+        string held = """{"ok":true,"held":false}""",
+        bool askedOnClose = false)
     {
         nint owner = CreateWindowEx(0x08000080, "STATIC", "BAXY key dialog fixture owner", 0x90000000u, -31000, -31000, 400, 300, 0, 0, 0, 0);
         nint dialog = CreateWindowEx(0x08000080, "STATIC", title, 0x90000000u, -31000, -31000, 300, 120, owned ? owner : 0, 0, 0, 0);
         Assert.That(owner != 0 && dialog != 0, Is.True, $"CreateWindowEx failed: {Marshal.GetLastPInvokeError()}");
+        if (askedOnClose)
+            AskedOnCloseDialogs.Add(dialog, Environment.ProcessId);
         try
         {
             string controls = string.Join(",", shown.Select((control, k) =>
@@ -215,6 +268,7 @@ public sealed class DestructiveDialogKeyTests
         }
         finally
         {
+            AskedOnCloseDialogs.Forget(dialog);
             _ = DestroyWindow(dialog);
             _ = DestroyWindow(owner);
         }
@@ -269,19 +323,24 @@ public sealed class DestructiveDialogKeyTests
         }
     }
 
-    // The provider: its preflight is the real adapter's; pressing is counted, nothing is sent.
+    // The provider: its preflight is the real adapter's, and so is its refusal before acting (SEG1: the unnamed press of
+    // a kept dialog, the first thing its InvokeAsync does, as its PreflightAsync does; SEG6, RVS4 N-7: read through that
+    // real path); pressing is counted, nothing is sent.
     private sealed class Keys(WindowsDesktopInteractionAdapter adapter) : IExternalCapabilityProvider
     {
         public int Count { get; private set; }
 
-        public ValueTask<ExternalCapabilityReceipt> InvokeAsync(
+        public async ValueTask<ExternalCapabilityReceipt> InvokeAsync(
             string operation,
             JsonElement arguments,
             CancellationToken cancellationToken)
         {
+            if (await adapter.PreflightAsync(operation, arguments, cancellationToken).ConfigureAwait(false) is
+                { ErrorCode: WindowsDesktopInteractionAdapter.UnnamedDialogPressError } refused)
+                return refused;
             Count++;
-            return ValueTask.FromResult(ExternalJson.Success(
-                operation, JsonDocument.Parse("""{"version":1,"accepted":2}""").RootElement.Clone(), effectObserved: true));
+            return ExternalJson.Success(
+                operation, JsonDocument.Parse("""{"version":1,"accepted":2}""").RootElement.Clone(), effectObserved: true);
         }
 
         public ValueTask<ExternalCapabilityReceipt?> PreflightAsync(

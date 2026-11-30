@@ -28,7 +28,8 @@ class _Vad:
         pass
 
     def marks(self, block, settle: bool = False) -> np.ndarray:
-        return np.ones(len(block), bool)
+        self.first = np.ones(len(block), bool)  # Vad.first: the same at SPEECH_FIRST_P
+        return self.first
 
 
 def test_not_enough_memory_says_its_figures_as_before() -> None:

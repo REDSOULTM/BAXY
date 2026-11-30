@@ -99,7 +99,8 @@ internal sealed class NamedBrowserAdapter : IExternalOperationAdapter, IDisposab
                 WebBrowserAdapter.SharedBrowserProfile(_dataRoot, browser), executable);
             _browsers.Add(browser, session);
         }
-        _sessionContext?.Activate(session);
+        // NAV2 (RVQ21, aviso 6): the session becomes the active one only when the navigation arrives (below); one that
+        // fails with no page opened leaves the active one as it was (NAV3: one that opened a page, Failed below).
         CdpNavigationResult navigation;
         try
         {
@@ -126,14 +127,25 @@ internal sealed class NamedBrowserAdapter : IExternalOperationAdapter, IDisposab
             return effectBoundary.Failure(operation, family + "_cdp_unavailable");
         }
         if (!navigation.Verified)
-            return effectBoundary.Failure(
-                operation, navigation.ErrorCode, navigation.EffectObserved);
+            return Failed(navigation.ErrorCode);
         string? executablePath = session.ObservedExecutablePath;
         if (executablePath is null)
-            return effectBoundary.Failure(operation, "named_browser_identity_not_verified", navigation.EffectObserved);
+            return Failed("named_browser_identity_not_verified");
+        // NAV1: the site's own block page for automated requests is no arrival at what was asked.
+        // NAV3 (RVS45, B1): what a later navigation with no browser is held to is the address asked of it, not the page the
+        // site put in front: that address asked again goes to the person's default browser.
+        if (Uri.TryCreate(navigation.FinalUrl, UriKind.Absolute, out Uri? blocked) && UserBrowserSurface.IsBlockPage(target, blocked))
+        {
+            _sessionContext?.Activate(session, target);
+            return UserBrowserSurface.BlockedPage(operation, browser, family, target, blocked,
+                DefaultToTell(browser, _userBrowser?.Resolve()));
+        }
         if (!Uri.TryCreate(navigation.FinalUrl, UriKind.Absolute, out Uri? final)
             || !DestinationMatches(target, final))
-            return effectBoundary.Failure(operation, "named_browser_destination_not_verified", navigation.EffectObserved);
+            return Failed("named_browser_destination_not_verified");
+        // NAV2 (aviso 3): the page it arrived at is what a later navigation with no browser is held to; NAV3 (B1): by the
+        // address asked, which a page that adds parameters of its own no longer hides.
+        _sessionContext?.Activate(session, target);
         return ExternalJson.Success(operation, ExternalJson.Create(writer =>
         {
             writer.WriteStartObject(); writer.WriteNumber("version", 1);
@@ -144,6 +156,16 @@ internal sealed class NamedBrowserAdapter : IExternalOperationAdapter, IDisposab
             writer.WriteString("authority", family + "_cdp_url_postread");
             writer.WriteEndObject();
         }), navigation.EffectObserved);
+
+        // NAV3 (RVS45, B2: a failure that had opened a page —a consent page in front of the site— left the reads on the
+        // browser before, the person's own: E016 again): the page it shows is what is read next, and no page is kept for
+        // a later navigation with no browser.
+        ExternalCapabilityReceipt Failed(string code)
+        {
+            if (navigation.EffectObserved)
+                _sessionContext?.Activate(session);
+            return effectBoundary.Failure(operation, code, navigation.EffectObserved);
+        }
     }
 
     public void Dispose()
@@ -155,6 +177,12 @@ internal sealed class NamedBrowserAdapter : IExternalOperationAdapter, IDisposab
         }
         _browsers.Clear();
     }
+
+    // NAV4 (b1): the default browser a block receipt of the browser asked for tells, when it is another one. NAV4B
+    // (RVQ32): the browser asked for, not its family: Opera GX asked with Opera GX the default one would be told «it is
+    // Opera GX, not opera», of the browser the block page had just opened in.
+    internal static string? DefaultToTell(string browser, UserBrowserIdentity? person) =>
+        person is not null && person.Family != browser ? person.DisplayName : null;
 
     internal static bool DestinationMatches(Uri requested, Uri observed)
     {

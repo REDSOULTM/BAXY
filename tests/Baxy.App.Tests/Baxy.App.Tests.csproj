@@ -14,6 +14,8 @@
     <PackageReference Include="NUnit" />
     <PackageReference Include="NUnit3TestAdapter" />
     <ProjectReference Include="..\..\src\Baxy.App\Baxy.App.csproj" />
+    <!-- GUA9: the dialog's chain (DialogChainTests) runs the Core's own handlers under the kernel. -->
+    <ProjectReference Include="..\..\src\Baxy.Core\Baxy.Core.csproj" />
     <ProjectReference Include="..\Baxy.GuardOracle\Baxy.GuardOracle.csproj" />
   </ItemGroup>
   <ItemGroup>

@@ -95,6 +95,39 @@ public sealed class MindSidecarClientTests
         });
     }
 
+    // PEQ1 (grupo 24: a real session's mind was relaunched, 15 s with none, because the conversation's export after a
+    // turn came late behind the mind's own voice work): an export is a read of what the mind holds; one that comes late
+    // is a conversation kept as it last was, not a dead mind, and the turn after it still goes.
+    [Test]
+    public async Task AnExportThatComesLateIsNotADeadMind()
+    {
+        using var fake = new FakeMind();
+        fake.Script(new JsonObject { ["hold"] = new JsonObject { ["session.export"] = "go" } });
+        await using MindSidecarClient mind = await FakeMind.StartClientAsync();
+        string? seconds = Environment.GetEnvironmentVariable(MindSidecarClient.TurnSecondsVariable);
+        JsonArray? exported;
+        try
+        {
+            Environment.SetEnvironmentVariable(MindSidecarClient.TurnSecondsVariable, "1");
+            exported = await mind.SessionExportAsync(CancellationToken.None);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(MindSidecarClient.TurnSecondsVariable, seconds);
+        }
+
+        bool ready = mind.IsReady;
+        fake.Open("go");
+        MindStep? step = await mind.DecideAsync("hola", null, CancellationToken.None);
+        Assert.Multiple(() =>
+        {
+            Assert.That(exported, Is.Null);
+            Assert.That(ready, Is.True, "a late export was taken for a dead mind");
+            Assert.That(step, Is.Not.Null, "the turn after the late export was lost");
+            Assert.That(MindSidecarClient.InvalidatesMind("request_io", "session.export"), Is.True);
+        });
+    }
+
     [Test]
     public void ATurnsRequestSaysHowLongTheWordsWereInTheApp()
     {
@@ -260,6 +293,38 @@ public sealed class MindSidecarClientTests
             Assert.That(UiLanguage.Current, Is.EqualTo("es"));
             Assert.That((string?)chosen["lang"], Is.EqualTo("es"));
             Assert.That((string?)started["lang"], Is.EqualTo("en"));
+        });
+    }
+
+    [Test]
+    public void CatalogConfigureSaysWhetherTheSameCallAgainAddsAnEffect()
+    {
+        // REPE1 (VIVO9 R6, fifteen reminders in one turn): the mind holds the same call again only for an operation the
+        // catalog says does the same thing once more (false); a step that adds says so, by its arguments where they decide,
+        // and a read or one with no effect to observe says nothing. The rest of each capability is as before.
+        Baxy.Contracts.OperationDescriptor[] capabilities = [.. ProductCatalog.ToolDescriptors.Select(static descriptor =>
+            ProductCatalog.CreateToolDescriptor(new OperationDefinition(descriptor)))];
+        JsonObject request = MindSidecarClient.CreateCatalogConfigureRequest(capabilities, null);
+        JsonObject Tool(string name) => request["capabilities"]!.AsArray().OfType<JsonObject>()
+            .Single(entry => (string?)entry["name"] == name);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Tool("schedule.alarms")["addsOnRepeat"]!.ToJsonString(), Is.EqualTo("false"));
+            Assert.That(Tool("input.scroll")["addsOnRepeat"]!.ToJsonString(), Is.EqualTo("true"));
+            Assert.That(Tool("app.open")["addsOnRepeat"]!.ToJsonString(),
+                Is.EqualTo("[{\"argument\":\"newDocument\",\"isTrue\":true}]"));
+            Assert.That(Tool("media.control")["addsOnRepeat"]!.ToJsonString(), Is.EqualTo(
+                "[{\"argument\":\"action\",\"is\":\"next\"},{\"argument\":\"action\",\"is\":\"previous\"}]"));
+            Assert.That(Tool("input.key.press")["addsOnRepeat"]!.ToJsonString(),
+                Is.EqualTo("[{\"argument\":\"consequence\",\"unnamed\":true}]"));
+            Assert.That(Tool("window.active").ContainsKey("addsOnRepeat"), Is.False);
+            Assert.That(Tool("ocr.read").ContainsKey("addsOnRepeat"), Is.False);
+            Assert.That(Tool("shell.command.run").ContainsKey("addsOnRepeat"), Is.False);
+            Assert.That(Tool("schedule.alarms").Select(static pair => pair.Key), Is.EqualTo(new[]
+            {
+                "name", "description", "argumentsSchema", "risk", "group", "confirms", "addsOnRepeat",
+            }));
         });
     }
 
@@ -638,27 +703,95 @@ public sealed class MindSidecarClientTests
         Assert.That(fake.LiveProcesses, Has.Count.EqualTo(1));
     }
 
-    // A model that stops advancing still fails at its window, as before.
+    // A model that stops advancing still fails at its window, as before. TIEMP1: the start is timed from the moment
+    // the mind reads its catalog (the window's start), not from the call: before it come the python's start and the
+    // hello, which a loaded machine stretches past the window (3 s since TIEMP1B: with 1 s, 2 of 10 loaded runs never
+    // reached the catalog in 8 starts; the window is also the handshake's) (a start that fails at its hello never asks the mind
+    // anything, and is tried again: that is not what is under test). After the window the App stops the mind (its stdin
+    // is closed and it is given 2 s to leave, LocalJsonlSidecarProcess.StopAsync) before the call returns: window + 2 s,
+    // measured 3.0-3.4 s with a 1 s window (0 of 10 loaded runs outside it). The model is held far longer than all that (HeldFor): a
+    // start that no longer gives up at its window returns only when the mind answers, HeldFor after the request.
+    // TIEMP1B: the test also has a floor. A start that ends at once (the mind dies, answers an error or refuses the
+    // catalog right after reading it) is also «started == false» and short, and would pass the ceiling without having
+    // kept any window: it must have taken at least the window less floorMargin. The only progress line the mind tells
+    // (every 0, count 1) is written by FakeMind after its hold (HeldFor), so none reaches the client before the close:
+    // the window is never given again (it would push the close later, never earlier) and the floor counts from the
+    // read; the test checks that no progress came (ModelAdvanced). The margin is the clock's start (the 10 ms poll of
+    // the mind's log, late under load). Its own ceiling (ownCeiling) and a cap on the loop make a hung product red in
+    // seconds instead of at the 45 min StartupCeiling.
     [Test]
     public async Task AStartWhoseModelStopsAdvancingFailsAtItsWindow()
     {
+        const int HeldFor = 20;
+        const int Attempts = 8;
+        var window = TimeSpan.FromSeconds(3);
+        var stopGrace = TimeSpan.FromSeconds(2);
+        var slack = TimeSpan.FromSeconds(2);
+        var floorMargin = TimeSpan.FromMilliseconds(200);
+        var ownCeiling = TimeSpan.FromSeconds(30);
+        var cap = ownCeiling + TimeSpan.FromSeconds(15);
         using var fake = new FakeMind();
         fake.Script(new JsonObject
         {
-            ["delay"] = new JsonObject { ["catalog.configure"] = 4 },
+            ["delay"] = new JsonObject { ["catalog.configure"] = HeldFor },
             ["progress"] = new JsonObject
             {
                 ["catalog.configure"] = new JsonObject { ["every"] = 0, ["count"] = 1 },
             },
         });
-        await using var mind = new MindSidecarClient();
-        var clock = System.Diagnostics.Stopwatch.StartNew();
 
-        bool started = await mind.TryStartAsync(
-            Task.FromResult(FakeMind.EmptyCatalog), TimeSpan.FromSeconds(1), CancellationToken.None);
+        TimeSpan? took = null;
+        bool started = true;
+        int advanced = 0;
+        for (int attempt = 1; attempt <= Attempts && took is null; attempt++)
+        {
+            int before = fake.Seen.Count(static seen => seen == "catalog.configure");
+            await using var mind = new MindSidecarClient();
+            advanced = 0;
+            mind.ModelAdvanced += () => Interlocked.Increment(ref advanced);
+            var hang = System.Diagnostics.Stopwatch.StartNew();
+            Task<bool> start = mind.TryStartAsync(
+                Task.FromResult(FakeMind.EmptyCatalog), window, CancellationToken.None, ownCeiling);
+            System.Diagnostics.Stopwatch? sinceRequest = null;
+            while (!start.IsCompleted)
+            {
+                if (hang.Elapsed > cap)
+                {
+                    Assert.Fail($"the start did not end in {cap.TotalSeconds:F0} s (its own ceiling is {ownCeiling.TotalSeconds:F0} s): the product hangs");
+                }
 
-        Assert.That(started, Is.False);
-        Assert.That(clock.Elapsed, Is.LessThan(TimeSpan.FromSeconds(3.5)));
+                if (sinceRequest is null && fake.Seen.Count(static seen => seen == "catalog.configure") > before)
+                {
+                    sinceRequest = System.Diagnostics.Stopwatch.StartNew();
+                }
+
+                await Task.WhenAny(start, Task.Delay(10));
+            }
+
+            started = await start;
+            if (sinceRequest is not null)
+            {
+                took = sinceRequest.Elapsed;
+            }
+
+            TestContext.Out.WriteLine(
+                $"TIEMP1: attempt {attempt}: " + (sinceRequest is null
+                    ? "the start ended before the mind read its catalog (hello past the window): tried again"
+                    : $"the start ended {sinceRequest.Elapsed.TotalMilliseconds:F0} ms after the mind read its catalog, "
+                        + $"{Volatile.Read(ref advanced)} progress told"));
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(took, Is.Not.Null, $"the mind did not read its catalog within its window in {Attempts} starts");
+            Assert.That(started, Is.False);
+            Assert.That(Volatile.Read(ref advanced), Is.Zero,
+                "a progress line reached the client before the close: the window was given again and the floor is not from the read");
+            Assert.That(took ?? TimeSpan.MaxValue, Is.GreaterThanOrEqualTo(window - floorMargin),
+                "the start ended before its window passed since the mind read its catalog (the mind failed at once?)");
+            Assert.That(took ?? TimeSpan.MaxValue, Is.LessThan(window + stopGrace + slack),
+                $"a start whose model says nothing outlived its window (held {HeldFor} s)");
+        });
     }
 
     // However long it keeps advancing, a start ends at its safety ceiling.

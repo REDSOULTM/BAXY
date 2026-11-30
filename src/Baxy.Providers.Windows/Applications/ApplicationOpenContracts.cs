@@ -136,13 +136,31 @@ public record ApplicationOpenResult(
     // uso-108 C12: unverified because a process of the launch ended on this crash code (0xC0000135), with nothing of it left.
     string? ExitedWithError = null,
     // Encargo 98: instead of the new document, the opening met this dialog of the application.
-    ApplicationDialogMet? DialogOpened = null);
+    ApplicationDialogMet? DialogOpened = null,
+    // APP2 (grupo 9): refused for no window identity, the address its Start entry is instead of a program (a game
+    // store's «steam://rungameid/N»); null for any other refusal.
+    string? EntryAddress = null,
+    // DEMA1: with no application of that name, how many entries of Windows' list of this PC's applications (shell:AppsFolder,
+    // Start's «All apps») it was looked for among; null when the provider did not look in that list.
+    int? ApplicationsSearched = null,
+    // CND1 (RVL21 D1): how many seconds before the failure that list was read (it is kept up to five minutes, and the last
+    // one read stands when a refresh does not answer); null when the provider says nothing of it.
+    int? CatalogAgeSeconds = null,
+    // APP2 (grupo 9): with no application of that name, the installed ones whose names have every word asked as a whole
+    // word (InstalledApplicationResolver.WithEveryWordOf), none of them opened.
+    IReadOnlyList<string>? WithEveryWord = null,
+    // NDOC1 (VIVO48: newDocument asked of an application that makes no documents): with NewDocumentNotCreated, the
+    // opening of the launch when its new process and its window were verified, read again at the end; null otherwise.
+    ApplicationOpenResult? OpenedWithoutDocument = null);
 
 /// <summary>Encargo 98: a dialog met by a new document's opening, and whether it was closed as its Cancel.</summary>
 public sealed record ApplicationDialogMet(string Title, bool Closed);
 
 /// <summary>Encargo 94: an installed application as a paste judges it (<see cref="IApplicationOpenProvider.InstalledFactsAsync"/>).</summary>
 public sealed record InstalledApplicationFacts(string Name, bool IsBrowser, IReadOnlyList<long>? Windows);
+
+// APP3 (RVT14 B1): a Start entry that is an address, by its installed name.
+public sealed record InstalledStartAddress(string Name, string Address);
 
 public interface IApplicationOpenProvider
 {
@@ -157,6 +175,14 @@ public interface IApplicationOpenProvider
     /// </summary>
     ValueTask<bool> OpensSystemToolAsync(string applicationId, CancellationToken cancellationToken) =>
         ValueTask.FromResult(false);
+
+    /// <summary>
+    /// APP3 (RVT14 B1): read only, nothing launched. The Start entry this name resolves to when it is an address and not a
+    /// program (a game store's launch address for one of its games): its name and that address. Null when it resolves to
+    /// none, it is a program, or the provider cannot tell.
+    /// </summary>
+    ValueTask<InstalledStartAddress?> StartAddressAsync(string applicationId, CancellationToken cancellationToken) =>
+        ValueTask.FromResult<InstalledStartAddress?>(null);
 
     /// <summary>
     /// Encargo 94: read only, nothing launched. The installed application this name resolves to: whether it is a web
@@ -192,7 +218,9 @@ public sealed record ApplicationInstalledResult(
     bool Verified,
     string? ErrorCode,
     string? InstalledVersion = null,
-    IReadOnlyList<string>? Candidates = null);
+    IReadOnlyList<string>? Candidates = null,
+    // APP2 (grupo 9): as app.open says them (ApplicationOpenResult.WithEveryWord).
+    IReadOnlyList<string>? WithEveryWord = null);
 
 public sealed record ApplicationWindowStatusResult(
     string RequestedName,

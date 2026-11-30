@@ -1,5 +1,5 @@
-"""R08 (A/B del banco de uso, 03-11): «para esta canción y pon otra» pasaba a la siguiente con el catálogo de d4bd y
-preguntaba «¿qué canción pongo?» con el de HEAD. En el turno aislado con el modelo real (encargo 33) la decisión está al
+"""R08 (A/B del banco de uso, 03-11): un pedido de quitar la canción que suena y poner otra, sin nombrarla, pasaba a la
+siguiente con el catálogo de d4bd y preguntaba «¿qué canción pongo?» con el de HEAD. En el turno aislado con el modelo real (encargo 33) la decisión está al
 borde (p del rival 0,35-0,49) y la voltea cualquier herramienta nueva: quitar client.deafen.set la devuelve, quitar
 client.channel.open también, quitar deafen y sus menciones no. Un ejemplo en media_control de otra canción sin nombrarla
 (next) la devuelve (8 de 8, p de preguntar 0,008) sin bajar G5 ni los vecinos de medios held-out."""

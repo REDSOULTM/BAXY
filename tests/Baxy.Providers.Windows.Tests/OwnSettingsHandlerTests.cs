@@ -145,6 +145,33 @@ public sealed class OwnSettingsHandlerTests
         });
     }
 
+    // AVIS5: the table the App reads before it opens a notice (OwnSettingDomain, the kernel's, ForeseenRefusal) is the one this
+    // handler refuses by: a value of a setting's domain is never answered invalid_arguments here, and one outside it always.
+    [Test]
+    public async Task TheKernelsDomainOfEachSettingIsTheOneTheHandlerRefusesBy()
+    {
+        Assert.That(ProductCatalog.TryGet(OwnSettingsHandler.Operation, out ProductOperationDescriptor? descriptor), Is.True);
+        IReadOnlyList<string> settings = descriptor!.ArgumentsSchema.Properties.Single(static p => p.Name == "setting").AllowedValues;
+        IReadOnlyList<string> values = descriptor.ArgumentsSchema.Properties.Single(static p => p.Name == "value").AllowedValues;
+        var wrong = new List<string>();
+        foreach (string setting in settings)
+        {
+            string[] taken = OwnSettingDomain.ValuesOf(setting)!;
+            foreach (string value in values)
+            {
+                using JsonDocument facts = JsonDocument.Parse(await Set(setting, value));
+                bool invalid = facts.RootElement.TryGetProperty("error", out JsonElement error)
+                    && error.GetString() == "invalid_arguments";
+                if (invalid == taken.Contains(value))
+                {
+                    wrong.Add(setting + "=" + value);
+                }
+            }
+        }
+
+        Assert.That(wrong, Is.Empty);
+    }
+
     // A setting BAXY does not have: with more settings than a refusal lists (OperationArgumentValidator.AllowedShown), the
     // nearest one it has (TPV1: Ajustes' other switches made them 18).
     [Test]

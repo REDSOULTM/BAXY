@@ -124,7 +124,9 @@ internal sealed class GuardOracle
             return Refused(NativeTurnLoop.Observation("rejected", "unknown_operation"));
         }
 
-        if (_egress.Unsaid(operation, arguments) is { } unsaid)
+        // RET5 (RVL2 A1): the benches run as the App does with no mode file, in normal mode, where the person's «sí» is
+        // asked before a message goes (NativeTurnLoop passes the mode it reads).
+        if (_egress.Unsaid(operation, arguments, asksTheYes: static () => true) is { } unsaid)
         {
             return Refused(NativeTurnLoop.Observation("rejected", unsaid.Code, new JsonObject { ["next"] = unsaid.Next }));
         }

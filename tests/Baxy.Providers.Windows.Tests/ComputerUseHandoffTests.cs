@@ -260,6 +260,13 @@ public sealed class ComputerUseHandoffTests
     public async Task AClickWithNoOtherWindowStaysUnchangedAtThePostreadsBudget()
     {
         VisibleControlSurface.RootSnapshot before = Snapshot(PersonWindow, 10, (PersonWindow, Person), (PanelWindow, ControlPanel));
+        // A first click, not measured, pays what only the first one does (JIT, first use of the system calls): on the 1650
+        // (a session with no desktop, low priority) this click took 2.05 s against its 0.2 s budget, and the overshoot is
+        // one round of the post-read's loop on a slow machine. The tail r27 removed was 1.2 s on every click, so it still
+        // shows in the second one: 0.2 s + 1.2 s is over the bound.
+        WindowsVisibleControlAdapter warm = Adapter(_ => before, Fast);
+        _ = await warm.InvokeAsync(
+            "input.visible.click", Json("""{"label":"Ver dispositivos e impresoras","window":4660}"""), CancellationToken.None);
         WindowsVisibleControlAdapter adapter = Adapter(_ => before, Fast);
         var took = Stopwatch.StartNew();
 
@@ -270,7 +277,8 @@ public sealed class ComputerUseHandoffTests
         {
             Assert.That(receipt.Verified, Is.False);
             Assert.That(receipt.ErrorCode, Is.EqualTo("visible_button_postread_unchanged"));
-            Assert.That(took.Elapsed, Is.GreaterThanOrEqualTo(Fast.SurfacePostread).And.LessThan(TimeSpan.FromSeconds(1)));
+            Assert.That(took.Elapsed, Is.GreaterThanOrEqualTo(Fast.SurfacePostread)
+                .And.LessThan(Fast.SurfacePostread + TimeSpan.FromSeconds(1)), "the post-read's budget, and no tail after it");
         });
     }
 

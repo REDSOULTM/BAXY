@@ -25,7 +25,8 @@ class _Marks:
         pass
 
     def marks(self, block, settle: bool = False) -> np.ndarray:
-        return np.zeros(len(block), bool)
+        self.first = np.zeros(len(block), bool)  # Vad.first: the same at SPEECH_FIRST_P
+        return self.first
 
 
 def _listening() -> Voice:

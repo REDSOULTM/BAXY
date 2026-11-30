@@ -75,8 +75,10 @@ def test_without_a_fill_the_model_decides_again_with_the_note_and_its_answer_sta
 
 def test_known_words_answers_after_a_call_and_the_aid_off_are_not_held(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("BAXY_AYUDAS", raising=False)
-    mind, server = _searching(tmp_path, [_scored(_KNOWN)])
-    assert mind.decide(1, "¿quién es bob esponja?")["kind"] == "conversation" and len(server.bodies) == 1
+    # LIM12B: the answer is not held by this aid; with no call in the turn the model reads SOURCE_NOTE once (check_no_source).
+    mind, server = _searching(tmp_path, [_scored(_KNOWN), _scored(_KNOWN)])
+    assert mind.decide(1, "¿quién es bob esponja?")["kind"] == "conversation" and len(server.bodies) == 2
+    assert "no se ha consultado ninguna fuente" in server.bodies[-1]["messages"][-1]["content"]
     mind, server = _searching(tmp_path, [_call("system_status", {}), _scored(_MADE_UP)])
     mind.decide(2, "¿cómo está el PC?")
     assert mind.continue_turn(2, json.dumps({"status": "completed"}))["kind"] == "conversation"
@@ -98,6 +100,7 @@ def test_a_story_whose_unsure_names_are_not_the_persons_is_said_as_written(tmp_p
     mind, server = _searching(tmp_path, [_scored(story)])
     server.fill_call = lambda body, wire: {"name": "web_search", "arguments": {"query": "perro"}, "timings": {}}
     step = mind.decide(1, "inventa un cuento de dos líneas sobre un perro astronauta")
+    # LIM12D: nor SOURCE_NOTE (check_no_source), which reads the same form (_named_back): one request.
     assert step["kind"] == "conversation" and "Rocco" in step["reply"] and len(server.bodies) == 1
 
 

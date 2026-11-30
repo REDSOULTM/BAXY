@@ -1,0 +1,4666 @@
+{
+ "vivo9_a": {
+  "capabilities": [
+   {
+    "name": "app.close",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "appId": {
+       "type": "string",
+       "x-maxUtf8Bytes": 512,
+       "x-nonWhitespace": true
+      },
+      "windowId": {
+       "type": "string",
+       "maxLength": 36,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "work_loss",
+    "confirms": [
+     "normal"
+    ]
+   },
+   {
+    "name": "app.installed",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "name": {
+       "type": "string",
+       "x-maxUtf8Bytes": 256,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [
+      "name"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "app.open",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "appId": {
+       "type": "string",
+       "x-maxUtf8Bytes": 512,
+       "x-nonWhitespace": true
+      },
+      "forControl": {
+       "type": "boolean"
+      },
+      "foreground": {
+       "type": "boolean"
+      },
+      "newDocument": {
+       "type": "boolean"
+      },
+      "place": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "enum": [
+        null,
+        "about",
+        "accessibility",
+        "accounts",
+        "airplanemode",
+        "background",
+        "bluetooth",
+        "camera",
+        "captions",
+        "clipboard",
+        "colors",
+        "community",
+        "contrast",
+        "datetime",
+        "defaultapps",
+        "devices",
+        "directs",
+        "display",
+        "fonts",
+        "game",
+        "gamemode",
+        "home",
+        "hotspot",
+        "installedapps",
+        "keyboard",
+        "language",
+        "library",
+        "location",
+        "lockscreen",
+        "magnifier",
+        "microphone",
+        "mouse",
+        "narrator",
+        "network",
+        "nightlight",
+        "notifications",
+        "otherusers",
+        "personalization",
+        "pointer",
+        "power",
+        "printers",
+        "privacy",
+        "recovery",
+        "results",
+        "search",
+        "security",
+        "signin",
+        "sound",
+        "startupapps",
+        "storage",
+        "store",
+        "system",
+        "taskbar",
+        "textsize",
+        "themes",
+        "troubleshoot",
+        "update",
+        "volumemixer",
+        "vpn",
+        "wifi"
+       ]
+      },
+      "placeValue": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "x-maxUtf8Bytes": 128,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [
+      "appId"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "app.restart",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "appId": {
+       "type": "string",
+       "x-maxUtf8Bytes": 512,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [
+      "appId"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "work_loss",
+    "confirms": [
+     "normal"
+    ]
+   },
+   {
+    "name": "assistant.status",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "scope": {
+       "type": "string",
+       "enum": [
+        "confirmation",
+        "internet",
+        "model",
+        "version"
+       ]
+      }
+     },
+     "required": [
+      "scope"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Sistema",
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "audio.app.volume.adjust",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "amount": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 100
+      },
+      "app": {
+       "type": "string",
+       "x-maxUtf8Bytes": 256,
+       "x-nonWhitespace": true
+      },
+      "direction": {
+       "type": "string",
+       "enum": [
+        "down",
+        "up"
+       ]
+      }
+     },
+     "required": [
+      "amount",
+      "app",
+      "direction"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Música y audio",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "audio.app.volume.set",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "app": {
+       "type": "string",
+       "x-maxUtf8Bytes": 256,
+       "x-nonWhitespace": true
+      },
+      "level": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 100
+      }
+     },
+     "required": [
+      "app",
+      "level"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Música y audio",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "audio.device.list",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {},
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": "Música y audio",
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "audio.device.set",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "device": {
+       "type": "string",
+       "x-maxUtf8Bytes": 256,
+       "x-nonWhitespace": true
+      },
+      "kind": {
+       "type": "string",
+       "enum": [
+        "input",
+        "output"
+       ]
+      }
+     },
+     "required": [
+      "device"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Música y audio",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "audio.microphone.mute",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "state": {
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "state"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Música y audio",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "audio.microphone.status",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {},
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": "Música y audio",
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "audio.mute",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "app": {
+       "type": "string",
+       "x-maxUtf8Bytes": 256,
+       "x-nonWhitespace": true
+      },
+      "scope": {
+       "type": "string",
+       "enum": [
+        "app",
+        "pc"
+       ]
+      },
+      "state": {
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "scope",
+      "state"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Música y audio",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "audio.status",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {},
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": "Música y audio",
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "audio.volume",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "level": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 100
+      }
+     },
+     "required": [
+      "level"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Música y audio",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "audio.volume.adjust",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "amount": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 100
+      },
+      "direction": {
+       "type": "string",
+       "enum": [
+        "down",
+        "up"
+       ]
+      }
+     },
+     "required": [
+      "amount",
+      "direction"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Música y audio",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "baxy.exit",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {},
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": "Sistema",
+    "risk": "work_loss",
+    "confirms": [
+     "normal"
+    ]
+   },
+   {
+    "name": "baxy.routines",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "change",
+        "create",
+        "delete",
+        "disable",
+        "enable",
+        "list",
+        "run"
+       ]
+      },
+      "at": {
+       "type": "string",
+       "maxLength": 16,
+       "x-nonWhitespace": true
+      },
+      "days": {
+       "type": "array",
+       "minItems": 1,
+       "maxItems": 7,
+       "items": {
+        "type": "string",
+        "x-maxUtf8Bytes": 3,
+        "x-nonWhitespace": true
+       }
+      },
+      "name": {
+       "type": "string",
+       "maxLength": 64,
+       "x-nonWhitespace": true
+      },
+      "order": {
+       "type": "string",
+       "maxLength": 400,
+       "x-nonWhitespace": true
+      },
+      "phrase": {
+       "type": "string",
+       "maxLength": 64,
+       "x-nonWhitespace": true
+      },
+      "repeat": {
+       "type": "string",
+       "enum": [
+        "daily",
+        "days",
+        "once"
+       ]
+      },
+      "steps": {
+       "type": "array",
+       "minItems": 1,
+       "maxItems": 8,
+       "items": {
+        "type": "string",
+        "x-maxUtf8Bytes": 1024,
+        "x-nonWhitespace": true
+       }
+      }
+     },
+     "required": [
+      "action"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Sistema",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "baxy.settings.set",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "setting": {
+       "type": "string",
+       "enum": [
+        "accessible_mode",
+        "close_to_tray",
+        "confirmation_bypass",
+        "echo_cancel",
+        "language",
+        "minimize_to_tray",
+        "no_interrupt_calls",
+        "no_interrupt_games",
+        "no_interrupt_videos",
+        "overlay",
+        "proposals",
+        "screen",
+        "tool_profile",
+        "update_notice",
+        "voice",
+        "wait_notice",
+        "wake_sound",
+        "weather",
+        "web_search"
+       ]
+      },
+      "value": {
+       "type": "string",
+       "enum": [
+        "1h",
+        "30m",
+        "avanzado",
+        "completo",
+        "diario",
+        "english",
+        "esencial",
+        "off",
+        "on",
+        "spanish",
+        "tomorrow"
+       ]
+      }
+     },
+     "required": [
+      "setting",
+      "value"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Sistema",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "baxy.update",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "check",
+        "install"
+       ]
+      }
+     },
+     "required": [
+      "action"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Sistema",
+    "risk": "installation",
+    "confirms": [
+     "normal"
+    ]
+   },
+   {
+    "name": "calculator.expression.evaluate",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "expression": {
+       "type": "string",
+       "maxLength": 64,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [
+      "expression"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "conversation.list",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {},
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": "Memoria",
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "conversation.new",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {},
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": "Memoria",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "conversation.open",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "conversation": {
+       "type": "string",
+       "x-maxUtf8Bytes": 256,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [
+      "conversation"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Memoria",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "conversation.rename",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "conversation": {
+       "type": "string",
+       "x-maxUtf8Bytes": 256,
+       "x-nonWhitespace": true
+      },
+      "title": {
+       "type": "string",
+       "maxLength": 80,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [
+      "title"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Memoria",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "desktop.wallpaper.set",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "color": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "x-maxUtf8Bytes": 32
+      },
+      "path": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "x-maxUtf8Bytes": 1024
+      }
+     },
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": "Sistema",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "display.mode.set",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "height": {
+       "type": "integer",
+       "minimum": 200,
+       "maximum": 16384
+      },
+      "refreshHz": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 1000
+      },
+      "width": {
+       "type": "integer",
+       "minimum": 320,
+       "maximum": 16384
+      }
+     },
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": "Sistema",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "display.monitor.set",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "active": {
+       "type": "boolean"
+      },
+      "monitor": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "enum": [
+        null,
+        "above",
+        "below",
+        "left",
+        "middle",
+        "primary",
+        "right",
+        "secondary"
+       ]
+      }
+     },
+     "required": [
+      "active"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Sistema",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "display.status",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {},
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": "Sistema",
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "media.control",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "next",
+        "pause",
+        "play",
+        "previous",
+        "stop",
+        "toggle"
+       ]
+      },
+      "sourceApp": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "x-maxUtf8Bytes": 256
+      }
+     },
+     "required": [
+      "action"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Música y audio",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "memory.correct",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "expectedValue": {
+       "type": [
+        "null",
+        "boolean",
+        "number",
+        "string"
+       ]
+      },
+      "kind": {
+       "type": "string",
+       "enum": [
+        "context",
+        "fact",
+        "preference",
+        "rule"
+       ]
+      },
+      "retention": {
+       "type": "string",
+       "enum": [
+        "persistent",
+        "session",
+        "temporary"
+       ]
+      },
+      "selector": {
+       "type": "string",
+       "x-maxUtf8Bytes": 256,
+       "x-nonWhitespace": true
+      },
+      "value": {
+       "type": [
+        "null",
+        "boolean",
+        "number",
+        "string"
+       ]
+      },
+      "version": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 1
+      }
+     },
+     "required": [
+      "retention",
+      "selector",
+      "value",
+      "version"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Memoria",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "memory.disable",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "enabled": {
+       "type": "boolean",
+       "const": false
+      },
+      "version": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 1
+      }
+     },
+     "required": [
+      "enabled",
+      "version"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Memoria",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "memory.enable",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "enabled": {
+       "type": "boolean",
+       "const": true
+      },
+      "version": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 1
+      }
+     },
+     "required": [
+      "enabled",
+      "version"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Memoria",
+    "risk": "privacy_sensitive",
+    "confirms": [
+     "normal"
+    ]
+   },
+   {
+    "name": "memory.export",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "destination": {
+       "type": "string",
+       "enum": [
+        "documents"
+       ]
+      },
+      "includeSecrets": {
+       "type": "boolean",
+       "const": false
+      },
+      "version": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 1
+      }
+     },
+     "required": [
+      "destination",
+      "includeSecrets",
+      "version"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Memoria",
+    "risk": "privacy_sensitive",
+    "confirms": []
+   },
+   {
+    "name": "memory.forget",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "confirmationRequired": {
+       "type": "boolean",
+       "const": true
+      },
+      "scope": {
+       "type": "string",
+       "enum": [
+        "all",
+        "exact",
+        "kind",
+        "topic"
+       ]
+      },
+      "selector": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "x-maxUtf8Bytes": 256
+      },
+      "version": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 1
+      }
+     },
+     "required": [
+      "confirmationRequired",
+      "scope",
+      "selector",
+      "version"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Memoria",
+    "risk": "work_loss",
+    "confirms": [
+     "normal"
+    ]
+   },
+   {
+    "name": "memory.list",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "limit": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 100
+      },
+      "offset": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 512
+      },
+      "version": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 1
+      }
+     },
+     "required": [
+      "limit",
+      "offset",
+      "version"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Memoria",
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "memory.recall",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "scope": {
+       "type": "string",
+       "enum": [
+        "all",
+        "exact",
+        "kind"
+       ]
+      },
+      "selector": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "x-maxUtf8Bytes": 256
+      },
+      "version": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 1
+      }
+     },
+     "required": [
+      "scope",
+      "version"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Memoria",
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "memory.save",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "expiryPolicy": {
+       "type": "string",
+       "enum": [
+        "after_relevance_window",
+        "session_end"
+       ]
+      },
+      "kind": {
+       "type": "string",
+       "enum": [
+        "context",
+        "fact",
+        "preference",
+        "rule"
+       ]
+      },
+      "retention": {
+       "type": "string",
+       "enum": [
+        "persistent",
+        "session",
+        "temporary"
+       ]
+      },
+      "selector": {
+       "type": "string",
+       "x-maxUtf8Bytes": 256,
+       "x-nonWhitespace": true
+      },
+      "sensitivity": {
+       "type": "string",
+       "enum": [
+        "normal",
+        "personal"
+       ]
+      },
+      "tags": {
+       "type": "array",
+       "maxItems": 16,
+       "items": {
+        "type": "string",
+        "x-maxUtf8Bytes": 64,
+        "x-nonWhitespace": true
+       }
+      },
+      "value": {
+       "type": [
+        "null",
+        "boolean",
+        "number",
+        "string"
+       ]
+      },
+      "version": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 1
+      }
+     },
+     "required": [
+      "kind",
+      "retention",
+      "selector",
+      "sensitivity",
+      "tags",
+      "value",
+      "version"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Memoria",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "memory.sensitive.save",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "expiryPolicy": {
+       "type": "string",
+       "enum": [
+        "after_relevance_window",
+        "session_end"
+       ]
+      },
+      "kind": {
+       "type": "string",
+       "enum": [
+        "context",
+        "fact",
+        "preference",
+        "rule"
+       ]
+      },
+      "retention": {
+       "type": "string",
+       "enum": [
+        "persistent",
+        "session",
+        "temporary"
+       ]
+      },
+      "selector": {
+       "type": "string",
+       "x-maxUtf8Bytes": 256,
+       "x-nonWhitespace": true
+      },
+      "sensitivity": {
+       "type": "string",
+       "enum": [
+        "secret",
+        "sensitive"
+       ]
+      },
+      "tags": {
+       "type": "array",
+       "maxItems": 16,
+       "items": {
+        "type": "string",
+        "x-maxUtf8Bytes": 64,
+        "x-nonWhitespace": true
+       }
+      },
+      "value": {
+       "type": [
+        "null",
+        "boolean",
+        "number",
+        "string"
+       ]
+      },
+      "version": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 1
+      }
+     },
+     "required": [
+      "kind",
+      "retention",
+      "selector",
+      "sensitivity",
+      "tags",
+      "value",
+      "version"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Memoria",
+    "risk": "privacy_sensitive",
+    "confirms": []
+   },
+   {
+    "name": "memory.session.clear",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "confirmationRequired": {
+       "type": "boolean",
+       "const": false
+      },
+      "mustNotDeletePersistent": {
+       "type": "boolean",
+       "const": true
+      },
+      "scope": {
+       "type": "string",
+       "enum": [
+        "session"
+       ]
+      },
+      "selector": {
+       "type": "null"
+      },
+      "version": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 1
+      }
+     },
+     "required": [
+      "confirmationRequired",
+      "mustNotDeletePersistent",
+      "scope",
+      "selector",
+      "version"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Memoria",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "memory.status",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "version": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 1
+      }
+     },
+     "required": [
+      "version"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Memoria",
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "schedule.alarms",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "cancel",
+        "create",
+        "diagnose",
+        "list",
+        "snooze",
+        "stop"
+       ]
+      },
+      "at": {
+       "type": "string",
+       "maxLength": 32,
+       "x-nonWhitespace": true
+      },
+      "id": {
+       "type": "string",
+       "maxLength": 32,
+       "x-nonWhitespace": true
+      },
+      "inMinutes": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 525600
+      },
+      "inSeconds": {
+       "type": "integer",
+       "minimum": 10,
+       "maximum": 86400
+      },
+      "kind": {
+       "type": "string",
+       "enum": [
+        "alarm",
+        "reminder"
+       ]
+      },
+      "limit": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 50
+      },
+      "recurrence": {
+       "type": "string",
+       "enum": [
+        "daily",
+        "hourly"
+       ]
+      },
+      "title": {
+       "type": "string",
+       "x-maxUtf8Bytes": 1024,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [
+      "action"
+     ],
+     "additionalProperties": false
+    },
+    "group": null,
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "system.identity",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {},
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": "Sistema",
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "system.power",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "lock",
+        "restart",
+        "shutdown",
+        "signout",
+        "sleep"
+       ]
+      }
+     },
+     "required": [
+      "action"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Sistema",
+    "risk": "work_loss",
+    "confirms": []
+   },
+   {
+    "name": "system.process.list",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "limit": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 50
+      },
+      "sort": {
+       "type": "string",
+       "enum": [
+        "cpu",
+        "memory",
+        "name"
+       ]
+      }
+     },
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": "Sistema",
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "system.settings.adjust",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "amount": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 100
+      },
+      "direction": {
+       "type": "string",
+       "enum": [
+        "down",
+        "up"
+       ]
+      },
+      "setting": {
+       "type": "string",
+       "enum": [
+        "brightness"
+       ]
+      }
+     },
+     "required": [
+      "amount",
+      "direction",
+      "setting"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Sistema",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "system.settings.status",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "setting": {
+       "type": "string",
+       "enum": [
+        "airplane_mode",
+        "brightness",
+        "color_mode"
+       ]
+      }
+     },
+     "required": [
+      "setting"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Sistema",
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "system.status",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "scope": {
+       "type": "string",
+       "enum": [
+        "battery",
+        "cpu",
+        "cpu_memory",
+        "disk",
+        "firewall",
+        "gpu_identity",
+        "gpu_usage",
+        "memory",
+        "os",
+        "os_memory",
+        "summary",
+        "updates"
+       ]
+      }
+     },
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": "Sistema",
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "system.time",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "day": {
+       "type": [
+        "null",
+        "integer"
+       ],
+       "minimum": 1,
+       "maximum": 31
+      },
+      "daysFromToday": {
+       "type": [
+        "null",
+        "integer"
+       ],
+       "minimum": -36600,
+       "maximum": 36600
+      },
+      "month": {
+       "type": [
+        "null",
+        "integer"
+       ],
+       "minimum": 1,
+       "maximum": 12
+      },
+      "place": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "x-maxUtf8Bytes": 128
+      },
+      "weekday": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "enum": [
+        null,
+        "friday",
+        "monday",
+        "saturday",
+        "sunday",
+        "thursday",
+        "tuesday",
+        "wednesday"
+       ]
+      },
+      "year": {
+       "type": [
+        "null",
+        "integer"
+       ],
+       "minimum": 1,
+       "maximum": 9999
+      }
+     },
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": null,
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "weather.current",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "dialectCountry": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "enum": [
+        null,
+        "AR",
+        "CL",
+        "CO",
+        "ES",
+        "MX",
+        "VE"
+       ]
+      },
+      "location": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "x-maxUtf8Bytes": 128
+      }
+     },
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": null,
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "web.search",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "amount": {
+       "type": [
+        "null",
+        "number"
+       ]
+      },
+      "from": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "maxLength": 3
+      },
+      "kind": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "x-maxUtf8Bytes": 128
+      },
+      "language": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "enum": [
+        null,
+        "en",
+        "es"
+       ]
+      },
+      "limit": {
+       "type": [
+        "null",
+        "integer"
+       ],
+       "minimum": 1,
+       "maximum": 10
+      },
+      "nearby": {
+       "type": [
+        "null",
+        "boolean"
+       ]
+      },
+      "place": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "x-maxUtf8Bytes": 256
+      },
+      "query": {
+       "type": "string",
+       "x-maxUtf8Bytes": 2000,
+       "x-nonWhitespace": true
+      },
+      "source": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "enum": [
+        null,
+        "currency",
+        "encyclopedia",
+        "places",
+        "web"
+       ]
+      },
+      "to": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "maxLength": 3
+      }
+     },
+     "required": [
+      "query"
+     ],
+     "additionalProperties": false
+    },
+    "group": null,
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "window.active",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {},
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "window.application.status",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "name": {
+       "type": "string",
+       "x-maxUtf8Bytes": 256,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [
+      "name"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "window.focus",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "windowId": {
+       "type": "string",
+       "maxLength": 36,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [
+      "windowId"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "window.maximize",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "windowId": {
+       "type": "string",
+       "maxLength": 36,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [
+      "windowId"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "window.minimize",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "windowId": {
+       "type": "string",
+       "maxLength": 36,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [
+      "windowId"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "window.minimize.all",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {},
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "window.move",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "windowId": {
+       "type": "string",
+       "maxLength": 36,
+       "x-nonWhitespace": true
+      },
+      "x": {
+       "type": "integer",
+       "minimum": -32768,
+       "maximum": 32767
+      },
+      "y": {
+       "type": "integer",
+       "minimum": -32768,
+       "maximum": 32767
+      }
+     },
+     "required": [
+      "windowId",
+      "x",
+      "y"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "window.resize",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "height": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 32768
+      },
+      "width": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 32768
+      },
+      "windowId": {
+       "type": "string",
+       "maxLength": 36,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [
+      "height",
+      "width",
+      "windowId"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "window.resolve",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "applicationName": {
+       "type": "string",
+       "x-maxUtf8Bytes": 256,
+       "x-nonWhitespace": true
+      },
+      "byTitle": {
+       "type": "boolean"
+      },
+      "limit": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 50
+      },
+      "offset": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 2147483647
+      },
+      "process": {
+       "type": "string",
+       "maxLength": 260,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "window.restore",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "windowId": {
+       "type": "string",
+       "maxLength": 36,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [
+      "windowId"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "window.snap",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "side": {
+       "type": "string",
+       "enum": [
+        "left",
+        "right"
+       ]
+      },
+      "windowId": {
+       "type": "string",
+       "maxLength": 36,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [
+      "side",
+      "windowId"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "low_reversible",
+    "confirms": []
+   }
+  ],
+  "withheld": [
+   {
+    "name": "backup.create",
+    "title": "Back up a work file"
+   },
+   {
+    "name": "backup.known.create",
+    "title": "Back up a folder"
+   },
+   {
+    "name": "backup.known.list",
+    "title": "See folder backups"
+   },
+   {
+    "name": "backup.known.restore.latest",
+    "title": "Restore the latest backup"
+   },
+   {
+    "name": "backup.known.verify.latest",
+    "title": "Check the latest backup"
+   },
+   {
+    "name": "backup.list",
+    "title": "See file backups"
+   },
+   {
+    "name": "backup.restore",
+    "title": "Restore a file backup"
+   },
+   {
+    "name": "backup.verify",
+    "title": "Check a file backup"
+   },
+   {
+    "name": "bluetooth.device.list",
+    "title": "See Bluetooth devices"
+   },
+   {
+    "name": "bluetooth.device.pair",
+    "title": "Pair Bluetooth"
+   },
+   {
+    "name": "bluetooth.radio.set",
+    "title": "Turn Bluetooth on or off"
+   },
+   {
+    "name": "bluetooth.radio.status",
+    "title": "Check if Bluetooth is on"
+   },
+   {
+    "name": "browser.control",
+    "title": "Control the browser"
+   },
+   {
+    "name": "browser.navigate",
+    "title": "Go to a web address"
+   },
+   {
+    "name": "browser.navigate.named",
+    "title": "Open a site in a browser"
+   },
+   {
+    "name": "browser.page.read",
+    "title": "Read the open page"
+   },
+   {
+    "name": "browser.tabs.list",
+    "title": "See tabs"
+   },
+   {
+    "name": "calendar.event.create",
+    "title": "Create a calendar event"
+   },
+   {
+    "name": "calendar.event.list",
+    "title": "See the calendar"
+   },
+   {
+    "name": "capture.active.window",
+    "title": "Screenshot the window"
+   },
+   {
+    "name": "capture.screenshot",
+    "title": "Take a screenshot"
+   },
+   {
+    "name": "client.channel.locate",
+    "title": "Find a Discord channel"
+   },
+   {
+    "name": "client.channel.open",
+    "title": "Open a conversation"
+   },
+   {
+    "name": "client.deafen.set",
+    "title": "Deafen or undeafen yourself on Discord"
+   },
+   {
+    "name": "client.microphone.set",
+    "title": "Mute or unmute your microphone on Discord"
+   },
+   {
+    "name": "clipboard.copy",
+    "title": "Copy the selection"
+   },
+   {
+    "name": "clipboard.paste",
+    "title": "Paste"
+   },
+   {
+    "name": "clipboard.paste.into",
+    "title": "Paste into a new document"
+   },
+   {
+    "name": "clipboard.read.text",
+    "title": "Read the clipboard"
+   },
+   {
+    "name": "clipboard.write.text",
+    "title": "Put text on the clipboard"
+   },
+   {
+    "name": "document.presentation.create",
+    "title": "Create a presentation"
+   },
+   {
+    "name": "email.latest.read",
+    "title": "Read the latest email"
+   },
+   {
+    "name": "email.latest.reply",
+    "title": "Reply to the latest email"
+   },
+   {
+    "name": "email.send",
+    "title": "Send an email"
+   },
+   {
+    "name": "file.compress",
+    "title": "Compress to ZIP"
+   },
+   {
+    "name": "file.edit",
+    "title": "Edit a file"
+   },
+   {
+    "name": "file.find",
+    "title": "Find a file"
+   },
+   {
+    "name": "file.open",
+    "title": "Open a file"
+   },
+   {
+    "name": "file.read",
+    "title": "Read a file"
+   },
+   {
+    "name": "file.write",
+    "title": "Write a file"
+   },
+   {
+    "name": "filesystem.copy",
+    "title": "Copy within the work folder"
+   },
+   {
+    "name": "filesystem.create.directory",
+    "title": "Create a folder"
+   },
+   {
+    "name": "filesystem.explorer.count",
+    "title": "Count files"
+   },
+   {
+    "name": "filesystem.file.open.latest",
+    "title": "Open the newest file"
+   },
+   {
+    "name": "filesystem.folder.open",
+    "title": "Open a folder"
+   },
+   {
+    "name": "filesystem.known.duplicates",
+    "title": "Find duplicates"
+   },
+   {
+    "name": "filesystem.known.trash.named",
+    "title": "Move to the Recycle Bin"
+   },
+   {
+    "name": "filesystem.list",
+    "title": "See the work folder"
+   },
+   {
+    "name": "filesystem.move",
+    "title": "Move within the work folder"
+   },
+   {
+    "name": "filesystem.read.text",
+    "title": "Read from the work folder"
+   },
+   {
+    "name": "filesystem.sandbox.diff.named",
+    "title": "Compare two files"
+   },
+   {
+    "name": "filesystem.sandbox.move.named",
+    "title": "Move by name"
+   },
+   {
+    "name": "filesystem.search",
+    "title": "Search the work folder"
+   },
+   {
+    "name": "game.catalog.list",
+    "title": "See installed games"
+   },
+   {
+    "name": "game.entitlement.named",
+    "title": "Check if you own a game"
+   },
+   {
+    "name": "game.install.cancel",
+    "title": "Cancel a download"
+   },
+   {
+    "name": "game.install.cancel.active",
+    "title": "Cancel the downloads"
+   },
+   {
+    "name": "game.install.named",
+    "title": "Install a game"
+   },
+   {
+    "name": "game.install.status",
+    "title": "Check a download's progress"
+   },
+   {
+    "name": "game.installed.named",
+    "title": "Check if a game is installed"
+   },
+   {
+    "name": "game.launch",
+    "title": "Play a game"
+   },
+   {
+    "name": "game.store.page",
+    "title": "Open a game's page"
+   },
+   {
+    "name": "game.store.search",
+    "title": "Search the game store"
+   },
+   {
+    "name": "game.uninstall.named",
+    "title": "Uninstall a game"
+   },
+   {
+    "name": "input.key.press",
+    "title": "Press a key"
+   },
+   {
+    "name": "input.keyboard.layout",
+    "title": "Switch the keyboard to Spanish"
+   },
+   {
+    "name": "input.keyboard.open",
+    "title": "Open the on-screen keyboard"
+   },
+   {
+    "name": "input.keyboard.status",
+    "title": "Check the keyboard language"
+   },
+   {
+    "name": "input.pointer.control",
+    "title": "Move or click the mouse"
+   },
+   {
+    "name": "input.scroll",
+    "title": "Scroll"
+   },
+   {
+    "name": "input.select.all",
+    "title": "Select all"
+   },
+   {
+    "name": "input.text.type",
+    "title": "Type text"
+   },
+   {
+    "name": "input.visible.click",
+    "title": "Click in the window"
+   },
+   {
+    "name": "input.visible.controls",
+    "title": "Look at the window"
+   },
+   {
+    "name": "media.play.exact",
+    "title": "Play a song"
+   },
+   {
+    "name": "media.play.query",
+    "title": "Play music"
+   },
+   {
+    "name": "media.play.youtube",
+    "title": "Play on YouTube"
+   },
+   {
+    "name": "media.seek.relative",
+    "title": "Skip forward or back"
+   },
+   {
+    "name": "media.status",
+    "title": "See what's playing"
+   },
+   {
+    "name": "message.draft",
+    "title": "Draft a message"
+   },
+   {
+    "name": "message.send",
+    "title": "Send a message"
+   },
+   {
+    "name": "message.send.test",
+    "title": "Send a test message"
+   },
+   {
+    "name": "network.dns.status",
+    "title": "See the DNS servers"
+   },
+   {
+    "name": "network.ip.list",
+    "title": "See my IP"
+   },
+   {
+    "name": "network.ping",
+    "title": "Ping"
+   },
+   {
+    "name": "network.port.list",
+    "title": "See open ports"
+   },
+   {
+    "name": "network.status",
+    "title": "Check the connection"
+   },
+   {
+    "name": "note.create",
+    "title": "Create a note"
+   },
+   {
+    "name": "note.list",
+    "title": "See notes"
+   },
+   {
+    "name": "note.read",
+    "title": "Read a note"
+   },
+   {
+    "name": "note.restore",
+    "title": "Restore a note"
+   },
+   {
+    "name": "note.search",
+    "title": "Search notes"
+   },
+   {
+    "name": "note.trash",
+    "title": "Delete a note"
+   },
+   {
+    "name": "note.update",
+    "title": "Edit a note"
+   },
+   {
+    "name": "ocr.read",
+    "title": "Read text from a screenshot"
+   },
+   {
+    "name": "office.document.create",
+    "title": "Create an Office document"
+   },
+   {
+    "name": "office.document.read",
+    "title": "Read an Office document"
+   },
+   {
+    "name": "office.format.apply",
+    "title": "Format in Word or Excel"
+   },
+   {
+    "name": "package.install",
+    "title": "Install a program"
+   },
+   {
+    "name": "package.uninstall",
+    "title": "Uninstall a program"
+   },
+   {
+    "name": "peripheral.list",
+    "title": "See peripherals"
+   },
+   {
+    "name": "peripheral.print",
+    "title": "Print"
+   },
+   {
+    "name": "peripheral.scan",
+    "title": "Scan"
+   },
+   {
+    "name": "shell.command.run",
+    "title": "Console command"
+   },
+   {
+    "name": "software.python.package.status",
+    "title": "Check a Python package"
+   },
+   {
+    "name": "software.python.status",
+    "title": "Check the installed Python"
+   },
+   {
+    "name": "storage.removable.list",
+    "title": "See USB drives"
+   },
+   {
+    "name": "streaming.navigate",
+    "title": "Open something on a streaming service"
+   },
+   {
+    "name": "streaming.play.named",
+    "title": "Play a movie or show"
+   },
+   {
+    "name": "system.application.crash.diagnose",
+    "title": "See app crashes"
+   },
+   {
+    "name": "system.process.terminate.named",
+    "title": "Force a program to close"
+   },
+   {
+    "name": "system.recyclebin.empty",
+    "title": "Empty the Recycle Bin"
+   },
+   {
+    "name": "system.settings.set",
+    "title": "Brightness, do not disturb or airplane mode"
+   },
+   {
+    "name": "task.complete",
+    "title": "Mark a task done"
+   },
+   {
+    "name": "task.create",
+    "title": "Create a task"
+   },
+   {
+    "name": "task.delete",
+    "title": "Delete a task"
+   },
+   {
+    "name": "task.list",
+    "title": "See tasks"
+   },
+   {
+    "name": "task.reopen",
+    "title": "Reopen a task"
+   },
+   {
+    "name": "task.restore",
+    "title": "Restore a task"
+   },
+   {
+    "name": "task.search",
+    "title": "Search tasks"
+   },
+   {
+    "name": "task.update",
+    "title": "Edit a task"
+   },
+   {
+    "name": "vision.describe",
+    "title": "Describe a screenshot"
+   },
+   {
+    "name": "web.download",
+    "title": "Download from the internet"
+   },
+   {
+    "name": "web.fetch",
+    "title": "Read a web page"
+   },
+   {
+    "name": "wifi.connect",
+    "title": "Connect to Wi-Fi"
+   },
+   {
+    "name": "wifi.connect.named",
+    "title": "Connect to a Wi-Fi network"
+   },
+   {
+    "name": "wifi.disconnect",
+    "title": "Disconnect Wi-Fi"
+   },
+   {
+    "name": "wifi.ensure.connected",
+    "title": "Make sure Wi-Fi is connected"
+   },
+   {
+    "name": "wifi.profile.list",
+    "title": "See saved networks"
+   },
+   {
+    "name": "wifi.radio.set",
+    "title": "Turn Wi-Fi on or off"
+   },
+   {
+    "name": "wifi.radio.status",
+    "title": "Check if Wi-Fi is on"
+   },
+   {
+    "name": "wifi.scan",
+    "title": "Find Wi-Fi networks"
+   },
+   {
+    "name": "wifi.status",
+    "title": "Check Wi-Fi status"
+   },
+   {
+    "name": "window.close.all",
+    "title": "Close all windows"
+   }
+  ]
+ },
+ "vivo9_b": {
+  "capabilities": [
+   {
+    "name": "app.close",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "appId": {
+       "type": "string",
+       "x-maxUtf8Bytes": 512,
+       "x-nonWhitespace": true
+      },
+      "windowId": {
+       "type": "string",
+       "maxLength": 36,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "work_loss",
+    "confirms": [
+     "normal"
+    ]
+   },
+   {
+    "name": "app.installed",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "name": {
+       "type": "string",
+       "x-maxUtf8Bytes": 256,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [
+      "name"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "app.open",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "appId": {
+       "type": "string",
+       "x-maxUtf8Bytes": 512,
+       "x-nonWhitespace": true
+      },
+      "forControl": {
+       "type": "boolean"
+      },
+      "foreground": {
+       "type": "boolean"
+      },
+      "newDocument": {
+       "type": "boolean"
+      },
+      "place": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "enum": [
+        null,
+        "about",
+        "accessibility",
+        "accounts",
+        "airplanemode",
+        "background",
+        "bluetooth",
+        "camera",
+        "captions",
+        "clipboard",
+        "colors",
+        "community",
+        "contrast",
+        "datetime",
+        "defaultapps",
+        "devices",
+        "directs",
+        "display",
+        "fonts",
+        "game",
+        "gamemode",
+        "home",
+        "hotspot",
+        "installedapps",
+        "keyboard",
+        "language",
+        "library",
+        "location",
+        "lockscreen",
+        "magnifier",
+        "microphone",
+        "mouse",
+        "narrator",
+        "network",
+        "nightlight",
+        "notifications",
+        "otherusers",
+        "personalization",
+        "pointer",
+        "power",
+        "printers",
+        "privacy",
+        "recovery",
+        "results",
+        "search",
+        "security",
+        "signin",
+        "sound",
+        "startupapps",
+        "storage",
+        "store",
+        "system",
+        "taskbar",
+        "textsize",
+        "themes",
+        "troubleshoot",
+        "update",
+        "volumemixer",
+        "vpn",
+        "wifi"
+       ]
+      },
+      "placeValue": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "x-maxUtf8Bytes": 128,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [
+      "appId"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "app.restart",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "appId": {
+       "type": "string",
+       "x-maxUtf8Bytes": 512,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [
+      "appId"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "work_loss",
+    "confirms": [
+     "normal"
+    ]
+   },
+   {
+    "name": "assistant.status",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "scope": {
+       "type": "string",
+       "enum": [
+        "confirmation",
+        "internet",
+        "model",
+        "version"
+       ]
+      }
+     },
+     "required": [
+      "scope"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Sistema",
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "audio.app.volume.adjust",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "amount": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 100
+      },
+      "app": {
+       "type": "string",
+       "x-maxUtf8Bytes": 256,
+       "x-nonWhitespace": true
+      },
+      "direction": {
+       "type": "string",
+       "enum": [
+        "down",
+        "up"
+       ]
+      }
+     },
+     "required": [
+      "amount",
+      "app",
+      "direction"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Música y audio",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "audio.app.volume.set",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "app": {
+       "type": "string",
+       "x-maxUtf8Bytes": 256,
+       "x-nonWhitespace": true
+      },
+      "level": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 100
+      }
+     },
+     "required": [
+      "app",
+      "level"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Música y audio",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "audio.device.list",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {},
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": "Música y audio",
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "audio.device.set",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "device": {
+       "type": "string",
+       "x-maxUtf8Bytes": 256,
+       "x-nonWhitespace": true
+      },
+      "kind": {
+       "type": "string",
+       "enum": [
+        "input",
+        "output"
+       ]
+      }
+     },
+     "required": [
+      "device"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Música y audio",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "audio.microphone.mute",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "state": {
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "state"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Música y audio",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "audio.microphone.status",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {},
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": "Música y audio",
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "audio.mute",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "app": {
+       "type": "string",
+       "x-maxUtf8Bytes": 256,
+       "x-nonWhitespace": true
+      },
+      "scope": {
+       "type": "string",
+       "enum": [
+        "app",
+        "pc"
+       ]
+      },
+      "state": {
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "scope",
+      "state"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Música y audio",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "audio.status",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {},
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": "Música y audio",
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "audio.volume",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "level": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 100
+      }
+     },
+     "required": [
+      "level"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Música y audio",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "audio.volume.adjust",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "amount": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 100
+      },
+      "direction": {
+       "type": "string",
+       "enum": [
+        "down",
+        "up"
+       ]
+      }
+     },
+     "required": [
+      "amount",
+      "direction"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Música y audio",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "baxy.exit",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {},
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": "Sistema",
+    "risk": "work_loss",
+    "confirms": [
+     "normal"
+    ]
+   },
+   {
+    "name": "baxy.routines",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "change",
+        "create",
+        "delete",
+        "disable",
+        "enable",
+        "list",
+        "run"
+       ]
+      },
+      "at": {
+       "type": "string",
+       "maxLength": 16,
+       "x-nonWhitespace": true
+      },
+      "days": {
+       "type": "array",
+       "minItems": 1,
+       "maxItems": 7,
+       "items": {
+        "type": "string",
+        "x-maxUtf8Bytes": 3,
+        "x-nonWhitespace": true
+       }
+      },
+      "name": {
+       "type": "string",
+       "maxLength": 64,
+       "x-nonWhitespace": true
+      },
+      "order": {
+       "type": "string",
+       "maxLength": 400,
+       "x-nonWhitespace": true
+      },
+      "phrase": {
+       "type": "string",
+       "maxLength": 64,
+       "x-nonWhitespace": true
+      },
+      "repeat": {
+       "type": "string",
+       "enum": [
+        "daily",
+        "days",
+        "once"
+       ]
+      },
+      "steps": {
+       "type": "array",
+       "minItems": 1,
+       "maxItems": 8,
+       "items": {
+        "type": "string",
+        "x-maxUtf8Bytes": 1024,
+        "x-nonWhitespace": true
+       }
+      }
+     },
+     "required": [
+      "action"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Sistema",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "baxy.settings.set",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "setting": {
+       "type": "string",
+       "enum": [
+        "accessible_mode",
+        "close_to_tray",
+        "confirmation_bypass",
+        "echo_cancel",
+        "language",
+        "minimize_to_tray",
+        "no_interrupt_calls",
+        "no_interrupt_games",
+        "no_interrupt_videos",
+        "overlay",
+        "proposals",
+        "screen",
+        "tool_profile",
+        "update_notice",
+        "voice",
+        "wait_notice",
+        "wake_sound",
+        "weather",
+        "web_search"
+       ]
+      },
+      "value": {
+       "type": "string",
+       "enum": [
+        "1h",
+        "30m",
+        "avanzado",
+        "completo",
+        "diario",
+        "english",
+        "esencial",
+        "off",
+        "on",
+        "spanish",
+        "tomorrow"
+       ]
+      }
+     },
+     "required": [
+      "setting",
+      "value"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Sistema",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "baxy.update",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "check",
+        "install"
+       ]
+      }
+     },
+     "required": [
+      "action"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Sistema",
+    "risk": "installation",
+    "confirms": [
+     "normal"
+    ]
+   },
+   {
+    "name": "calculator.expression.evaluate",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "expression": {
+       "type": "string",
+       "maxLength": 64,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [
+      "expression"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "conversation.list",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {},
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": null,
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "conversation.new",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {},
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": null,
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "conversation.open",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "conversation": {
+       "type": "string",
+       "x-maxUtf8Bytes": 256,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [
+      "conversation"
+     ],
+     "additionalProperties": false
+    },
+    "group": null,
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "conversation.rename",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "conversation": {
+       "type": "string",
+       "x-maxUtf8Bytes": 256,
+       "x-nonWhitespace": true
+      },
+      "title": {
+       "type": "string",
+       "maxLength": 80,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [
+      "title"
+     ],
+     "additionalProperties": false
+    },
+    "group": null,
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "desktop.wallpaper.set",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "color": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "x-maxUtf8Bytes": 32
+      },
+      "path": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "x-maxUtf8Bytes": 1024
+      }
+     },
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": "Sistema",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "display.mode.set",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "height": {
+       "type": "integer",
+       "minimum": 200,
+       "maximum": 16384
+      },
+      "refreshHz": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 1000
+      },
+      "width": {
+       "type": "integer",
+       "minimum": 320,
+       "maximum": 16384
+      }
+     },
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": "Sistema",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "display.monitor.set",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "active": {
+       "type": "boolean"
+      },
+      "monitor": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "enum": [
+        null,
+        "above",
+        "below",
+        "left",
+        "middle",
+        "primary",
+        "right",
+        "secondary"
+       ]
+      }
+     },
+     "required": [
+      "active"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Sistema",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "display.status",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {},
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": "Sistema",
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "media.control",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "next",
+        "pause",
+        "play",
+        "previous",
+        "stop",
+        "toggle"
+       ]
+      },
+      "sourceApp": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "x-maxUtf8Bytes": 256
+      }
+     },
+     "required": [
+      "action"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Música y audio",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "schedule.alarms",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "cancel",
+        "create",
+        "diagnose",
+        "list",
+        "snooze",
+        "stop"
+       ]
+      },
+      "at": {
+       "type": "string",
+       "maxLength": 32,
+       "x-nonWhitespace": true
+      },
+      "id": {
+       "type": "string",
+       "maxLength": 32,
+       "x-nonWhitespace": true
+      },
+      "inMinutes": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 525600
+      },
+      "inSeconds": {
+       "type": "integer",
+       "minimum": 10,
+       "maximum": 86400
+      },
+      "kind": {
+       "type": "string",
+       "enum": [
+        "alarm",
+        "reminder"
+       ]
+      },
+      "limit": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 50
+      },
+      "recurrence": {
+       "type": "string",
+       "enum": [
+        "daily",
+        "hourly"
+       ]
+      },
+      "title": {
+       "type": "string",
+       "x-maxUtf8Bytes": 1024,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [
+      "action"
+     ],
+     "additionalProperties": false
+    },
+    "group": null,
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "system.identity",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {},
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": "Sistema",
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "system.power",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "lock",
+        "restart",
+        "shutdown",
+        "signout",
+        "sleep"
+       ]
+      }
+     },
+     "required": [
+      "action"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Sistema",
+    "risk": "work_loss",
+    "confirms": []
+   },
+   {
+    "name": "system.process.list",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "limit": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 50
+      },
+      "sort": {
+       "type": "string",
+       "enum": [
+        "cpu",
+        "memory",
+        "name"
+       ]
+      }
+     },
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": "Sistema",
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "system.settings.adjust",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "amount": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 100
+      },
+      "direction": {
+       "type": "string",
+       "enum": [
+        "down",
+        "up"
+       ]
+      },
+      "setting": {
+       "type": "string",
+       "enum": [
+        "brightness"
+       ]
+      }
+     },
+     "required": [
+      "amount",
+      "direction",
+      "setting"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Sistema",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "system.settings.status",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "setting": {
+       "type": "string",
+       "enum": [
+        "airplane_mode",
+        "brightness",
+        "color_mode"
+       ]
+      }
+     },
+     "required": [
+      "setting"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Sistema",
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "system.status",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "scope": {
+       "type": "string",
+       "enum": [
+        "battery",
+        "cpu",
+        "cpu_memory",
+        "disk",
+        "firewall",
+        "gpu_identity",
+        "gpu_usage",
+        "memory",
+        "os",
+        "os_memory",
+        "summary",
+        "updates"
+       ]
+      }
+     },
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": "Sistema",
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "system.time",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "day": {
+       "type": [
+        "null",
+        "integer"
+       ],
+       "minimum": 1,
+       "maximum": 31
+      },
+      "daysFromToday": {
+       "type": [
+        "null",
+        "integer"
+       ],
+       "minimum": -36600,
+       "maximum": 36600
+      },
+      "month": {
+       "type": [
+        "null",
+        "integer"
+       ],
+       "minimum": 1,
+       "maximum": 12
+      },
+      "place": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "x-maxUtf8Bytes": 128
+      },
+      "weekday": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "enum": [
+        null,
+        "friday",
+        "monday",
+        "saturday",
+        "sunday",
+        "thursday",
+        "tuesday",
+        "wednesday"
+       ]
+      },
+      "year": {
+       "type": [
+        "null",
+        "integer"
+       ],
+       "minimum": 1,
+       "maximum": 9999
+      }
+     },
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": null,
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "weather.current",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "dialectCountry": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "enum": [
+        null,
+        "AR",
+        "CL",
+        "CO",
+        "ES",
+        "MX",
+        "VE"
+       ]
+      },
+      "location": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "x-maxUtf8Bytes": 128
+      }
+     },
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": null,
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "web.search",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "amount": {
+       "type": [
+        "null",
+        "number"
+       ]
+      },
+      "from": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "maxLength": 3
+      },
+      "kind": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "x-maxUtf8Bytes": 128
+      },
+      "language": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "enum": [
+        null,
+        "en",
+        "es"
+       ]
+      },
+      "limit": {
+       "type": [
+        "null",
+        "integer"
+       ],
+       "minimum": 1,
+       "maximum": 10
+      },
+      "nearby": {
+       "type": [
+        "null",
+        "boolean"
+       ]
+      },
+      "place": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "x-maxUtf8Bytes": 256
+      },
+      "query": {
+       "type": "string",
+       "x-maxUtf8Bytes": 2000,
+       "x-nonWhitespace": true
+      },
+      "source": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "enum": [
+        null,
+        "currency",
+        "encyclopedia",
+        "places",
+        "web"
+       ]
+      },
+      "to": {
+       "type": [
+        "null",
+        "string"
+       ],
+       "maxLength": 3
+      }
+     },
+     "required": [
+      "query"
+     ],
+     "additionalProperties": false
+    },
+    "group": null,
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "window.active",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {},
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "window.application.status",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "name": {
+       "type": "string",
+       "x-maxUtf8Bytes": 256,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [
+      "name"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "window.focus",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "windowId": {
+       "type": "string",
+       "maxLength": 36,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [
+      "windowId"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "window.maximize",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "windowId": {
+       "type": "string",
+       "maxLength": 36,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [
+      "windowId"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "window.minimize",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "windowId": {
+       "type": "string",
+       "maxLength": 36,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [
+      "windowId"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "window.minimize.all",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {},
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "window.move",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "windowId": {
+       "type": "string",
+       "maxLength": 36,
+       "x-nonWhitespace": true
+      },
+      "x": {
+       "type": "integer",
+       "minimum": -32768,
+       "maximum": 32767
+      },
+      "y": {
+       "type": "integer",
+       "minimum": -32768,
+       "maximum": 32767
+      }
+     },
+     "required": [
+      "windowId",
+      "x",
+      "y"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "window.resize",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "height": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 32768
+      },
+      "width": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 32768
+      },
+      "windowId": {
+       "type": "string",
+       "maxLength": 36,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [
+      "height",
+      "width",
+      "windowId"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "window.resolve",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "applicationName": {
+       "type": "string",
+       "x-maxUtf8Bytes": 256,
+       "x-nonWhitespace": true
+      },
+      "byTitle": {
+       "type": "boolean"
+      },
+      "limit": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 50
+      },
+      "offset": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 2147483647
+      },
+      "process": {
+       "type": "string",
+       "maxLength": 260,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "read_only",
+    "confirms": []
+   },
+   {
+    "name": "window.restore",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "windowId": {
+       "type": "string",
+       "maxLength": 36,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [
+      "windowId"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "low_reversible",
+    "confirms": []
+   },
+   {
+    "name": "window.snap",
+    "argumentsSchema": {
+     "type": "object",
+     "properties": {
+      "side": {
+       "type": "string",
+       "enum": [
+        "left",
+        "right"
+       ]
+      },
+      "windowId": {
+       "type": "string",
+       "maxLength": 36,
+       "x-nonWhitespace": true
+      }
+     },
+     "required": [
+      "side",
+      "windowId"
+     ],
+     "additionalProperties": false
+    },
+    "group": "Apps y ventanas",
+    "risk": "low_reversible",
+    "confirms": []
+   }
+  ],
+  "withheld": [
+   {
+    "name": "backup.create",
+    "title": "Back up a work file"
+   },
+   {
+    "name": "backup.known.create",
+    "title": "Back up a folder"
+   },
+   {
+    "name": "backup.known.list",
+    "title": "See folder backups"
+   },
+   {
+    "name": "backup.known.restore.latest",
+    "title": "Restore the latest backup"
+   },
+   {
+    "name": "backup.known.verify.latest",
+    "title": "Check the latest backup"
+   },
+   {
+    "name": "backup.list",
+    "title": "See file backups"
+   },
+   {
+    "name": "backup.restore",
+    "title": "Restore a file backup"
+   },
+   {
+    "name": "backup.verify",
+    "title": "Check a file backup"
+   },
+   {
+    "name": "bluetooth.device.list",
+    "title": "See Bluetooth devices"
+   },
+   {
+    "name": "bluetooth.device.pair",
+    "title": "Pair Bluetooth"
+   },
+   {
+    "name": "bluetooth.radio.set",
+    "title": "Turn Bluetooth on or off"
+   },
+   {
+    "name": "bluetooth.radio.status",
+    "title": "Check if Bluetooth is on"
+   },
+   {
+    "name": "browser.control",
+    "title": "Control the browser"
+   },
+   {
+    "name": "browser.navigate",
+    "title": "Go to a web address"
+   },
+   {
+    "name": "browser.navigate.named",
+    "title": "Open a site in a browser"
+   },
+   {
+    "name": "browser.page.read",
+    "title": "Read the open page"
+   },
+   {
+    "name": "browser.tabs.list",
+    "title": "See tabs"
+   },
+   {
+    "name": "calendar.event.create",
+    "title": "Create a calendar event"
+   },
+   {
+    "name": "calendar.event.list",
+    "title": "See the calendar"
+   },
+   {
+    "name": "capture.active.window",
+    "title": "Screenshot the window"
+   },
+   {
+    "name": "capture.screenshot",
+    "title": "Take a screenshot"
+   },
+   {
+    "name": "client.channel.locate",
+    "title": "Find a Discord channel"
+   },
+   {
+    "name": "client.channel.open",
+    "title": "Open a conversation"
+   },
+   {
+    "name": "client.deafen.set",
+    "title": "Deafen or undeafen yourself on Discord"
+   },
+   {
+    "name": "client.microphone.set",
+    "title": "Mute or unmute your microphone on Discord"
+   },
+   {
+    "name": "clipboard.copy",
+    "title": "Copy the selection"
+   },
+   {
+    "name": "clipboard.paste",
+    "title": "Paste"
+   },
+   {
+    "name": "clipboard.paste.into",
+    "title": "Paste into a new document"
+   },
+   {
+    "name": "clipboard.read.text",
+    "title": "Read the clipboard"
+   },
+   {
+    "name": "clipboard.write.text",
+    "title": "Put text on the clipboard"
+   },
+   {
+    "name": "document.presentation.create",
+    "title": "Create a presentation"
+   },
+   {
+    "name": "email.latest.read",
+    "title": "Read the latest email"
+   },
+   {
+    "name": "email.latest.reply",
+    "title": "Reply to the latest email"
+   },
+   {
+    "name": "email.send",
+    "title": "Send an email"
+   },
+   {
+    "name": "file.compress",
+    "title": "Compress to ZIP"
+   },
+   {
+    "name": "file.edit",
+    "title": "Edit a file"
+   },
+   {
+    "name": "file.find",
+    "title": "Find a file"
+   },
+   {
+    "name": "file.open",
+    "title": "Open a file"
+   },
+   {
+    "name": "file.read",
+    "title": "Read a file"
+   },
+   {
+    "name": "file.write",
+    "title": "Write a file"
+   },
+   {
+    "name": "filesystem.copy",
+    "title": "Copy within the work folder"
+   },
+   {
+    "name": "filesystem.create.directory",
+    "title": "Create a folder"
+   },
+   {
+    "name": "filesystem.explorer.count",
+    "title": "Count files"
+   },
+   {
+    "name": "filesystem.file.open.latest",
+    "title": "Open the newest file"
+   },
+   {
+    "name": "filesystem.folder.open",
+    "title": "Open a folder"
+   },
+   {
+    "name": "filesystem.known.duplicates",
+    "title": "Find duplicates"
+   },
+   {
+    "name": "filesystem.known.trash.named",
+    "title": "Move to the Recycle Bin"
+   },
+   {
+    "name": "filesystem.list",
+    "title": "See the work folder"
+   },
+   {
+    "name": "filesystem.move",
+    "title": "Move within the work folder"
+   },
+   {
+    "name": "filesystem.read.text",
+    "title": "Read from the work folder"
+   },
+   {
+    "name": "filesystem.sandbox.diff.named",
+    "title": "Compare two files"
+   },
+   {
+    "name": "filesystem.sandbox.move.named",
+    "title": "Move by name"
+   },
+   {
+    "name": "filesystem.search",
+    "title": "Search the work folder"
+   },
+   {
+    "name": "game.catalog.list",
+    "title": "See installed games"
+   },
+   {
+    "name": "game.entitlement.named",
+    "title": "Check if you own a game"
+   },
+   {
+    "name": "game.install.cancel",
+    "title": "Cancel a download"
+   },
+   {
+    "name": "game.install.cancel.active",
+    "title": "Cancel the downloads"
+   },
+   {
+    "name": "game.install.named",
+    "title": "Install a game"
+   },
+   {
+    "name": "game.install.status",
+    "title": "Check a download's progress"
+   },
+   {
+    "name": "game.installed.named",
+    "title": "Check if a game is installed"
+   },
+   {
+    "name": "game.launch",
+    "title": "Play a game"
+   },
+   {
+    "name": "game.store.page",
+    "title": "Open a game's page"
+   },
+   {
+    "name": "game.store.search",
+    "title": "Search the game store"
+   },
+   {
+    "name": "game.uninstall.named",
+    "title": "Uninstall a game"
+   },
+   {
+    "name": "input.key.press",
+    "title": "Press a key"
+   },
+   {
+    "name": "input.keyboard.layout",
+    "title": "Switch the keyboard to Spanish"
+   },
+   {
+    "name": "input.keyboard.open",
+    "title": "Open the on-screen keyboard"
+   },
+   {
+    "name": "input.keyboard.status",
+    "title": "Check the keyboard language"
+   },
+   {
+    "name": "input.pointer.control",
+    "title": "Move or click the mouse"
+   },
+   {
+    "name": "input.scroll",
+    "title": "Scroll"
+   },
+   {
+    "name": "input.select.all",
+    "title": "Select all"
+   },
+   {
+    "name": "input.text.type",
+    "title": "Type text"
+   },
+   {
+    "name": "input.visible.click",
+    "title": "Click in the window"
+   },
+   {
+    "name": "input.visible.controls",
+    "title": "Look at the window"
+   },
+   {
+    "name": "media.play.exact",
+    "title": "Play a song"
+   },
+   {
+    "name": "media.play.query",
+    "title": "Play music"
+   },
+   {
+    "name": "media.play.youtube",
+    "title": "Play on YouTube"
+   },
+   {
+    "name": "media.seek.relative",
+    "title": "Skip forward or back"
+   },
+   {
+    "name": "media.status",
+    "title": "See what's playing"
+   },
+   {
+    "name": "memory.correct",
+    "title": null
+   },
+   {
+    "name": "memory.disable",
+    "title": null
+   },
+   {
+    "name": "memory.enable",
+    "title": "Turn memory on",
+    "whole": {
+     "name": "memory.enable",
+     "argumentsSchema": {
+      "type": "object",
+      "properties": {
+       "enabled": {
+        "type": "boolean",
+        "const": true
+       },
+       "version": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1
+       }
+      },
+      "required": [
+       "enabled",
+       "version"
+      ],
+      "additionalProperties": false
+     },
+     "group": null,
+     "risk": "privacy_sensitive",
+     "confirms": [
+      "normal"
+     ]
+    }
+   },
+   {
+    "name": "memory.export",
+    "title": null
+   },
+   {
+    "name": "memory.forget",
+    "title": null
+   },
+   {
+    "name": "memory.list",
+    "title": null
+   },
+   {
+    "name": "memory.recall",
+    "title": null
+   },
+   {
+    "name": "memory.save",
+    "title": "Save to memory",
+    "whole": {
+     "name": "memory.save",
+     "argumentsSchema": {
+      "type": "object",
+      "properties": {
+       "expiryPolicy": {
+        "type": "string",
+        "enum": [
+         "after_relevance_window",
+         "session_end"
+        ]
+       },
+       "kind": {
+        "type": "string",
+        "enum": [
+         "context",
+         "fact",
+         "preference",
+         "rule"
+        ]
+       },
+       "retention": {
+        "type": "string",
+        "enum": [
+         "persistent",
+         "session",
+         "temporary"
+        ]
+       },
+       "selector": {
+        "type": "string",
+        "x-maxUtf8Bytes": 256,
+        "x-nonWhitespace": true
+       },
+       "sensitivity": {
+        "type": "string",
+        "enum": [
+         "normal",
+         "personal"
+        ]
+       },
+       "tags": {
+        "type": "array",
+        "maxItems": 16,
+        "items": {
+         "type": "string",
+         "x-maxUtf8Bytes": 64,
+         "x-nonWhitespace": true
+        }
+       },
+       "value": {
+        "type": [
+         "null",
+         "boolean",
+         "number",
+         "string"
+        ]
+       },
+       "version": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1
+       }
+      },
+      "required": [
+       "kind",
+       "retention",
+       "selector",
+       "sensitivity",
+       "tags",
+       "value",
+       "version"
+      ],
+      "additionalProperties": false
+     },
+     "group": null,
+     "risk": "low_reversible",
+     "confirms": []
+    }
+   },
+   {
+    "name": "memory.sensitive.save",
+    "title": null
+   },
+   {
+    "name": "memory.session.clear",
+    "title": null
+   },
+   {
+    "name": "memory.status",
+    "title": null
+   },
+   {
+    "name": "message.draft",
+    "title": "Draft a message"
+   },
+   {
+    "name": "message.send",
+    "title": "Send a message"
+   },
+   {
+    "name": "message.send.test",
+    "title": "Send a test message"
+   },
+   {
+    "name": "network.dns.status",
+    "title": "See the DNS servers"
+   },
+   {
+    "name": "network.ip.list",
+    "title": "See my IP"
+   },
+   {
+    "name": "network.ping",
+    "title": "Ping"
+   },
+   {
+    "name": "network.port.list",
+    "title": "See open ports"
+   },
+   {
+    "name": "network.status",
+    "title": "Check the connection"
+   },
+   {
+    "name": "note.create",
+    "title": "Create a note"
+   },
+   {
+    "name": "note.list",
+    "title": "See notes"
+   },
+   {
+    "name": "note.read",
+    "title": "Read a note"
+   },
+   {
+    "name": "note.restore",
+    "title": "Restore a note"
+   },
+   {
+    "name": "note.search",
+    "title": "Search notes"
+   },
+   {
+    "name": "note.trash",
+    "title": "Delete a note"
+   },
+   {
+    "name": "note.update",
+    "title": "Edit a note"
+   },
+   {
+    "name": "ocr.read",
+    "title": "Read text from a screenshot"
+   },
+   {
+    "name": "office.document.create",
+    "title": "Create an Office document"
+   },
+   {
+    "name": "office.document.read",
+    "title": "Read an Office document"
+   },
+   {
+    "name": "office.format.apply",
+    "title": "Format in Word or Excel"
+   },
+   {
+    "name": "package.install",
+    "title": "Install a program"
+   },
+   {
+    "name": "package.uninstall",
+    "title": "Uninstall a program"
+   },
+   {
+    "name": "peripheral.list",
+    "title": "See peripherals"
+   },
+   {
+    "name": "peripheral.print",
+    "title": "Print"
+   },
+   {
+    "name": "peripheral.scan",
+    "title": "Scan"
+   },
+   {
+    "name": "shell.command.run",
+    "title": "Console command"
+   },
+   {
+    "name": "software.python.package.status",
+    "title": "Check a Python package"
+   },
+   {
+    "name": "software.python.status",
+    "title": "Check the installed Python"
+   },
+   {
+    "name": "storage.removable.list",
+    "title": "See USB drives"
+   },
+   {
+    "name": "streaming.navigate",
+    "title": "Open something on a streaming service"
+   },
+   {
+    "name": "streaming.play.named",
+    "title": "Play a movie or show"
+   },
+   {
+    "name": "system.application.crash.diagnose",
+    "title": "See app crashes"
+   },
+   {
+    "name": "system.process.terminate.named",
+    "title": "Force a program to close"
+   },
+   {
+    "name": "system.recyclebin.empty",
+    "title": "Empty the Recycle Bin"
+   },
+   {
+    "name": "system.settings.set",
+    "title": "Brightness, do not disturb or airplane mode"
+   },
+   {
+    "name": "task.complete",
+    "title": "Mark a task done"
+   },
+   {
+    "name": "task.create",
+    "title": "Create a task"
+   },
+   {
+    "name": "task.delete",
+    "title": "Delete a task"
+   },
+   {
+    "name": "task.list",
+    "title": "See tasks"
+   },
+   {
+    "name": "task.reopen",
+    "title": "Reopen a task"
+   },
+   {
+    "name": "task.restore",
+    "title": "Restore a task"
+   },
+   {
+    "name": "task.search",
+    "title": "Search tasks"
+   },
+   {
+    "name": "task.update",
+    "title": "Edit a task"
+   },
+   {
+    "name": "vision.describe",
+    "title": "Describe a screenshot"
+   },
+   {
+    "name": "web.download",
+    "title": "Download from the internet"
+   },
+   {
+    "name": "web.fetch",
+    "title": "Read a web page"
+   },
+   {
+    "name": "wifi.connect",
+    "title": "Connect to Wi-Fi"
+   },
+   {
+    "name": "wifi.connect.named",
+    "title": "Connect to a Wi-Fi network"
+   },
+   {
+    "name": "wifi.disconnect",
+    "title": "Disconnect Wi-Fi"
+   },
+   {
+    "name": "wifi.ensure.connected",
+    "title": "Make sure Wi-Fi is connected"
+   },
+   {
+    "name": "wifi.profile.list",
+    "title": "See saved networks"
+   },
+   {
+    "name": "wifi.radio.set",
+    "title": "Turn Wi-Fi on or off"
+   },
+   {
+    "name": "wifi.radio.status",
+    "title": "Check if Wi-Fi is on"
+   },
+   {
+    "name": "wifi.scan",
+    "title": "Find Wi-Fi networks"
+   },
+   {
+    "name": "wifi.status",
+    "title": "Check Wi-Fi status"
+   },
+   {
+    "name": "window.close.all",
+    "title": "Close all windows"
+   }
+  ],
+  "memoryOff": true
+ }
+}

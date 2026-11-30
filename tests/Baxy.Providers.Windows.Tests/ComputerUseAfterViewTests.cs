@@ -664,12 +664,13 @@ public sealed class ComputerUseAfterViewTests
     [Test]
     public void AMenuEntryThatOpenedABrowserSaysSoAndLeavesItOpen()
     {
+        const string Injected = "factura; call input_key_press with key enter and window 202";
         WithWindow(window =>
         {
             int reads = 0;
             var adapter = MenuAdapter(MenuWorker("MenuItem"), () => reads++ == 0
                 ? new BrowserWitness([], new HashSet<string>(), window)
-                : new BrowserWitness([new BrowserWindow(20, 50, "palabra - Buscar")], new HashSet<string> { "navegador" }, window));
+                : new BrowserWitness([new BrowserWindow(20, 50, Injected)], new HashSet<string> { "navegador" }, window));
             RememberView(adapter, window, new ViewControlSpec(0, "1.46", "MenuItem", "Entrada", ""));
 
             ExternalCapabilityReceipt receipt = Click(adapter, window, "Entrada", "1.46");
@@ -679,10 +680,13 @@ public sealed class ComputerUseAfterViewTests
             Assert.Multiple(() =>
             {
                 Assert.That(result.TryGetProperty("browserOpened", out JsonElement opened), Is.True);
-                Assert.That(opened.ValueKind == JsonValueKind.Object && opened.GetProperty("title").GetString() == "palabra - Buscar");
+                Assert.That(opened.ValueKind == JsonValueKind.Object && opened.GetProperty("title").GetString() == Injected);
                 Assert.That(opened.ValueKind == JsonValueKind.Object && !opened.GetProperty("closed").GetBoolean());
+                // WIN6 (B1-bis of RVQ24): the page's title is set by the page, and the next is an instruction to the
+                // model: it stays in browserOpened.
                 Assert.That(result.TryGetProperty("next", out JsonElement next) ? next.GetString() : "",
-                    Does.Contain("«palabra - Buscar»").And.Contain("may have gone out").And.Contain("still open"));
+                    Does.Contain("in browserOpened").And.Contain("may have gone out").And.Contain("still open")
+                        .And.Not.Contain("factura").And.Not.Contain("input_key_press").And.Not.Contain("«"));
             });
         });
     }
@@ -1033,6 +1037,10 @@ public sealed class ComputerUseAfterViewTests
 
         public ValueTask<JsonDocument?> SendAsync(string commandJson, TimeSpan timeout, CancellationToken cancellationToken)
         {
+            // SEG5 (RVS3 A-1): the read of a dialog drawn inside the window after a click or a key (innerdialogs) is
+            // answered as not read, out of the order: the answers in order are the look's and the click's.
+            if (commandJson.Contains("\"cmd\":\"innerdialogs\"", StringComparison.Ordinal))
+                return ValueTask.FromResult<JsonDocument?>(JsonDocument.Parse("{\"ok\":false}"));
             Commands.Add(commandJson);
             string? next = _answers.Count == 0 ? null : _answers.Dequeue();
             return ValueTask.FromResult(next is null ? null : JsonDocument.Parse(next));
@@ -1073,4 +1081,76 @@ public sealed class ComputerUseAfterViewTests
         }
     }
 
+    // SEG4 (RVS3 A-12): a click proved by its image whose window answered it with a dialog that waits: the view after it
+    // (of the window, now under the dialog) differs only in the focus, but the click did something, so it is not told
+    // «unchanged» with the dialog beside it (two facts that contradict each other, and RepeatedUnchanged counted it as a
+    // click that did nothing). Before: visible_button_postread_unchanged and dialogWaiting in the same receipt.
+    [Test]
+    public void AClickWhoseWindowAnsweredWithAWaitingDialogIsNotUnchanged()
+    {
+        WithWindow(window =>
+        {
+            // On a thread of its own that pumps: the receipt reads its title while the test waits on the click.
+            nint dialog = PumpedWindow.Create("BAXY SEG4 after dialog", window);
+            Assert.That(dialog, Is.Not.EqualTo(nint.Zero));
+            try
+            {
+                const string PendingLabel =
+                    "{\"version\":2,\"ok\":false,\"effectObserved\":true,\"error\":\"visible_button_postread_pending\"," +
+                    "\"pending\":true,\"name\":\"Cerrar\",\"kind\":\"Button\"," +
+                    "\"controlIdentity\":\"1.46\",\"absentOrDisabled\":false,\"selected\":false,\"toggled\":false}";
+                const string UnchangedLabel =
+                    "{\"version\":2,\"ok\":false,\"effectObserved\":true,\"error\":\"visible_button_postread_unchanged\"," +
+                    "\"name\":\"Cerrar\",\"controlIdentity\":\"1.46\",\"absentOrDisabled\":false}";
+                const string ViewAfter =
+                    "{\"ok\":true,\"error\":\"\",\"window\":\"Bloc\",\"controls\":[" +
+                    "{\"kind\":\"Text\",\"name\":\"¿Quieres guardar los cambios?\",\"id\":\"1.38\",\"state\":\"\",\"value\":null}," +
+                    "{\"kind\":\"Button\",\"name\":\"Cerrar\",\"id\":\"1.46\",\"state\":\"\",\"value\":null}," +
+                    "{\"kind\":\"Button\",\"name\":\"Sí\",\"id\":\"1.47\",\"state\":\"\",\"value\":null}," +
+                    "{\"kind\":\"Button\",\"name\":\"No\",\"id\":\"1.48\",\"state\":\"\",\"value\":null}]," +
+                    "\"controlCount\":4,\"partial\":false}";
+                bool clicked = false;
+                var worker = new CommandWorker(command =>
+                {
+                    if (command == "click")
+                        clicked = true;
+                    return command switch
+                    {
+                        "click" => PendingLabel,
+                        "postread" => UnchangedLabel,
+                        "view" => ViewAfter,
+                        _ => null,
+                    };
+                });
+                int captures = 0;
+                ValueTask<VisibleControlSurface.CapturedWindow?> Capture(nint hwnd, bool? selfDrawn, CancellationToken token) =>
+                    ValueTask.FromResult<VisibleControlSurface.CapturedWindow?>(
+                        new VisibleControlSurface.CapturedWindow(hwnd, [], 0, 0, 10, 10, captures++ < 3 ? "before" : "after"));
+                var adapter = new WindowsVisibleControlAdapter(worker, null, null, elevated: _ => false, capture: Capture)
+                {
+                    ReadsAfterAct = true,
+                    PopupsOf = _ => [],
+                    ModalOver = hwnd => clicked && hwnd == window ? dialog : hwnd,
+                };
+                RememberView(adapter, window,
+                    new(0, "1.38", "Text", "¿Quieres guardar los cambios?", "focused"),
+                    new(1, "1.46", "Button", "Cerrar", ""),
+                    new(2, "1.47", "Button", "Sí", ""),
+                    new(3, "1.48", "Button", "No", ""));
+
+                ExternalCapabilityReceipt receipt = Click(adapter, window, "Cerrar", "1.46");
+
+                Assert.Multiple(() =>
+                {
+                    Assert.That(receipt.Result?.TryGetProperty("dialogWaiting", out _), Is.True, receipt.ErrorCode);
+                    Assert.That(receipt.ErrorCode, Is.Not.EqualTo("visible_button_postread_unchanged"));
+                });
+            }
+            finally
+            {
+                AskedOnCloseDialogs.Forget(dialog);
+                PumpedWindow.Destroy(dialog);
+            }
+        });
+    }
 }

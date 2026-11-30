@@ -87,13 +87,21 @@ internal sealed record OpenApplicationResult(
     // PlaceWindowChanged (Renew al máximo, 6.2): with a place, whether the application's window was drawn differently
     // within the place's watch after its address, aids on or off; absent when no drawing was read. A change does not
     // prove the place arrived (a window starting cold nearly always changes).
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? PlaceWindowChanged = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? PlaceWindowChanged = null,
+    // NewDocumentMade (NDOC1, VIVO48): false when a new document was asked and the opening, verified, made none (the
+    // application opened without one); absent otherwise (NewDocument says one made).
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? NewDocumentMade = null);
 
 // A game of a catalog: its number there and its name.
 internal sealed record PlacedGame(string Number, string Name);
 
-// A window as the receipts name it: its title and the program a view names it by.
-internal sealed record WindowName(string Title, string Process);
+// A window as the receipts name it: its title and the program a view names it by. CoversIt (RET3, RVT17 R-B1): it is
+// drawn over the opened window's centre (read there); absent: it holds the front, and nothing read says it is over it
+// (written only when true: such a receipt is the base's, measured).
+internal sealed record WindowName(
+    string Title,
+    string Process,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool CoversIt = false);
 
 internal sealed record AudioVolumeArguments(
     [property: JsonRequired] int Level);
@@ -222,6 +230,11 @@ internal sealed record SystemStatusMemoryResult(
     public string InUse => ReadingUnits.Size(TotalBytes - Math.Min(AvailableBytes, TotalBytes));
 
     public string? InUseShare => ReadingUnits.Share(TotalBytes - Math.Min(AvailableBytes, TotalBytes), TotalBytes);
+
+    // VYT5 (fila 22, en vivo VIVO12): asked for the share that is free, the 4B divided by itself and said 39 % for 3,96 %,
+    // or gave inUseShare as the free one (61,15 %), and the answer check's three rounds did not mend it (4 of 6 live; 17 of 30
+    // on the 9281). The free share written as the one in use is: 0 of 30 on the same bench, with no round.
+    public string? AvailableShare => ReadingUnits.Share(Math.Min(AvailableBytes, TotalBytes), TotalBytes);
 }
 
 internal sealed record SystemStatusDiskResult(
@@ -236,6 +249,9 @@ internal sealed record SystemStatusDiskResult(
     public string InUse => ReadingUnits.Size(Math.Max(0, TotalBytes - AvailableBytes));
 
     public string? InUseShare => ReadingUnits.Share(Math.Max(0, TotalBytes - AvailableBytes), TotalBytes);
+
+    // VYT5: the free share written, as for the memory (SystemStatusMemoryResult.AvailableShare).
+    public string? AvailableShare => ReadingUnits.Share(Math.Clamp(AvailableBytes, 0, Math.Max(0, TotalBytes)), TotalBytes);
 }
 
 internal sealed record SystemStatusBatteryResult(

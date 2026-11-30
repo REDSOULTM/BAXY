@@ -34,7 +34,8 @@ internal sealed record NativeTurnConfirmation(
     bool Proposal,
     bool EffectStarted = false,
     string? Cause = null,
-    string? Shown = null);
+    string? Shown = null,
+    string? Said = null);
 
 /// <summary>
 /// BAXY Renew's harness: the native tool loop (BFCL multi-turn, Qwen function calling, OpenAI Agents run loop). The
@@ -139,7 +140,8 @@ internal sealed class NativeTurnLoop
         internal Func<string, string?>? ToolOn { get; init; }
 
         /// <summary>ARR3: what a completed baxy.settings.set adds to its result, by its arguments (ToolProfile.StandInNote):
-        /// the profile that runs now when the start stood in for the person's; null for anything else.</summary>
+        /// the profile that runs now when the start stood in for the person's, or (PERF1, «saved») a profile saved over
+        /// what the card held at this start; null for anything else.</summary>
         internal Func<JsonObject, JsonObject?>? SettingNote { get; init; }
 
         /// <summary>COR1: whether one of BAXY's own brakes (OwnBrakes, by its setting) is on as the person's settings
@@ -160,9 +162,13 @@ internal sealed class NativeTurnLoop
         internal Func<int?>? MemoryRecords { get; init; }
 
         /// <summary>DIAX15: how BAXY itself listens, as the view shows it (<see cref="ListensForBaxy"/>,
-        /// <see cref="ListensOnTheButton"/> or <see cref="ListensNot"/>), told beside Windows' microphone in
-        /// audio.microphone.status's result; null: not said.</summary>
+        /// <see cref="ListensOnTheButton"/>, <see cref="ListensOnThePress"/> or <see cref="ListensNot"/>), told beside
+        /// Windows' microphone in audio.microphone.status's result; null: not said.</summary>
         internal Func<string>? Listening { get; init; }
+
+        /// <summary>MIC2 (RVS37 B1): why BAXY cannot listen, where the App tells it (<see cref="OffBecause"/>); null: not
+        /// known, and not said.</summary>
+        internal Func<string?>? ListeningOffBecause { get; init; }
 
         /// <summary>REM8 (REV16 M-4): whether the tool profile keeps this operation on (ToolProfile.InProfile); null where
         /// none is kept: weighed as off.</summary>
@@ -190,8 +196,20 @@ internal sealed class NativeTurnLoop
         /// say tells the model the ones their words name, NetworkEgress.Named); null: none is read.</summary>
         internal Func<IReadOnlyList<(string Title, string? Process)>>? Windows { get; init; }
 
+        /// <summary>CONS6: how many windows and processes app.close of that application name reaches now, read only
+        /// (Baxy.Core ApplicationCloseReach), for the card of a close held for an application nobody named; null: not known.</summary>
+        internal Func<string, CancellationToken, ValueTask<(int Windows, int Processes)?>>? CloseReach { get; init; }
+
         /// <summary>ALR1: the alarms and reminders ringing now, for the turn's note (null when none rings).</summary>
         internal Func<JsonArray?>? Ringing { get; init; }
+
+        /// <summary>GUA6/GUA7: the buttons that dialog of that process still shows, read now (null: it is gone); with it
+        /// the App tells the mind, each turn, the dialog a close stopped at that is still waiting.</summary>
+        internal Func<int, long, IReadOnlyList<string>?>? DialogWaiting { get; init; }
+
+        /// <summary>APPC4 (RVA1 N3): the same check with the title read now (a dialog drawn inside the window that asked);
+        /// when set, it is the one used.</summary>
+        internal Func<int, long, DialogRead?>? DialogRead { get; init; }
 
         /// <summary>RUT1: the person's routines as baxy.routines keeps them (documentacion/RUTINAS.md), for the mind's
         /// note and the person's own shortcut (null when there is none).</summary>
@@ -199,8 +217,9 @@ internal sealed class NativeTurnLoop
 
         /// <summary>Banco de uso 2026-11-03 (R11, R12): the visible rows of the lists of other applications' windows that
         /// the first comparison accepts, and (encargo 65) the tabs of their tab strips that the second accepts
-        /// (VisibleRows), each with its window; the reader keeps no other. Null: none is read.</summary>
-        internal Func<Func<string, bool>, Func<string, bool>, IReadOnlyList<VisibleRow>>? Rows { get; init; }
+        /// (VisibleRows), each with its window; the reader keeps no other. VROW1: with the programs whose windows were not
+        /// read in time. Null: none is read.</summary>
+        internal Func<Func<string, bool>, Func<string, bool>, RowsRead>? Rows { get; init; }
     }
 
     /// <summary>How long a heartbeat's proposal waits for the person's Sí or No.</summary>
@@ -214,6 +233,10 @@ internal sealed class NativeTurnLoop
     private readonly TimeProvider _time;
     private readonly SilenceNotice _notice;
     private readonly NetworkEgress _egress = new();
+    // VROW1: the programs whose windows' lists the last read of the rows could not read in time (NamedWindows).
+    private IReadOnlyList<string> _rowsNotRead = [];
+    // GUA6: the dialog a close stopped at, checked at each turn's start (null when the host cannot read dialogs).
+    private readonly WaitingDialog? _dialog;
     // uso-90: signing in to an account of the person's waits for their «sí» (AccountFlow).
     private readonly AccountFlow _accounts = new();
     private readonly SaidFolders _said;
@@ -229,6 +252,10 @@ internal sealed class NativeTurnLoop
     // and its card says why (_proposalCause).
     private bool _proposalByBeat;
     private string? _proposalCause;
+    // CONS6: how many windows and processes an app.close held for an application nobody named reaches, for its card.
+    private (int Windows, int Processes)? _proposalReach;
+    // APPB12: the name the person said, on the card of an app.open held because its installed name lacks a word of it.
+    private string? _proposalSaidName;
     // AUT2: what the update held for a new agreement says of it (its fingerprint and the texts' paths), while it waits.
     private JsonObject? _agreement;
     // Where the waiting call acts beside the folder the person named (SaidFolders), for its result once approved.
@@ -243,6 +270,15 @@ internal sealed class NativeTurnLoop
     private bool _takingOffer;
     // SIS3: the mind read the person's words as their yes to what this step does (MindStep.TheirYes, Mind._their_answer).
     private bool _theirYes;
+    // PRIV4 (RVS41 A1): the mind says this step sends out a name the person's memory gave (MindStep.Recalled).
+    private bool _recalled;
+    // CONS1 (VIVO33 caso 31): the mind says this app_open is one it held because nobody named that application (MindStep.Unnamed);
+    // CONS6: or this app_close, of an application their words do not name.
+    private bool _unnamed;
+    // APPB12: with _unnamed, the name the person said that the app_open's installed name lacks a word of (MindStep.SaidName).
+    private string? _saidName;
+    // APPB14: with _unnamed, the title of the office.document.create that is not the person's (MindStep.UnsaidTitle).
+    private string? _unsaidTitle;
     // TPV5: the person's words answer a question or an offer of BAXY's (the turn before ended asking in words, a result of
     // it offered a call, or its card's question was published before them): what holds closing BAXY (HeldForTheYes). The
     // offer counts without the «?» (banco TPV5, semilla 1: «sale, va» after an offer worded without «?» closed BAXY).
@@ -283,6 +319,8 @@ internal sealed class NativeTurnLoop
     internal NativeTurnLoop(Host host, TimeProvider? time = null)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
+        _dialog = host.DialogRead is { } read ? new WaitingDialog(read)
+            : host.DialogWaiting is { } probe ? new WaitingDialog(probe) : null;
         _time = time ?? TimeProvider.System;
         _notice = new SilenceNotice(_time);
         _said = new SaidFolders(host.PersonFolder);
@@ -342,7 +380,7 @@ internal sealed class NativeTurnLoop
             () => mind.DecideAsync(text, TakeWaitingCall(), cancellationToken, Stopwatch.GetElapsedTime(arrivedAt), front,
                 // Encargo 119 (G7): titles only; the rows and tabs of NamedWindows are read when a rule asks, not each turn.
                 _host.Windows is { } windows ? _egress.Named(windows()) : null, _host.Ringing?.Invoke(),
-                _host.Routines?.Invoke(), _host.MemoryRecords?.Invoke()),
+                _host.Routines?.Invoke(), _host.MemoryRecords?.Invoke(), _dialog?.Now()),
             cancellationToken);
     }
 
@@ -420,6 +458,14 @@ internal sealed class NativeTurnLoop
         if (!MemoryOperationProtector.IsMemoryOperation(prepared.OperationName))
         {
             call["arguments"] = PrivateArguments(prepared);
+        }
+
+        // GUA10 (RVT10 B1, invariant 4): a press the kernel holds because it cannot be undone (RiskPolicy.CannotBeUndone of
+        // this very invocation: «No guardar», «Don't Save», a delete…). The mind takes the person's yes for it only when
+        // BAXY's question named its label (Mind._yes_unnamed); a typed fact of the call, never read from their words.
+        if (Baxy.Kernel.Policy.RiskPolicy.CannotBeUndone(prepared.OperationName, prepared.Arguments))
+        {
+            call["cannotBeUndone"] = true;
         }
 
         // AUT2: what waits is the person's acceptance of a new agreement (Mind._agreement_answer).
@@ -614,7 +660,7 @@ internal sealed class NativeTurnLoop
                 case { Kind: "question" }:
                     if (!_beat)
                     {
-                        _egress.Asked();
+                        _egress.Asked(step.Text);
                     }
 
                     Publish(step.Text, PublicResponseRoute.Clarification);
@@ -653,7 +699,36 @@ internal sealed class NativeTurnLoop
                 continue;
             }
 
-            _notice.Running(true);
+            // AVIS6: the step's own marks are this call's, set before its notice is decided (WaitsForTheYes reads them).
+            _theirYes = step.TheirYes;
+            _recalled = step.Recalled;
+            _unnamed = step.Unnamed;
+            _saidName = step.SaidName;
+            _unsaidTitle = step.UnsaidTitle;
+
+            // AVIS3 (fila 13, VIVOPC1): a call whose form the engine always refuses (ForeseenRefusal, the engine's own rule) opens
+            // no notice: the phrase the model writes for it («Estoy activando el modo sin confirmaciones») would be said
+            // when the refusal came after it. Any other call opens it as before.
+            // AVIS5 (AVIS4 §4): and baxy.settings.set with a setting or a value that the catalog or the setting does not take.
+            bool foreseenRefusal = step.Operation is ForeseenRefusal.SettingsOperation or OwnSettingDomain.Operation
+                && ForeseenRefusal.AlwaysRefused(step.Operation!,
+                    System.Text.Json.JsonSerializer.SerializeToElement(step.Arguments!));
+            // AVIS4 (fila 13 (a), VIVOPC3: «Estoy activando el modo sin confirmaciones» escrito 3 de 6 veces con la tarjeta del
+            // «sí» esperando): the same for a call of BAXY's own settings that the App itself holds for the person's «sí»
+            // (WaitsForTheYes: the rule ExecuteAsync applies a moment later, compared on the call's form and the person's words).
+            // It does not run, so no notice is asked for it; the confirmed call, when it runs, is a call like any.
+            // AVIS6 (VIVO51, Completo: «Abro la calculadora para que hagas cuentas.» written before the card of an app.open
+            // held as an app nobody named, and left written after the «No»): the same for any call the App holds for the
+            // «sí», whatever its cause (WaitsForTheYes).
+            // AVIS7: and for an answer that runs nothing («no»), a call the tool profile keeps off (OffHeld) or a privacy
+            // switch refuses, and a heartbeat's call it proposes. AVIS8: and a routine with a step they refuse, a
+            // heartbeat's conversation call, and a «yes» to a call the switches refuse at its approval. AVIS9: and a call
+            // sent back before it runs (a search with none of their words, a channel not named, a folder left out).
+            if (!foreseenRefusal && !WaitsForTheYes(step.Operation!, step.Arguments!))
+            {
+                _notice.Running(true);
+            }
+
             string? ran = null;
             try
             {
@@ -662,7 +737,6 @@ internal sealed class NativeTurnLoop
                     await Task.WhenAny(_notice.AheadAsync(), Task.Delay(NoticeAheadAtMost, cancellationToken));
                 }
 
-                _theirYes = step.TheirYes;
                 observation = ran = await ExecuteAsync(step.Operation!, step.Arguments!, cancellationToken);
             }
             finally
@@ -679,6 +753,12 @@ internal sealed class NativeTurnLoop
             // at the call budget. So it does past the turn's time and after a call that came back the same (TurnClosing).
             bool spent = closing.AfterCall(calls, Stopwatch.GetElapsedTime(_turnStarted), step.Operation!,
                 step.Arguments!.ToJsonString(), observation);
+            // OFI2: closed for the acts that failed in a row in one window, its result says what was tried there.
+            if (spent && closing.WindowGaveUp is { } gaveUp)
+            {
+                observation = TurnClosing.WithGaveUp(observation, gaveUp);
+            }
+
             bool final = spent || _host.Core() is not { IsReady: true } || HasPendingConfirmation;
             if (WaitingPrepared() is { } waiting)
             {
@@ -709,7 +789,9 @@ internal sealed class NativeTurnLoop
             // REM4 (REV14 A-R3): after an unclear answer only a line that asks («…?») is its question again; any other
             // («Vale, lo dejamos.») is not, and the call is dropped when the turn ends (DropUnasked), never left under its
             // card for a «Sí» pressed or a «perfecto» read as one.
-            bool notAsked = _askedAgain && !text.TrimEnd().EndsWith('?');
+            // GUA10C, measured (HF): for a press that cannot be undone, a line that names its label as written asks for it
+            // too («Dime «No guardar» para cerrar sin guardar.»); only their saying that label confirms it.
+            bool notAsked = _askedAgain && !text.TrimEnd().EndsWith('?') && !NamesUndoneLabel(text);
             if (notAsked || !ConfirmationAsk.Asks(HasPendingConfirmation, _askedAt, _turnStarted))
             {
                 // A call asked in an earlier turn still waits: this line is not its question, and from now on it is no
@@ -756,9 +838,23 @@ internal sealed class NativeTurnLoop
             EffectStarted: !held && _pending!.ReconciliationRequired, Cause: memory ? MemoryCardCause(prepared.OperationName)
                 : memoryTools ? MemoryToolsOffCause
                 : held ? _proposalCause
-                : _pending!.SystemChange is null ? null : PendingOperationConfirmation.SystemChangeCause,
-            Shown: memory ? HeldDatum(prepared) : null);
+                : _pending!.SystemChange is not null ? PendingOperationConfirmation.SystemChangeCause
+                : _pending.StoreGame is not null ? _pending.GameCause
+                : null,
+            Shown: memory ? HeldDatum(prepared)
+                : held && _proposalCause == UnnamedCause && _proposalReach is { } reach
+                ? FieldStepProjection.CloseReach(FieldStepProjection.Target(PrivateArguments(prepared)), reach.Windows,
+                    reach.Processes, UiLanguage.IsEnglish)
+                : null,
+            Said: held && _proposalCause == NameNotSaidCause ? _proposalSaidName : null);
     }
+
+    // APP3: the game launch an opening by a store is, as game.launch's own arguments (the hold weighs its title).
+    private static JsonObject GameLaunchOf(System.Text.Json.JsonElement game) => new()
+    {
+        ["appId"] = game.TryGetProperty("gameNumber", out System.Text.Json.JsonElement number) ? number.GetString() : null,
+        ["title"] = game.TryGetProperty("title", out System.Text.Json.JsonElement title) ? title.GetString() : null,
+    };
 
     private static bool HeldMemory(string operation) =>
         MemoryOperationProtector.IsMemoryOperation(operation) && FieldStepProjection.HeldWhole(operation);
@@ -844,14 +940,12 @@ internal sealed class NativeTurnLoop
         _offerPassed = _takingOffer ? null : _offered;
         _offered = null;
 
-        _host.StepStarted?.Invoke(_stepId, operation,
-            MemoryOperationProtector.IsMemoryOperation(operation) ? new JsonObject() : (JsonObject)arguments.DeepClone());
-
         // Anything else the person asked for replaces a confirmation still waiting: it is dropped, never run later (a
         // heartbeat never starts with one waiting, RunBeatAsync).
         DropPending();
         if (IsConversation(operation))
         {
+            StartStep(operation, arguments);
             string ran = RunConversation(operation, arguments);
             return Record(operation, arguments, started, ran, sent: StatusOf(ran) == OperationStatuses.Completed);
         }
@@ -920,10 +1014,17 @@ internal sealed class NativeTurnLoop
         // chat application), with those rows alone.
         JsonArray? named = null;
         JsonArray Named() => named ??= NamedWindows();
-        if (!_beat && _egress.Unsaid(operation, arguments, Named) is { } unsaid)
+        // RET4 (RVT19 E-B1): a channel only shown in the model's question counts only when the «sí» is asked (normal mode).
+        // RET5 (RVL2 N1): a mode file that cannot be read asks no «sí» here (the engine reads it apart, a moment later).
+        if (!_beat && _egress.Unsaid(operation, arguments, Named, static () => InNormalMode()) is { } unsaid)
         {
-            return Record(operation, arguments, started, Observation("rejected", unsaid.Code,
-                Unsaid(descriptor, unsaid.Code, unsaid.Next, named)));
+            JsonObject facts = Unsaid(descriptor, unsaid.Code, unsaid.Next, named);
+            if (named is not null)
+            {
+                TellNotRead(facts);
+            }
+
+            return Record(operation, arguments, started, Observation("rejected", unsaid.Code, facts));
         }
 
         // Renew al máximo (w6, rutas): a file call that leaves out the folder the person named in this turn is routed
@@ -978,7 +1079,7 @@ internal sealed class NativeTurnLoop
 
         // COR1: nobody asked a heartbeat to relax one of BAXY's own brakes: it is proposed, with its cause on the card.
         string? egress = HeldForTheYes(operation, arguments)
-            ?? (_beat && RelaxesABrake(operation, arguments) ? OwnBrakes.Cause : null);
+            ?? (_beat && ChangesABrake(operation, arguments) ? OwnBrakes.Cause : null);
         if (egress is not null || (_beat && BeatProposes(descriptor, arguments)))
         {
             // Nobody asked (a heartbeat), or what it sends out is not the person's to send unasked (NetworkEgress): the
@@ -986,6 +1087,7 @@ internal sealed class NativeTurnLoop
             _proposal = prepared;
             _proposalByBeat = _beat;
             _proposalCause = egress;
+            _proposalSaidName = egress == NameNotSaidCause ? _saidName : null;
             _waitingSaid = said;
             _proposalExpiresUtc = _time.GetUtcNow() + ProposalLifetime;
             _askedAt = ConfirmationAsk.Unpublished;
@@ -999,6 +1101,10 @@ internal sealed class NativeTurnLoop
             if (egress == OwnBrakes.Cause)
             {
                 held["next"] += "; " + OwnBrakes.HeldNext;
+                if (OwnBrakes.WouldDo(operation, arguments) is { } wouldDo)
+                {
+                    held["wouldDo"] = wouldDo;
+                }
             }
 
             if (egress is OfferedCause or ExitCause)
@@ -1006,10 +1112,49 @@ internal sealed class NativeTurnLoop
                 held["next"] += "; " + (egress == OfferedCause ? OfferedNext : ExitNext);
             }
 
+            if (egress == RecalledCause)
+            {
+                held["next"] += "; " + RecalledNext;
+            }
+
+            if (egress == NetworkEgress.SkipAfterFailedPlay)
+            {
+                held["next"] += "; " + SkipAfterFailedPlayNext;
+            }
+
+            if (egress == NetworkEgress.GameTitlePartlySaid)
+            {
+                held["next"] += "; " + GamePartlySaidNext;
+            }
+
+            _proposalReach = egress == UnnamedCause && operation == "app.close" && _host.CloseReach is { } reach
+                && arguments["appId"] is JsonValue app && app.TryGetValue(out string? appId) && appId is not null
+                ? await reach(appId, cancellationToken)
+                : null;
+            if (egress == UnnamedCause)
+            {
+                held["next"] += "; " + UnnamedNext(operation, _proposalReach);
+            }
+
+            if (egress == NameNotSaidCause)
+            {
+                held["next"] += "; " + NameNotSaidNext(FieldStepProjection.Target(arguments), _saidName ?? string.Empty);
+            }
+
+            if (egress == TitleNotSaidCause)
+            {
+                held["next"] += "; " + TitleNotSaidNext(_unsaidTitle ?? string.Empty);
+            }
+
             if (egress == AccountFlow.Cause && _accounts.Holds(operation, arguments) is { } account)
             {
                 held["signIn"] = account.Facts;
                 held["next"] += "; " + AccountFlow.Next;
+            }
+
+            if (egress == NetworkEgress.QueryNotSaid && _egress.HeldQuery(operation, arguments) is { } heldQuery)
+            {
+                held["next"] += "; " + QueryHeldNext(heldQuery);
             }
 
             if (egress == "host_not_from_session" && ModelAids.On(ModelAids.ResultHosts)
@@ -1023,6 +1168,7 @@ internal sealed class NativeTurnLoop
                 .ToJsonString(SaidFolders.AsWritten));
         }
 
+        StartStep(operation, arguments);
         if (operation == OwnReadings.Operation && _host.OwnReading is { } ownReading)
         {
             return await ReadOwnAsync(ownReading, prepared, descriptor, arguments, started, cancellationToken);
@@ -1032,6 +1178,16 @@ internal sealed class NativeTurnLoop
                 cancellationToken, said)
             ;
     }
+
+    // APPB9 (VIVO40: with the card «Sin frenos: activar» unanswered the view showed «Qué hice · 1 paso ▴ Cambiar un ajuste de
+    // BAXY · Sin frenos: activar» and the step's label): a call starts its step once it goes to run, never while the App
+    // holds it for the person's «sí» (the card stands for it) or BAXY refuses it before it runs (its end says why).
+    // APPB9C: a call the kernel holds (PendingOperationConfirmation) is only known as held when the kernel answers, so
+    // its step does show for that round trip; its end without a result then takes the step off the view
+    // (FieldProductChannel.OnStepCompleted), and the call starts it again when it goes with the person's «sí».
+    private void StartStep(string operation, JsonObject arguments) =>
+        _host.StepStarted?.Invoke(_stepId, operation,
+            MemoryOperationProtector.IsMemoryOperation(operation) ? new JsonObject() : (JsonObject)arguments.DeepClone());
 
     // The call as the engine takes it (a memory call's arguments sealed), or the result that says why it could not be made.
     private (PreparedOperation? Prepared, string Failure) Prepare(
@@ -1107,18 +1263,97 @@ internal sealed class NativeTurnLoop
     internal const string OfferedCause = "offered_not_asked";
     internal const string ExitCause = "exit_answering_baxy";
 
+    // PRIV4 (RVS41 A1): a call that would send out of the PC a name the person's memory gave (the mind compares the form,
+    // MindStep.Recalled) waits for their «sí»: only their answer to it lets it out (the card or confirm_pending, and the
+    // rules a spoken answer already has), never the mind reading their next words. PRIV7 (the owner's rule of 2026-11-07:
+    // in Sin frenos BAXY asks for no «sí» at all): not in Bypass, where it goes out as in the delivery. InBypass is true
+    // only for a mode file that was read and says so: one that cannot be read holds it (the guard errs to its safe side).
+    internal const string RecalledCause = "memory_name";
+
+    // CONS1 (VIVO33 caso 31, E 1 de 2): the mind held an app_open for an application nobody named, and its next said that the
+    // same call again opens it: «abre la aplicación administrator» opened «Símbolo del sistema». The same call again
+    // (MindStep.Unnamed, the form compared) waits for their «sí» as any call held for it, with the application's name on the
+    // card; not in Bypass (the owner's rule of 2026-11-07), where it opens as in the delivery. CONS6 (VIVO35 31·A3: an
+    // app.close of «Símbolo del sistema», which nobody named and which had no window, ran with no card and a cmd.exe of
+    // another session quit): an app.close by a name the person's words do not name waits the same, its card with how many
+    // windows and processes of it the close reaches now (Host.CloseReach).
+    internal const string UnnamedCause = "app_not_named";
+
+    // With what the close reaches, as its card says it: the question of a close with no window («¿Cierro la ventana de
+    // Símbolo del sistema?», banco CONS6) does not speak of a window there is not.
+    private static string UnnamedNext(string operation, (int Windows, int Processes)? reach) =>
+        "the person's words did not name this application: your question names it and asks whether to "
+        + (operation == "app.close" ? "close it" : "open it")
+        + (reach is not { } closing ? string.Empty
+            : closing is { Windows: 0, Processes: 0 } ? "; it is not running now: closing it closes nothing"
+            : closing.Windows == 0
+            ? $"; it has no window open: closing it closes no window, and asks {Count(closing.Processes, "process")} of it "
+                + "with no window to quit"
+            : $"; closing it closes {Count(closing.Windows, "open window")} of it ({Count(closing.Processes, "process")})");
+
+    // APPB12 (VIVO43 A2a: in a PC with no Notepad, «abre el bloc de notas» opened «Notas rápidas», an application with the
+    // owner's data, with no card: «notas» was a word they said). An app.open whose installed name lacks a word of content
+    // of the name the person said, with no installed application named so (the mind compares the form,
+    // MindStep.SaidName), waits for their «sí», both names on the card; not in Bypass.
+    internal const string NameNotSaidCause = "app_name_not_said";
+
+    private static string NameNotSaidNext(string app, string said) =>
+        $"the person said «{said}»: no application of that name is installed, so it cannot be opened; «{app}» is installed "
+        + $"and has not all its words: your question names only «{app}» and asks whether to open it";
+
+    // APPB14 (VIVOPC7 caso 43: «abre un documento de Word en blanco para dictar» created «Nuevo documento» in
+    // Documents\BAXY, 3 of 3, with no card). An office.document.create whose title (and text) the mind found not to be
+    // the person's by form, made again after it went back once (MindStep.UnsaidTitle), waits for their «sí», the title
+    // on the card; not in Bypass.
+    internal const string TitleNotSaidCause = "title_not_said";
+
+    private static string TitleNotSaidNext(string title) =>
+        $"this call writes «{title}» as the title inside a new document and saves it in Documents\\BAXY, and the person "
+        + "did not give that title: your question names that title and asks whether to create it";
+
+    private static string Count(int n, string what) =>
+        n.ToString(System.Globalization.CultureInfo.InvariantCulture) + " " + what + (n == 1 ? string.Empty : what.EndsWith('s') ? "es" : "s");
+
+    private const string RecalledNext =
+        "this call would send out of the PC a name the person's memory gave: your question names what this call does "
+        + "and with which words";
+
     private const string OfferedNext =
         "this is the call BAXY's own result offered in this turn, and the person has not answered that offer yet: your "
         + "question offers it";
+
+    // APPB2 (VIVOPC1 fila 20): what the held change of track says: a fact of this turn's calls, nothing of what they meant.
+    private const string SkipAfterFailedPlayNext =
+        "a play call of this turn ended failed: this call would change the track of whatever plays now, which that play did "
+        + "not choose; tell the person what the play's result says and ask whether to skip";
+
+    // APPB2 (VIVOPC1 fila 16), APPB8C (RVAPPB8 C1): what the comparison knows, and nothing it does not (why they said
+    // those words, or that they said only part of the title: NetworkEgress.GameTitlePartlySaid).
+    private const string GamePartlySaidNext =
+        "one or more words of this game's title are among the person's words in this session, but not the whole title one "
+        + "word after another in what they said now or just before: your question names the game by its full title and "
+        + "asks whether it is that one";
 
     private const string ExitNext =
         "the person's words answer BAXY's own question, and BAXY cannot open itself again once closed: your question asks "
         + "whether to close BAXY";
 
     internal string? HeldForTheYes(string operation, JsonObject arguments) =>
+        HeldForTheYes(operation, arguments, _takingOffer);
+
+    // With the offer taken or not as ExecuteAsync takes it for this call (TakesTheOffer, set before it weighs the hold).
+    private string? HeldForTheYes(string operation, JsonObject arguments, bool takingOffer) =>
         _beat
             ? null
-            : !_takingOffer && _offeredNow is { } offered && SameCall(offered, (operation, arguments))
+            : _recalled && !InBypass() && Has(operation, arguments, OperationEffects.Network)
+            ? RecalledCause
+            : _unnamed && !InBypass() && operation == "app.open" && _saidName is { Length: > 0 }
+            ? NameNotSaidCause
+            : _unnamed && !InBypass() && operation == "office.document.create" && _unsaidTitle is { Length: > 0 }
+            ? TitleNotSaidCause
+            : _unnamed && !InBypass() && operation is "app.open" or "app.close"
+            ? UnnamedCause
+            : !takingOffer && _offeredNow is { } offered && SameCall(offered, (operation, arguments))
             ? OfferedCause
             : operation == "baxy.exit" && _answersBaxy
             ? ExitCause
@@ -1126,19 +1361,127 @@ internal sealed class NativeTurnLoop
             ? (Unasked(operation, arguments) ? OwnBrakes.Cause : null)
             : _accounts.Holds(operation, arguments)?.Cause
                 ?? (_egress.Holds(operation, arguments) is { } cause
-                    && (cause != OwnBrakes.Cause || RelaxesABrake(operation, arguments)) ? cause : null);
+                    && (cause != OwnBrakes.Cause || ChangesABrake(operation, arguments)) ? cause : null);
+
+    // RET6 (RVL9 N5): InNormalMode and InBypass differ on a mode file that cannot be read, and each errs to its safe side:
+    // there, no «sí» is counted on (a message waits, NetworkEgress.Unsaid); here, the brakes of Normal are looked at
+    // (HeldForTheYes). Neither is the other's negation.
+    private static bool InNormalMode() =>
+        Baxy.Kernel.Policy.ConfirmationModeStore.TryRead(MemoryOperationProtector.ResolveDataRoot(),
+            out Baxy.Kernel.Policy.ConfirmationMode mode) && mode == Baxy.Kernel.Policy.ConfirmationMode.Normal;
 
     private static bool InBypass() =>
         Baxy.Kernel.Policy.ConfirmationModeStore.TryRead(MemoryOperationProtector.ResolveDataRoot(),
             out Baxy.Kernel.Policy.ConfirmationMode mode) && mode == Baxy.Kernel.Policy.ConfirmationMode.Bypass;
 
+    // AVIS4, AVIS6: a call ExecuteAsync holds for the person's «sí», known before it is sent: the same weighing it applies a
+    // moment later (HeldForTheYes, any cause, with the step's marks already set and the offer taken as it takes it; in a
+    // heartbeat, a brake of BAXY's own changed, ChangesABrake). It only reads: HeldForTheYes, _accounts.Holds, _egress.Holds
+    // and TakesTheOffer change nothing, so weighing it twice is weighing the same. What ExecuteAsync does before it weighs
+    // (SaidFolders, SaidApplication, SaidVerbs) rewrites only file calls (a search into file.find), an app.open's appId and
+    // the Calculator's: none of them is weighed by a hold on what it changes; and a call refused before (Refuse, Unsaid,
+    // Prepare) runs nothing. A confirmation.answer «yes» runs the call held (AnswerPendingAsync): its notice is asked as any
+    // call's.
+    // AVIS7 (AVIS6 §4: the «no» said to what waited still asked its notice, E 6, C 7; a tool off in the profile, 12 in
+    // Esencial): nor a call that runs nothing a moment later, by the same rule ExecuteAsync applies: a confirmation.answer
+    // whose typed answer runs nothing (AnswersWithoutRunning), a call the person's tool profile or a privacy switch refuses
+    // (Refuse: one off in the profile waits for their «sí» to turn that tool on, OffHeld; any other is refused, RefusedFor;
+    // never asked of a conversation call, which ExecuteAsync runs before it; a name of no catalog is refused there anyway),
+    // and in a heartbeat a call it proposes (BeatProposes). Refuse reads the profile file and the settings (the profile
+    // refreshes its cache of the file): asked twice it answers the same and changes nothing the call depends on. What the
+    // engine itself holds or refuses (PendingOperationConfirmation in SendAsync, a store game, its risk in Normal) is known
+    // only from its answer: its notice is asked as before. So is a «yes» that finds nothing waiting, or that turns on a tool
+    // off in the profile without running the call (AnswerOffHeld): both depend on what waits, not on the answer's form.
+    // AVIS8 (lector del supervisor sobre AVIS6/AVIS7, 28-11): in ExecuteAsync's order, for the exits listed at the end (AVIS10)
+    // and no others. A conversation call runs before
+    // any hold or refusal is weighed (RunConversation), and never in a heartbeat (person_turn_only): no rule below is
+    // asked of it, and in a heartbeat it runs nothing, so it asks no notice. A routine whose step the tool profile or a
+    // privacy switch refuses is refused before anything is saved (RoutineSteps), by the same Refuse. The holds are weighed
+    // here on the call as the model wrote it and in ExecuteAsync after SaidFolders, SaidApplication and SaidVerbs rewrote
+    // it; no rule of HeldForTheYes weighs what they change: they touch file calls, an app.open's appId and the Calculator's
+    // (and a copy), none with a network effect nor weighed by name by AccountFlow or NetworkEgress.
+    // ACallRewrittenBeforeItRunsAsksItsNoticeAsItIsHeld holds it for SaidApplication and SaidFolders; a rule that came to
+    // weigh what a rewrite changes must be weighed on the rewritten call.
+    // AVIS8: and a «yes» to a call that the owner's switches now refuse (RefusedAtApprovalNow).
+    // AVIS9 (supervisor 28-11 10:12, retoque 1): and a call sent back to the model before it runs, by the same rules
+    // ExecuteAsync applies, asked remembering nothing (so ExecuteAsync, asked a moment later, rules the same while the
+    // disk, the mode file and the switches it reads again are the same): outside a heartbeat, a search with none of the
+    // person's words or a message by a channel they did not name (NetworkEgress.SendsBack; a
+    // call refused for the windows their words name is not foreseen: the windows are read only as it is sent); and what
+    // SaidFolders refuses or rewrites into a call the switches refuse (SaidFoldersSendBack).
+    // AVIS10 (RVAVIS8 condition 3, which asked to say which exits of ExecuteAsync this follows and which not). It follows the
+    // exits that run nothing and are known from the call's form, the person's words and the switches, without reading
+    // anything that changes: a conversation call (run before every other rule, nothing in a heartbeat), what the owner's
+    // switches or tool profile refuse (Refuse, and the steps of a routine), what Unsaid and SaidFolders send back or rewrite
+    // into a call Refuse refuses (not for the windows the person's words name), what HeldForTheYes holds, what a heartbeat
+    // proposes, and a «sí» that runs nothing by its typed answer or whose waiting call the switches refuse now. It does not
+    // follow, and its notice is asked though nothing runs (a notice too many, never one too few; none says anything false,
+    // the one «after the call» is said only if it completed): the engine not ready or a name no catalog has
+    // (engine_unavailable, unknown_operation, at the start of ExecuteAsync); a call Prepare does not make (its arguments
+    // fail the schema); the refusals of Unsaid that need the windows read when the call is sent (own_names_window,
+    // application_not_said, new_file_named_after_window); and a «sí» that finds nothing waiting, or that only the person
+    // gives (only_the_person_answers). They are written in documentacion/APLAZADOS.md.
+    private bool WaitsForTheYes(string operation, JsonObject arguments) =>
+        operation == MindStep.ConfirmationAnswer
+            ? AnswersWithoutRunning(arguments) || RefusedAtApprovalNow()
+            : IsConversation(operation)
+            ? _beat
+            : HeldForTheYes(operation, arguments, TakesTheOffer(operation, arguments)) is not null
+              || _host.Refuse?.Invoke(operation, arguments) is not null
+              || RoutineSteps(operation, arguments).Any(step => _host.Refuse?.Invoke(step.Operation, step.Arguments) is not null)
+              || (!_beat && _egress.SendsBack(operation, arguments, static () => InNormalMode()))
+              || SaidFoldersSendBack(operation, arguments)
+              || (_beat && (ChangesABrake(operation, arguments)
+                  || (ProductCatalog.TryGet(operation, out ProductOperationDescriptor? descriptor) && descriptor is not null
+                      && BeatProposes(descriptor, arguments))));
+
+    // AVIS9: SaidFolders sends this call back before it runs (a file call that leaves out the folder the person named, a
+    // folder's name spelled otherwise, a dialog's name, a document's place), or runs it as another call (a search of the
+    // working folder as file.find in the folder named) that the tool profile or a privacy switch refuses: ExecuteAsync's
+    // order after Unsaid, foreseen (SaidFolders.Foresee remembers nothing; Refuse asked twice answers the same, AVIS7).
+    private bool SaidFoldersSendBack(string operation, JsonObject arguments) =>
+        ProductCatalog.TryGet(operation, out ProductOperationDescriptor? descriptor) && descriptor is not null
+        && _said.Foresee(operation, descriptor, arguments) is { } ruling
+        && (ruling.Refusal is not null
+            || (ruling.Operation is { } instead && ProductCatalog.TryGet(instead, out ProductOperationDescriptor? other)
+                && other is not null && _host.Refuse?.Invoke(instead, ruling.Arguments) is not null));
+
+    // AVIS7: what AnswerPendingAsync does with the person's answer, by its typed argument alone: «yes» may run the call that
+    // waited (or turns its tool on, AnswerOffHeld), and «read»/«open» read or open an agreement's text; «no» and «unclear»
+    // run nothing (declined, or asked again), nor does an answer it does not take (invalid_arguments).
+    private static bool AnswersWithoutRunning(JsonObject arguments) =>
+        !(arguments["answer"] is JsonValue value && value.TryGetValue(out string? answer) && answer is Yes or ReadIt or OpenIt);
+
+    // AVIS8 (lector del supervisor sobre AVIS7: «cuando un «sí» se rechaza al aprobar»): the call that waits, read as
+    // AnswerPendingAsync reads it (a proposal BAXY holds while it lasts, else the engine's confirmation while it lasts), is
+    // one the owner's switches refuse now: RefusedAtApproval drops it and nothing runs, whatever the answer. An agreement
+    // and a tool off in the profile are not weighed so: their «sí» accepts the agreement, or turns that tool on (and for a
+    // memory call held whole, runs it, AnswerMemoryOffHeldAsync), and its notice is asked
+    // (AYesThatTurnsOnAToolOffInTheProfileAsksItsNotice). Refuse asked twice answers the same (AVIS7).
+    private bool RefusedAtApprovalNow()
+    {
+        DateTimeOffset now = _time.GetUtcNow();
+        PreparedOperation? waits = _proposal is { } proposal && _proposalExpiresUtc > now
+            ? (_proposalCause is AgreementCause or ToolProfile.OffCode ? null : proposal)
+            : _pending is { } pending && pending.ExpiresAtUtc > now ? pending.Prepared : null;
+        return waits is not null && _host.Refuse?.Invoke(waits.OperationName, PrivateArguments(waits)) is not null;
+    }
+
     // COR1: the call would relax one of BAXY's own brakes that is on now (one already relaxed is no change to ask about).
     private bool RelaxesABrake(string operation, JsonObject arguments) =>
         OwnBrakes.Relaxed(operation, arguments) is { } brake && _host.BrakeOn?.Invoke(brake) != false;
 
+    // GUAM2: or silences BAXY's proposals while they are on (OwnBrakes.Silenced): with them already silenced there is no
+    // change to ask about; a file that cannot be read does not say so, and the change is weighed (it asks).
+    private bool SilencesTheProposals(string operation, JsonObject arguments) =>
+        OwnBrakes.Silenced(operation, arguments) is { } setting && _host.BrakeOn?.Invoke(setting) != true;
+
+    private bool ChangesABrake(string operation, JsonObject arguments) =>
+        RelaxesABrake(operation, arguments) || SilencesTheProposals(operation, arguments);
+
     // COR1: and the person did not ask for it in this turn (NetworkEgress.Holds).
     private bool Unasked(string operation, JsonObject arguments) =>
-        RelaxesABrake(operation, arguments) && _egress.Holds(operation, arguments) == OwnBrakes.Cause;
+        ChangesABrake(operation, arguments) && _egress.Holds(operation, arguments) == OwnBrakes.Cause;
 
     // TPV6 (VIVO11, Esencial, 1.4.0: «Crea una nota que diga hola» → note_create, off in the profile; its refusal named
     // Settings → Tools beside the switch to Diario, and BAXY sent the person to Settings once and gave a false reason the
@@ -1600,25 +1943,127 @@ internal sealed class NativeTurnLoop
         standIn,
         about: "baxy.settings.set");
 
+    /// <summary>PERF1: the engine's completed receipt of a profile saved over what the card held at this start, with what
+    /// the App knows of it (ToolProfile.SavedOverTheCard) in its observation: its «toolsFrom» is the App's then. PERF2
+    /// (RVS13 B1): beside the engine's «changed», never over it: where the two do not say the same, or it says none, the engine's alone.</summary>
+    internal static string SavedOverTheCard(string observation, JsonObject saved)
+    {
+        try
+        {
+            if (JsonNode.Parse(observation) is JsonObject facts)
+            {
+                JsonObject into = facts["observed"] as JsonObject ?? facts;
+                if (into["changed"] is not JsonValue changed || !changed.TryGetValue(out bool written)
+                    || saved["saved"] is not JsonValue said || !said.TryGetValue(out bool kept) || written != kept)
+                {
+                    return observation;
+                }
+
+                foreach ((string key, JsonNode? value) in saved)
+                {
+                    into[key] = value?.DeepClone();
+                }
+
+                return facts.ToJsonString(SaidFolders.AsWritten);
+            }
+        }
+        catch (System.Text.Json.JsonException)
+        {
+        }
+
+        return observation;
+    }
+
     /// <summary>DIAX15: BAXY waits for «Baxy» (its voice's wake mode).</summary>
     internal const string ListensForBaxy = "waits_for_baxy";
 
     /// <summary>DIAX15: BAXY does not wait for «Baxy»: it hears the person only when they press its microphone button.</summary>
     internal const string ListensOnTheButton = "only_when_its_microphone_button_is_pressed";
 
-    /// <summary>DIAX15: BAXY cannot listen (no microphone it can use).</summary>
+    /// <summary>MIC2 (RVS37 A1): the person holds BAXY's microphone button at this moment: its microphone is open.</summary>
+    internal const string ListensOnThePress = "its_microphone_button_is_pressed";
+
+    /// <summary>DIAX15: BAXY cannot listen. MIC2 (RVS37 B1): not that there is no microphone: the ear may wait for memory,
+    /// have no recogniser, its state not be read yet, or the button's start have failed (<see cref="OffBecause"/>).</summary>
     internal const string ListensNot = "off";
+
+    /// <summary>MIC2 (RVS37 B1): BAXY's ear waits for memory to load (uso 95, MindVoiceStatus.WaitingMemory).</summary>
+    internal const string OffWaitingMemory = "waiting_memory";
+
+    /// <summary>MIC2 (RVS37 B1): BAXY's voice settled with a microphone and no recogniser (uso-116).</summary>
+    internal const string OffNoRecognizer = "no_recognizer";
 
     internal const string MicrophoneStatus = "audio.microphone.status";
 
     /// <summary>DIAX15: how BAXY listens, as the view shows it. After a request its voice goes back to what it was doing
-    /// (voice.py: «wake» or «off»), so in a turn this is the person's own switch, not the moment.</summary>
-    internal static string ListeningOf(bool micAvailable, bool wakeListening) =>
-        !micAvailable ? ListensNot : wakeListening ? ListensForBaxy : ListensOnTheButton;
+    /// (voice.py: «wake» or «off»), so in a turn this is the person's own switch; MIC2 (RVS37 A1): unless they hold the
+    /// microphone button at this moment (the button only needs the mind ready), and then BAXY's microphone is open.</summary>
+    internal static string ListeningOf(bool micAvailable, bool wakeListening, bool listening) =>
+        listening ? ListensOnThePress : !micAvailable ? ListensNot : wakeListening ? ListensForBaxy : ListensOnTheButton;
 
-    /// <summary>DIAX15: audio.microphone.status's result with BAXY's own listening beside Windows' microphone.</summary>
-    internal static string WithListening(string observation, string listening) =>
-        WithSaid(observation, "baxyListening", listening);
+    /// <summary>MIC2 (RVS37 B1): why BAXY cannot listen, only where the App tells it apart, as the view does
+    /// (FieldProductChannel.VoiceStatus, causes.ts micBlockedText); null otherwise (the voice not read yet, still loading,
+    /// with no input, or the button's start failed), and then no cause is said.</summary>
+    internal static string? OffBecause(MindVoiceStatus? voice) =>
+        voice?.WaitingMemory is not null ? OffWaitingMemory
+        : voice is { Pending: false, InputAvailable: true, SttAvailable: false } ? OffNoRecognizer
+        : null;
+
+    /// <summary>DIAX15: audio.microphone.status's result with BAXY's own listening beside Windows' microphone. MIC1 (H-139,
+    /// caso 50: «¿tienes el micrófono encendido?» → «No, tu micrófono no está silenciado» 3 of 3 in Completo, BAXY on its
+    /// button): whether BAXY hears the person now, typed and in plain words, apart from Windows' switch.</summary>
+    internal static string WithListening(string observation, string listening, string? offBecause)
+    {
+        try
+        {
+            if (JsonNode.Parse(observation) is JsonObject facts)
+            {
+                bool? muted = facts["observed"]?["muted"] is JsonValue value && value.TryGetValue(out bool read) ? read : null;
+                facts["baxyListening"] = listening;
+                // MIC2 (RVS37 A2): the value and the words from the same condition: with Windows' reading missing while
+                // BAXY would hear, neither is known, and neither is said (banco MIC2: words there brought «está
+                // silenciado» more often than none).
+                if ((listening is ListensForBaxy or ListensOnThePress ? !muted : false) is { } hearsNow)
+                {
+                    facts["baxyHearsNow"] = hearsNow;
+                    facts["baxyMicrophone"] = HowBaxyHears(listening, muted, offBecause);
+                }
+
+                return facts.ToJsonString(SaidFolders.AsWritten);
+            }
+        }
+        catch (System.Text.Json.JsonException)
+        {
+        }
+
+        return observation + "\n(" + listening + ")";
+    }
+
+    // MIC2 (RVS37 A3): Windows' adapter reads the default capture endpoint (WindowsCoreAudioPlatform), so it is said so.
+    // `off`'s cause goes last (banco MIC2: said first, the model kept only Windows' switch, 20 of 20).
+    private static string HowBaxyHears(string listening, bool? muted, string? offBecause) =>
+        (listening, muted) switch
+        {
+            (ListensNot, _) => "BAXY is not listening now. ",
+            (ListensOnThePress, true) => "BAXY's microphone button is pressed now, but ",
+            (ListensOnThePress, _) => "BAXY is hearing the person now: its microphone button is pressed. ",
+            (ListensForBaxy, true) => "BAXY is not hearing the person now: it waits for «Baxy», but ",
+            (ListensForBaxy, _) => "BAXY is listening now: it waits for the person to say «Baxy». ",
+            _ => "BAXY is not listening now: it hears the person only while they press its microphone button. ",
+        }
+        + muted switch
+        {
+            true => "Windows' default microphone (\"muted\" above) is a separate switch: it is muted, and while it is, BAXY "
+                + "hears nothing.",
+            false => "Windows' default microphone (\"muted\" above) is a separate switch: it is not muted.",
+            null => "Windows' default microphone was not read.",
+        }
+        + (listening == ListensNot ? offBecause switch
+        {
+            OffWaitingMemory => " BAXY's voice is waiting for free memory to load.",
+            OffNoRecognizer => " BAXY's speech recognition is missing.",
+            _ => string.Empty,
+        } : string.Empty);
 
     internal static string WithSaid(string observation, string key, string said)
     {
@@ -1653,6 +2098,7 @@ internal sealed class NativeTurnLoop
                     && descriptor.Risk is not (OperationRisks.ReadOnly or OperationRisks.PrivacySensitive);
                 facts["next"] = (acts ? _egress.BrowserUnsaid(named!) : null) ?? next;
                 facts["namedWindows"] = named;
+                TellNotRead(facts);
                 return facts.ToJsonString(SaidFolders.AsWritten);
             }
         }
@@ -1683,6 +2129,7 @@ internal sealed class NativeTurnLoop
             {
                 facts["next"] = next;
                 facts["namedWindows"] = named;
+                TellNotRead(facts);
                 WithholdUnaskedText(facts, operation);
                 return facts.ToJsonString(SaidFolders.AsWritten);
             }
@@ -1718,6 +2165,57 @@ internal sealed class NativeTurnLoop
         observed.Remove("secretLike");
         facts["next"] = (string?)facts["next"]
             + "; its text is not given with this call, because their words name those windows; if they did ask for it, call it again";
+    }
+
+    // GUA10C: the label of a press on the dialog BAXY's close left waiting (WaitingDialog.HasButton), as the mind takes it.
+    private string? DialogLabel(PreparedOperation prepared)
+    {
+        System.Text.Json.JsonElement arguments = prepared.Arguments;
+        if (_dialog is null || arguments.ValueKind != System.Text.Json.JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        foreach (string key in (string[])["label", "choose", "onto"])
+        {
+            if (arguments.TryGetProperty(key, out System.Text.Json.JsonElement value)
+                && value.ValueKind == System.Text.Json.JsonValueKind.String
+                && value.GetString()?.Trim() is { Length: > 0 } label)
+            {
+                return _dialog.HasButton(label) ? label : null;
+            }
+        }
+
+        return null;
+    }
+
+    // GUA10C: whether a line names, as written, the label of the waiting press that cannot be undone (UndoneLabel).
+    private bool NamesUndoneLabel(string text) =>
+        (_pending?.Prepared ?? _proposal) is { } waiting && UndoneLabel(waiting) is { } label
+        && text.Contains(label, StringComparison.Ordinal);
+
+    // GUA10C: the label of a press the kernel holds because it cannot be undone (RiskPolicy.CannotBeUndone of this very
+    // invocation), as the mind takes it (Mind._held_press: label, choose or onto); null for any other call or no label.
+    internal static string? UndoneLabel(PreparedOperation prepared)
+    {
+        System.Text.Json.JsonElement arguments = prepared.Arguments;
+        if (!Baxy.Kernel.Policy.RiskPolicy.CannotBeUndone(prepared.OperationName, arguments)
+            || arguments.ValueKind != System.Text.Json.JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        foreach (string key in (string[])["label", "choose", "onto"])
+        {
+            if (arguments.TryGetProperty(key, out System.Text.Json.JsonElement value)
+                && value.ValueKind == System.Text.Json.JsonValueKind.String
+                && value.GetString()?.Trim() is { Length: > 0 } label)
+            {
+                return label;
+            }
+        }
+
+        return null;
     }
 
     // The turn ends on a call that waits for the person's «sí»: the last result says that call has not run, so the
@@ -1769,14 +2267,38 @@ internal sealed class NativeTurnLoop
         "nothing ran and it still waits: ask the person again, in one short sentence they can answer by voice, whether "
         + "to do exactly this call (never ask them to click, press or type); something else they want is a new call";
 
+    // PROC1 (LIMITES fila 6): what a search with none of the person's words reads besides, held when made again after it
+    // went back once (NetworkEgress.Holds): the question says the value, so their «sí» or «no» is to that value.
+    // PROC2: told only that, the 4B read the held call as a failure («no pude buscar», 6 of 27 false in PROC1); it now
+    // reads that nothing ran and nothing failed, as the memory name's held result does (PRIV5).
+    private static string QueryHeldNext(string query) =>
+        "their answer is only to whether this call runs: until they approve it nothing ran and nothing failed, so ask them "
+        + $"in one short question, with «{query}» exactly as this call has it, whether to run it";
+
     // Holdout v5 (H5): what a call held for a host no result gave reads besides, with the hosts the results did give.
     private const string ResultHostsNext =
         "the host of this call came from no result of this session, and a page at one of resultHosts is read "
         + "without asking for its host";
 
     // The open windows the person's words now or just before name (NetworkEgress.Named), read when a rule asks.
-    private JsonArray NamedWindows() =>
-        _egress.Named(_host.Windows?.Invoke() ?? [], _host.Rows?.Invoke(_egress.NamesRow(), _egress.NamesTab()));
+    private JsonArray NamedWindows()
+    {
+        RowsRead? read = _host.Rows?.Invoke(_egress.NamesRow(), _egress.NamesTab());
+        _rowsNotRead = read?.NotReadInTime ?? [];
+        return _egress.Named(_host.Windows?.Invoke() ?? [], read?.Rows);
+    }
+
+    // VROW1: beside the windows the person's words name, the programs whose windows' lists that read could not read in
+    // time (VisibleRows): whether their words name a row or tab there is not known, which no list says by itself.
+    private void TellNotRead(JsonObject facts)
+    {
+        if (_rowsNotRead is { Count: > 0 } programs)
+        {
+            facts["rowsNotRead"] = new JsonArray([.. programs.Select(static program => (JsonNode?)program)]);
+            facts["rowsNotReadNote"] = "the lists in these programs' windows were not read in time: whether the "
+                + "person's words name a row or tab in them is not known";
+        }
+    }
 
     // Banco de uso 2026-11-03 (U40, R11-R13): a message refused for a channel the person did not say carries the facts the
     // model asked about instead: the channels this call reaches (the catalog's values) and the open windows whose title
@@ -1784,7 +2306,8 @@ internal sealed class NativeTurnLoop
     private static JsonObject Unsaid(ProductOperationDescriptor descriptor, string code, string next, JsonArray? named)
     {
         var facts = new JsonObject { ["next"] = next };
-        if (code == "application_not_said" && named is { Count: > 0 })
+        // WIN7 (RVQ28 Q4): their next names those windows by this field, not by their titles.
+        if (code is "application_not_said" or "new_file_named_after_window" && named is { Count: > 0 })
         {
             facts["namedWindows"] = named;
         }
@@ -1893,8 +2416,13 @@ internal sealed class NativeTurnLoop
         if (!approve)
         {
             DropPending();
+            // SEG3 (Extra 1 of VIVS1): a «no» to a press of the dialog kept as waiting says that dialog still waits, read
+            // now (WaitingDialog.StillWaiting), so its outcome is not made up («así que los cambios se guardaron»).
+            JsonObject? still = DialogLabel(pending.Prepared) is { } button ? _dialog?.StillWaiting(button) : null;
             return Record(pending.Prepared.OperationName, pendingArguments, started,
-                Observation("cancelled", "declined_by_person", about: pending.Prepared.OperationName));
+                Observation("cancelled", "declined_by_person",
+                    still is null ? null : new JsonObject { ["dialogWaiting"] = still },
+                    about: pending.Prepared.OperationName));
         }
 
         _pending = null;
@@ -1906,6 +2434,7 @@ internal sealed class NativeTurnLoop
                 Observation("failed", "engine_unavailable", about: pending.Prepared.OperationName));
         }
 
+        StartStep(pending.Prepared.OperationName, pendingArguments);
         return await SendAsync(core, pending.Prepared, pendingArguments, pending.Token, answered: true, started,
             cancellationToken, said);
     }
@@ -2034,7 +2563,7 @@ internal sealed class NativeTurnLoop
 
         PreparedOperation again = PreparedOperation.Create(UpdatePanel.Operation, arguments);
         // As the model's own call starts it: the view's step, and the watch that says how far its download is.
-        _host.StepStarted?.Invoke(_stepId, UpdatePanel.Operation, (JsonObject)arguments.DeepClone());
+        StartStep(UpdatePanel.Operation, arguments);
         return await SendAsync(core, again, arguments, confirmationToken: null, answered: true, started, cancellationToken);
     }
 
@@ -2052,6 +2581,14 @@ internal sealed class NativeTurnLoop
             ["operation"] = operation,
         }, "arguments", operation, PrivateArguments(waiting));
         facts["next"] = AskAgain;
+        // GUAM7 (E P1 de GUAM6): after its own «unclear» the 4B said «Entendido, no te haré más sugerencias hasta mañana»
+        // with nothing done. What the call that waits would do, as its held result said (the same fact, from the same
+        // table), so the result says what is still not so, not only that it waits.
+        if (OwnBrakes.WouldDo(operation, PrivateArguments(waiting)) is { } wouldDo)
+        {
+            facts["wouldDo"] = wouldDo;
+        }
+
         return Record(MindStep.ConfirmationAnswer, arguments, started, facts.ToJsonString(SaidFolders.AsWritten));
     }
 
@@ -2177,7 +2714,7 @@ internal sealed class NativeTurnLoop
     // turn ends it unless its result offers the same again.
     private bool TakesTheOffer(string operation, JsonObject arguments) =>
         !_beat && _theirYes && _offered is { } offer && WaitingPrepared() is null
-        && OwnBrakes.Relaxed(operation, arguments) is null
+        && OwnBrakes.Relaxed(operation, arguments) is null && OwnBrakes.Silenced(operation, arguments) is null
         && SameCall(offer, (operation, arguments));
 
     private static bool SameCall((string Operation, JsonObject Arguments) one, (string Operation, JsonObject Arguments) other) =>
@@ -2240,11 +2777,15 @@ internal sealed class NativeTurnLoop
                 Observation("failed", "engine_unavailable", about: proposal.OperationName));
         }
 
+        StartStep(proposal.OperationName, arguments);
         string observation = await SendAsync(core, proposal, arguments, confirmationToken: null, answered: true,
             started, cancellationToken, said);
         if (_pending is { } challenge && challenge.AnsweredByProposal(proposal))
         {
+            // The kernel's challenge ended the step without a result (FieldProductChannel.OnStepCompleted): it starts
+            // again as the same call goes with the kernel's token.
             _pending = null;
+            StartStep(proposal.OperationName, arguments);
             observation = await SendAsync(core, proposal, arguments, challenge.Token, answered: true, started,
                 cancellationToken, said);
         }
@@ -2307,8 +2848,26 @@ internal sealed class NativeTurnLoop
                     cancellationToken, said);
             }
 
+            // APP3 (RVT14 B1): an opening the kernel asks about because it launches a game by its store is weighed as the
+            // game launch it is, by the same hold (NetworkEgress.Holds on game.launch with that game's title): a game the
+            // person named goes, with the kernel's token for this exact invocation; one they did not waits for their «sí»
+            // with that cause. A heartbeat's call, or one whose earlier run may have acted, asks as any other. RVL3 A-1:
+            // the title's words one after another in what they said this turn or just before (HoldsStoreGame).
+            string? gameCause = null;
+            if (!answered && confirmationToken is null && !_beat && !challenge.ReconciliationRequired
+                && challenge.StoreGame is { } storeGame)
+            {
+                gameCause = _egress.HoldsStoreGame(GameLaunchOf(storeGame));
+                if (gameCause is null)
+                {
+                    return await SendAsync(core, prepared, arguments, challenge.Token, answered: false, started,
+                        cancellationToken, said);
+                }
+            }
+
             // The kernel asks for the person's «sí» for this exact invocation: the model asks; the answer comes back
             // as confirm_pending, and only then is this same invocation sent again with the token.
+            challenge.GameCause = gameCause;
             _pending = challenge;
             _waitingSaid = said;
             _askedAt = ConfirmationAsk.Unpublished;
@@ -2318,10 +2877,40 @@ internal sealed class NativeTurnLoop
                 ["next"] = AskThePersonAbout(operation),
             }, "arguments", operation, arguments);
             asked["effectStarted"] = challenge.ReconciliationRequired;
+            // GUA10: what cannot be undone is marked in the result (the mind takes the person's yes for it only by form,
+            // Mind._yes_unnamed). GUAR6: the result says only facts: which button was chosen, that it was not pressed, and
+            // that the application's own dialog is still open and waiting (what each button does is the close's note, GUAR2;
+            // said again here, «sigue con el cierre» read as «cerró Word»: HA-03 «Lo guardé y cerré Word», 1 of 4). GUA10C had
+            // it say what to ask and what the person must say; GUAR5 saw the 4B tell them «debes decir exactamente «Don't
+            // Save»» (saying it discards) and narrate the close as done with the dialog still waiting.
+            if (UndoneLabel(prepared) is { } label)
+            {
+                asked["cannotBeUndone"] = true;
+                asked["next"] += $"; «{label}» was not pressed";
+                if (DialogLabel(prepared) is not null)
+                {
+                    asked["next"] += ": the application's own dialog is still open, waiting";
+                }
+            }
+            else if (DialogLabel(prepared) is { } button)
+            {
+                asked["next"] += $"; «{button}» was not pressed: the application's own dialog is still open, waiting";
+            }
+
             if (challenge.SystemChange is { } setting)
             {
                 asked["cause"] = PendingOperationConfirmation.SystemChangeCause;
                 asked["systemChange"] = JsonNode.Parse(setting.GetRawText());
+            }
+
+            if (gameCause is not null && challenge.StoreGame is { } game)
+            {
+                asked["cause"] = gameCause;
+                asked["storeGame"] = JsonNode.Parse(game.GetRawText());
+                if (gameCause == NetworkEgress.GameTitlePartlySaid)
+                {
+                    asked["next"] += "; " + GamePartlySaidNext;
+                }
             }
 
             if (said is { } told)
@@ -2355,6 +2944,12 @@ internal sealed class NativeTurnLoop
         _said.Ran(operation, arguments, response.Status);
         _said.Saw(response.Result);
         _accounts.Saw(operation, arguments, response.Status, response.Result);
+        // GUA9 (RVT5 B1, B2): the dialog a close stopped at, from the engine's own receipt (the facts the model reads lose
+        // its process and window: OperationVisibleFacts), and by the operation that ran, also after the person's «sí»
+        // (then the model's step is confirmation.answer). The process and window stay here: the mind is told only the
+        // window's title, the application and the buttons (WaitingDialog.Now).
+        _dialog?.Observed(operation, response.Result is { ValueKind: System.Text.Json.JsonValueKind.Object } receipt
+            ? receipt.GetRawText() : null);
         string body = memory
             ? await KeptOnConflictAsync(core, prepared, response, MemoryObservation(prepared, response), cancellationToken)
             : OperationResponseProjection.Create(response, operation, _turnPlace.Asked).Message;
@@ -2364,11 +2959,19 @@ internal sealed class NativeTurnLoop
         }
 
         // ARR3 (the live ARR3 run: «Cambia al perfil Completo.» → «Ya tenías el perfil Completo…» while Esencial ran): the
-        // engine reads the person's file, which already named it; what runs now is the App's to say.
+        // engine reads the person's file, which already named it; what runs now is the App's to say. PERF1: a profile saved
+        // over what the card held is said beside the engine's receipt, which stays completed (it was saved).
         if (operation == "baxy.settings.set" && response.Status == OperationStatuses.Completed
             && _host.SettingNote?.Invoke(arguments) is { } standIn)
         {
-            body = StoodIn(body, standIn);
+            body = standIn.ContainsKey("saved") ? SavedOverTheCard(body, standIn) : StoodIn(body, standIn);
+        }
+
+        // GUAM3: the proposals muted after the person's «sí»: what they are now, in words, beside the value that ran.
+        if (operation == OwnBrakes.Operation && response.Status == OperationStatuses.Completed
+            && OwnBrakes.NowIs(operation, arguments) is { } mutedNow)
+        {
+            body = WithSaid(body, "proposalsNow", mutedNow);
         }
 
         // DIAX15 (DIAX12: «¿me estás escuchando?», «¿tienes el micrófono activo?» → audio.microphone.status 20 of 20, which
@@ -2376,7 +2979,7 @@ internal sealed class NativeTurnLoop
         if (operation == MicrophoneStatus && response.Status == OperationStatuses.Completed
             && _host.Listening?.Invoke() is { } listening)
         {
-            body = WithListening(body, listening);
+            body = WithListening(body, listening, _host.ListeningOffBecause?.Invoke());
         }
 
         if (memory && response.Status == OperationStatuses.Completed
@@ -2601,6 +3204,12 @@ internal sealed class NativeTurnLoop
 
         observation = _saidVerbs.WithCalculatorNamed(operation, observation);
         observation = _egress.WithLinkOfPage(operation, arguments, observation);
+        if (operation is "window.resolve" or "window.active" or "window.application.status")
+        {
+            // CONS1: the card of a close by windowId names that window by the title its result listed.
+            WindowTitles.Learn(observation);
+        }
+
         var step = new NativeTurnStep(
             operation,
             MemoryOperationProtector.IsMemoryOperation(operation) ? new JsonObject() : (JsonObject)arguments.DeepClone(),

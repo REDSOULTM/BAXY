@@ -121,3 +121,19 @@ def test_the_note_of_that_look_has_the_persons_words_and_keeps_the_tools(tmp_pat
     assert result["kind"] == "action"
     note = server.bodies[-1]["messages"][-1]["content"]
     assert "«¿Sabes algo de Lumyra?»" in note and "Haz lo que la persona dijo" in note
+
+
+def test_a_name_memory_gave_is_no_name_the_search_left_out(tmp_path: Path, monkeypatch) -> None:
+    # PRIV2 (privacy): a search that left out a contact memory returned in this session was held, and its next sent the
+    # model to search that name. Only the form: a name of the person's that memory gave is not counted as left out.
+    monkeypatch.delenv("BAXY_AYUDAS", raising=False)
+    mind, server = _mind(tmp_path, [_call("memory_recall", {"query": "familia"}), _say("Es tu prima."),
+                                    _call("web_search", {"query": "ideas de obsequios"}),
+                                    _call("web_search", {"query": "Telmira"})])
+    mind.wire_to_op = {"web_search": "web.search", "memory_recall": "memory.recall"}
+    mind.risk = {**mind.risk, "web_search": "read_only", "memory_recall": "read_only"}
+    mind.decide(1, "¿quién es telmira?")
+    mind.continue_turn(2, json.dumps({"status": "completed", "items": [{"text": "Telmira es mi prima"}]}))  # made up
+    result = mind.decide(3, "busca un regalo para Telmira")
+    assert result["kind"] == "action" and result["arguments"] == {"query": "ideas de obsequios"}
+    assert len(server.bodies) == 3

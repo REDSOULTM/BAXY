@@ -3869,14 +3869,16 @@ function Select-PressableOne($facts){
   $list=@($facts)
   $found=-1
   for($k=0;$k -lt $list.Count;$k++){
-    $f=$list[$k]
-    $field=((@('Edit','Document') -contains [string]$f.kind -and [bool]$f.value) -or [string]$f.kind -eq 'ComboBox')
-    if([bool]$f.invoke -or [bool]$f.select -or [bool]$f.toggle -or [bool]$f.expand -or $field){
+    if(Test-Pressing $list[$k]){
       if($found -ge 0){ return -1 }
       $found=$k
     }
   }
   return $found
+}
+function Test-Pressing($f){
+  $field=((@('Edit','Document') -contains [string]$f.kind -and [bool]$f.value) -or [string]$f.kind -eq 'ComboBox')
+  return ([bool]$f.invoke -or [bool]$f.select -or [bool]$f.toggle -or [bool]$f.expand -or $field)
 }
 # Ronda 20b, palanca 7 (v3-53): un Toggle que cambia la casilla no prueba que la aplicacion lo oyera. Si la ventana tiene
 # un control hermano del mismo tipo y la misma plantilla de nombre (el nombre sin la parte entre comillas) que ya esta en
@@ -4346,6 +4348,58 @@ function Resolve-ByIdLineage($byId){
   }
   return $out
 }
+# SEG9 (VIVO10-VIVO12, Paint): la ventana guardada por el cuadro que dibuja dentro y espera (waiting.id: su RuntimeId, el que el
+# adaptador guardo) tiene fuera de el otro control con el nombre de uno de sus botones (el «Guardar» de la barra): el clic por
+# esa etiqueta acababa ambiguo y nada se pulsaba. Lo mismo con un cuadro con ventana propia guardado (waiting.hwnd) cuando el
+# clic nombra su ventana duena: UIA lo cuelga de ella. El cuadro es modal (lo de fuera no se pulsa mientras pregunta): de los
+# que llevan el nombre, el unico que cuelga de el es el del clic. Por la forma (los padres de cada uno), ningun nombre decide;
+# varios dentro, o ninguno, siguen como estaban.
+function Test-InWaiting($el,$waiting){
+  return (Test-InnerUnder $el $waiting.hwnd $waiting.id)
+}
+function Select-InWaiting($matches,$waiting){
+  if($waiting.id.Length -eq 0 -and $waiting.hwnd -eq 0){ return $matches }
+  $inside=@($matches | Where-Object { try { Test-InWaiting $_ $waiting } catch { $false } })
+  if($inside.Count -eq 1){ return $inside }
+  if($inside.Count -lt 2){ return $matches }
+  # Dentro, como Find-Named: un boton y el texto de su rotulo del mismo nombre son uno (su linea), y si no, el unico que se pulsa.
+  $one=Select-LineageOne @($inside | ForEach-Object { Get-LineageEntry $_ })
+  if($one -ge 0){
+    $script:NamedLineage=@(for($k=0;$k -lt $inside.Count;$k++){ if($k -ne $one){ $inside[$k] } })
+    return @($inside[$one])
+  }
+  $pressable=Select-PressableOne @($inside | ForEach-Object { Get-ClickFacts $_ })
+  if($pressable -ge 0){ return @($inside[$pressable]) }
+  return $matches
+}
+# SEG9: los que siguen siendo varios, dichos al modelo sin que haga falta una mirada (sin ella no hay indice que dar): su
+# nombre, su tipo, su identidad (con la que se pulsa uno) y donde esta cada uno: dentro del cuadro que espera, o el
+# nombre del primero de sus padres que lo tiene (la barra, el panel). Como mucho 6, como la lista de la mirada.
+function Get-Twins($matches,$waiting){
+  $walker=[System.Windows.Automation.TreeWalker]::ControlViewWalker
+  $out=@()
+  # Los que se pulsan; el texto del rotulo de un boton no es otro objetivo.
+  $pressing=@($matches | Where-Object { try { Test-Pressing (Get-ClickFacts $_) } catch { $false } })
+  if($pressing.Count -gt 0){ $matches=$pressing }
+  foreach($match in @($matches | Select-Object -First 6)){
+    $twin=@{ name=(Get-ShownName $match); kind=''; controlId=(Get-Id $match); within='' }
+    try { $twin.kind=([string]$match.Current.ControlType.ProgrammaticName) -replace '^ControlType\.','' } catch {}
+    if($waiting.id.Length -gt 0 -or $waiting.hwnd -ne 0){ try { $twin.inWaiting=[bool](Test-InWaiting $match $waiting) } catch {} }
+    $node=$match
+    try {
+      for($up=0; $up -lt 8 -and $twin.within.Length -eq 0; $up++){
+        $node=$walker.GetParent($node)
+        if($null -eq $node -or [long]$node.Current.NativeWindowHandle -ne 0){ break }
+        $twin.within=Format-Name ([string]$node.Current.Name)
+      }
+    } catch {}
+    $out+=@($twin)
+  }
+  # SEG12 (RVS6 A-6): ninguno cuelga del cuadro guardado (ido, con la ventana sin releer): «fuera del cuadro que espera»
+  # hablaria de un cuadro que ya no espera. Ni dentro ni fuera.
+  if(@($out | Where-Object { $_.inWaiting -eq $true }).Count -eq 0){ foreach($twin in $out){ $twin.Remove('inWaiting') } }
+  return $out
+}
 function Do-Click($request){
   $script:Pending=$null
   $script:LookupPartial=$false
@@ -4417,6 +4471,10 @@ function Do-ClickJudged($request){
   } else {
     return (Click-Result $false $false 'visible_click_argument_invalid' '' '' $false $false $false '')
   }
+  $waiting=@{ id=''; hwnd=[long]0 }
+  if($request.PSObject.Properties.Name -contains 'waiting'){ $waiting.id=[string]$request.waiting }
+  if($request.PSObject.Properties.Name -contains 'waitingWindow'){ $waiting.hwnd=[long]$request.waitingWindow }
+  if($controlId.Length -eq 0 -and $matches.Count -gt 1){ $matches=@(Select-InWaiting $matches $waiting) }
   if($controlId.Length -eq 0 -and $script:AskingName.Length -gt 0 -and
      @($matches | Where-Object { Test-NameMatch (Get-ShownName $_) $aliases }).Count -eq 0){
     return (Click-Result $false $false 'visible_control_needs_confirmation' $script:AskingName '' $false $false $false '')
@@ -4449,7 +4507,11 @@ function Do-ClickJudged($request){
     if($script:NamedCandidates.Count -gt 0){ $missing.candidates=@($script:NamedCandidates | Select-Object -First 10); $missing.candidateCount=$script:NamedCandidates.Count }
     return $missing
   }
-  if($matches.Count -ne 1){ return (Click-Result $false $false 'visible_button_ambiguous' '' '' $false $false $false '') }
+  if($matches.Count -ne 1){
+    $twins=Click-Result $false $false 'visible_button_ambiguous' '' '' $false $false $false ''
+    $twins.twins=@(Get-Twins $matches $waiting)
+    return $twins
+  }
   $button=$matches[0];$name=Get-ShownName $button;$identity=Get-Id $button
   $kind=$button.Current.ControlType.ProgrammaticName -replace '^ControlType\.',''
   # Encargo V: por su identidad, en su manera o por su etiqueta, lo que pide mas que su etiqueta no se pulsa (Get-AskingName).
@@ -5809,6 +5871,185 @@ function Do-TabCount($request){
     return @{ ok=$true; tabs=[int]$tabs.Count }
   } catch { return @{ ok=$false; error='tabs_not_read' } }
 }
+# APPC2 (fila 12 en vivo, Paint de la Tienda): el cuadro modal que una ventana dibuja dentro de si, sin ventana propia (un Window de
+# UIA sin hwnd con WindowPattern.IsModal; medido en Paint: el de guardar, con Guardar / No guardar / Cancelar), con sus botones que se
+# pueden pulsar (habilitados y con InvokePattern) en su orden. Solo forma: ningun nombre decide. cancel es el boton cuyo AutomationId es
+# CloseButton (el de cerrar de un ContentDialog, el que Escape pulsa, en cualquier idioma). id es el RuntimeId: dice si es el mismo cuadro.
+# APPC3 (RVA1 C1): no se recorre todo el arbol (una ventana de Chromium tiene miles de nodos): solo hasta InnerDialogDepth niveles bajo la
+# ventana, nivel a nivel por sus hijos. Medido en Paint (APPC3): su cuadro sale en el nivel 3 de este recorrido; 4 deja 1 de margen.
+$script:InnerDialogDepth=4
+# SEG5 (RVS3 A-1): tras un clic o una tecla, el recorrido tiene un tope de tiempo (budgetMs): medido en una ventana propia con 400
+# controles Win32, pedir los hijos de la ventana de una vez (FindAll) pasaba de 1 s (el plazo del anfitrion, que entonces reinicia
+# el worker) y no se podia cortar. Ahora hijo a hijo (la vista de control, como FindAll), cada uno con su tipo y su hwnd en cache,
+# mirando el tope en cada paso. Cortado, se dice partial.
+$script:InnerPartial=$false
+function Get-InnerWindows($root,[int]$depth,$clock=$null,[int]$budget=0){
+  $found=New-Object System.Collections.ArrayList
+  $isWindow=[System.Windows.Automation.ControlType]::Window
+  $walker=[System.Windows.Automation.TreeWalker]::ControlViewWalker
+  $cache=New-Object System.Windows.Automation.CacheRequest
+  $cache.Add($AE::ControlTypeProperty)
+  $cache.Add($AE::NativeWindowHandleProperty)
+  $level=@($root)
+  for($d=1; $d -le $depth -and $level.Count -gt 0; $d++){
+    $next=New-Object System.Collections.ArrayList
+    foreach($node in $level){
+      # SEG8 (RVS5 A-4): sin tope (el cierre) nada que cortar: los hijos de cada nodo de una vez, como antes de SEG5, con su
+      # tipo y su hwnd en cache. Medido en una ventana WPF propia con 200 controles (N 20): hijo a hijo tardaba 317 ms de
+      # mediana frente a 252 de una vez.
+      if($budget -le 0){
+        $kids=$null
+        $active=$cache.Activate()
+        try { $kids=$node.FindAll([System.Windows.Automation.TreeScope]::Children,[System.Windows.Automation.Condition]::TrueCondition) } catch { $kids=$null } finally { $active.Dispose() }
+        foreach($kid in @($kids)){
+          if($null -eq $kid){ continue }
+          [void]$next.Add($kid)
+          try { if($kid.Cached.ControlType -eq $isWindow -and $kid.Cached.NativeWindowHandle -eq 0){ [void]$found.Add($kid) } } catch {}
+        }
+        continue
+      }
+      $kid=$null
+      try { $kid=$walker.GetFirstChild($node,$cache) } catch { $kid=$null }
+      while($null -ne $kid){
+        if($budget -gt 0 -and $clock.ElapsedMilliseconds -ge $budget){ $script:InnerPartial=$true; return ,@($found) }
+        [void]$next.Add($kid)
+        try { if($kid.Cached.ControlType -eq $isWindow -and $kid.Cached.NativeWindowHandle -eq 0){ [void]$found.Add($kid) } } catch {}
+        try { $kid=$walker.GetNextSibling($kid,$cache) } catch { $kid=$null }
+      }
+    }
+    $level=$next
+  }
+  return ,@($found)
+}
+# SEG7 (RVS4 N-4 con SEG5): la clase de un control de dentro de un cuadro dibujado; un Edit o un Document que su ValuePattern
+# da por de solo lectura (el mismo criterio que el 'readonly' de la vista) no recibe texto: sale sin clase, como un cuadro con
+# ventana propia no lo cuenta como campo (una pregunta pintada en un RichEdit sigue siendo pregunta).
+function Get-InnerKind($control){
+  $kind=([string]$control.Current.ControlType.ProgrammaticName) -replace '^ControlType\.',''
+  if($kind -ne 'Edit' -and $kind -ne 'Document'){ return $kind }
+  $value=$null
+  try { if($control.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$value) -and ([System.Windows.Automation.ValuePattern]$value).Current.IsReadOnly){ return '' } } catch {}
+  return $kind
+}
+# Un Window sin hwnd ya hallado: modal y con botones, lo que el cuadro dice (id, titulo, botones, el de cerrar, sus clases y sus
+# textos); $null si no es modal o no tiene ningun boton que se pueda pulsar.
+function Read-InnerDialog($w){
+  $modal=$false; $found=$null
+  try { if($w.TryGetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern,[ref]$found)){ $modal=[bool]([System.Windows.Automation.WindowPattern]$found).Current.IsModal } } catch { $modal=$false }
+  if(-not $modal){ return $null }
+  $buttonKind=New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty,[System.Windows.Automation.ControlType]::Button)
+  # SEG11 (b') (VIVS3, Paint: a «si» propuso «No guardar»): el boton con el foco del teclado, el que pulsa Intro (no siempre el
+  # DefaultButton del cuadro: si la persona movio el foco, el que lo tiene).
+  $buttons=@(); $cancel=$null; $focused=$null
+  foreach($b in $w.FindAll([System.Windows.Automation.TreeScope]::Descendants,$buttonKind)){
+    try {
+      if(-not $b.Current.IsEnabled){ continue }
+      $found=$null
+      if(-not $b.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$found)){ continue }
+      $name=Format-Name ([string]$b.Current.Name)
+      if($name -eq ''){ continue }
+      $buttons+=$name
+      if([string]$b.Current.AutomationId -eq 'CloseButton'){ $cancel=$name }
+      if($b.Current.HasKeyboardFocus){ $focused=$name }
+    } catch {}
+  }
+  if($buttons.Count -eq 0){ return $null }
+  # SEG5 (RVS3 A-1): las clases de control que hay dentro (Edit, ProgressBar...), sin repetir: tras un clic o una tecla,
+  # el que recibe un texto o una eleccion no es una pregunta que decidir (la misma forma que un cuadro con ventana propia).
+  # Y sus textos (los Text, en su orden, sin repetir): lo que pregunta, con sus palabras. SEG8 (RVS5 A-5): como mucho
+  # InnerTextLimit, como la vista de un cuadro con ventana propia (limit 30): uno con una licencia entera no la mete en el recibo.
+  $kinds=@(); $texts=@()
+  try {
+    foreach($c in $w.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)){
+      try { $kind=Get-InnerKind $c } catch { continue }
+      if($kind -ne '' -and $kinds -notcontains $kind){ $kinds+=$kind }
+      if($kind -eq 'Text' -and $texts.Count -lt $script:InnerTextLimit){
+        $shown=''
+        try { $shown=Format-Name ([string]$c.Current.Name) } catch { $shown='' }
+        if($shown -ne '' -and $texts -notcontains $shown){ $texts+=$shown }
+      }
+    }
+  } catch { $kinds=$null; $texts=@() }
+  $dialog=@{ id=[string]::Join('.',$w.GetRuntimeId()); title=(Format-Name ([string]$w.Current.Name)); buttons=$buttons; cancel=$cancel; kinds=$kinds }
+  if($texts.Count -gt 0){ $dialog.text=[string]::Join(' ',$texts) }
+  if($null -ne $focused){ $dialog.focused=$focused }
+  return $dialog
+}
+$script:InnerTextLimit=30
+# SEG8 (RVS5 A-1): los cuadros dibujados hallados, por su id. La relectura de una ventana guardada por uno (antes de Intro, un
+# texto o un clic) no vuelve a recorrer la ventana: va derecha a ese cuadro (known) y mira si sigue bajo ella, modal y con
+# botones (unas pocas llamadas, sea cual sea la ventana). Ida (ya no esta bajo la ventana, o UIA dice que no existe), se
+# recorre con el tope pedido por si la aplicacion lo rehizo con otro id, y se dice gone (si cortado sin ver ninguno es
+# ninguno lo decide quien llama: SEG12). Sin recorrer la ventana entera (medido en una ventana propia con 6000 controles: 5,5 s, el anfitrion mataba el
+# worker y la ventana quedaba guardada para siempre). Uno que el worker no conoce (otro worker, tras un reinicio) va por el
+# recorrido con tope, como cualquier lectura.
+$script:InnerSeen=New-Object System.Collections.Specialized.OrderedDictionary
+# SEG16 (RVS8 A-3): llena, sale el visto hace mas tiempo, nunca el conocido que se pide ($keep); uno leido pasa al final.
+# Antes se vaciaba de golpe, y como los idos ya no se quitan (SEG14) se llenaba antes: el conocido de una ventana guardada
+# se perdia con los demas, su relectura ya no lo veia ido y una ventana que no se recorre en 300 ms quedaba guardada
+# mientras viviera.
+$script:InnerSeenLimit=32
+function Set-InnerSeen([string]$id,$w,[string]$keep=''){
+  if($script:InnerSeen.Contains($id)){ $script:InnerSeen.Remove($id) }
+  while($script:InnerSeen.Count -ge $script:InnerSeenLimit){
+    $keys=@($script:InnerSeen.Keys)
+    $script:InnerSeen.Remove($(if($keys[0] -eq $keep){ $keys[1] } else { $keys[0] }))
+  }
+  $script:InnerSeen[$id]=$w
+}
+# SEG12 (RVS6 A-9): con $id (el RuntimeId de un cuadro dibujado guardado, SEG9), si cuelga de ese elemento; si no, de la
+# ventana $hwnd. Una sola subida por los padres.
+function Test-InnerUnder($w,[long]$hwnd,[string]$id=''){
+  $walker=[System.Windows.Automation.TreeWalker]::ControlViewWalker
+  $node=$w
+  for($up=0; $up -lt 16 -and $null -ne $node; $up++){
+    $node=$walker.GetParent($node)
+    if($null -eq $node){ break }
+    if($id.Length -gt 0){ if((Get-Id $node) -eq $id){ return $true } }
+    elseif([long]$node.Current.NativeWindowHandle -eq $hwnd){ return $true }
+  }
+  return $false
+}
+function Do-InnerDialogs($request){
+  $target=Get-Root ([long]$request.hwnd)
+  if($null -eq $target){ return @{ ok=$false; error='inner_window_not_found' } }
+  $dialogs=@()
+  $depth=$script:InnerDialogDepth
+  if($request.PSObject.Properties.Name -contains 'depth' -and [int]$request.depth -gt 0){ $depth=[Math]::Min(8,[int]$request.depth) }
+  $budget=0
+  if($request.PSObject.Properties.Name -contains 'budgetMs' -and [int]$request.budgetMs -gt 0){ $budget=[int]$request.budgetMs }
+  $known=''
+  if($request.PSObject.Properties.Name -contains 'known'){ $known=[string]$request.known }
+  $gone=$false
+  $script:InnerPartial=$false
+  try {
+    if($known -ne '' -and $script:InnerSeen.Contains($known)){
+      $again=$null
+      # SEG12 (RVS6 A-2): ido es que UIA diga que ya no existe (o que ya no cuelgue de la ventana, o no sea un cuadro);
+      # cualquier otro fallo de esta lectura (COM ocupado, tiempo agotado con la aplicacion ocupada) no dice nada del
+      # cuadro: no leido, y la ventana sigue guardada.
+      try { if(Test-InnerUnder $script:InnerSeen[$known] ([long]$request.hwnd)){ $again=Read-InnerDialog $script:InnerSeen[$known] } }
+      catch [System.Windows.Automation.ElementNotAvailableException] { $again=$null }
+      catch { return @{ ok=$false; error='inner_not_read' } }
+      if($null -ne $again){ Set-InnerSeen $known $script:InnerSeen[$known]; $dialogs+=,$again; return @{ ok=$true; dialogs=$dialogs } }
+      $gone=$true
+    }
+    # SEG14 (RVS7 B-1, A-1): el conocido ido no se olvida. Quien llama puede no tomar un recorrido cortado como ninguno (tras
+    # un acto, o tras la espera del destino: la ventana sigue guardada), y cada relectura siguiente tiene que poder volver a
+    # verlo ido; olvidado, ninguna lo decia y la ventana quedaba guardada mientras viviera.
+    $inner=Get-InnerWindows $target.root $depth ([System.Diagnostics.Stopwatch]::StartNew()) $budget
+    foreach($w in $inner){
+      $dialog=Read-InnerDialog $w
+      if($null -eq $dialog){ continue }
+      Set-InnerSeen $dialog.id $w $known
+      $dialogs+=,$dialog
+    }
+  } catch { return @{ ok=$false; error='inner_not_read' } }
+  $answer=@{ ok=$true; dialogs=$dialogs }
+  if($script:InnerPartial){ $answer.partial=$true }
+  if($gone){ $answer.gone=$true }
+  return $answer
+}
 # Encargo 98: cierra ese dialogo por UIA, sin tecla. Su boton de cierre es la opcion segura (ContentDialog: «CloseButton»), el mismo
 # en cualquier idioma; medido en el Bloc: Escape y WindowPattern.Close no lo cierran, y Invoke de ese boton si. Solo pide: quien llama
 # lo relee con focusstate.
@@ -6259,6 +6500,7 @@ while($true){
     elseif($cmd -eq 'focusdialogclose'){ Send-Line (Do-FocusDialogClose $request) }
     elseif($cmd -eq 'focusfind'){ Send-Line (Do-FocusFind $request) }
     elseif($cmd -eq 'tabcount'){ Send-Line (Do-TabCount $request) }
+    elseif($cmd -eq 'innerdialogs'){ Send-Line (Do-InnerDialogs $request) }
     elseif($cmd -eq 'heldtext'){ Send-Line (Do-HeldText $request) }
     elseif($cmd -eq 'unnamed'){ Send-Line (Do-Unnamed $request) }
     elseif($cmd -eq 'tooltips'){ Send-Line (Do-Tooltips $request) }

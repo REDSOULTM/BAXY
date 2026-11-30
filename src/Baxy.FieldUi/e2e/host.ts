@@ -41,8 +41,9 @@ export async function stopHost(): Promise<void> {
   await server?.close(); server = null;
 }
 
-/** opens the view against a host that is up, powered and idle with the given transcript. */
-export async function openView(opts: { items?: unknown[]; mic?: string } = {}): Promise<Host> {
+/** opens the view against a host that is up, powered and idle with the given transcript. The microphone mode is `off`
+ *  unless `mic` says another; `fresh` is a profile that never chose one (no `baxy.mic` stored: the first launch). */
+export async function openView(opts: { items?: unknown[]; mic?: string; fresh?: boolean } = {}): Promise<Host> {
   const url = await base();
   browser ??= process.env.BAXY_TEST_BROWSER
     ? await chromium.launch({ executablePath: process.env.BAXY_TEST_BROWSER })
@@ -75,7 +76,7 @@ export async function openView(opts: { items?: unknown[]; mic?: string } = {}): 
   replies.set('/settings/general', () => ({ body: { language: 'es', languageInUse: 'es' } }));
   await page.addInitScript((mic) => {
     try { localStorage.setItem('bx-avatar', 'live'); localStorage.setItem('baxy.lang', 'es'); if (mic) localStorage.setItem('baxy.mic', mic); } catch { /* none */ }
-  }, opts.mic ?? 'off');
+  }, opts.fresh ? '' : opts.mic ?? 'off');
 
   emit({ type: 'agent', built: true, ready: true, powered: true });
   emit({ type: 'boot', stt: true, wake: true, tts: true, model: true, startedAt: 1, readyAt: 2 });

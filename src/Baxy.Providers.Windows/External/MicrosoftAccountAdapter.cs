@@ -632,17 +632,19 @@ internal sealed class MicrosoftAccountAdapter : IExternalOperationAdapter
         {
             return ExternalJson.Failure(operation, "office_text_invalid_character");
         }
+        string safeName = string.Concat(title.Select(character =>
+            Path.GetInvalidFileNameChars().Contains(character) ? '_' : character)).Trim();
+        // file.open shows it by this name and refuses one with «..» in it (a title ending in «...»).
+        safeName = DotRuns.Replace(safeName, ".");
+        safeName = safeName.Length == 0 ? "Documento" : safeName[..Math.Min(safeName.Length, 80)];
+        // OFIC1: read before anything is written, so the file this call writes is never its own previous one.
+        string? previous = ModelAids.On(ModelAids.DocumentNewFile) ? KeptUnderName(safeName, format) : null;
         effectBoundary.Cross(cancellationToken);
         Directory.CreateDirectory(_documentsRoot);
         if (new DirectoryInfo(_documentsRoot).LinkTarget is not null)
         {
             throw new IOException("Office root cannot be a link.");
         }
-        string safeName = string.Concat(title.Select(character =>
-            Path.GetInvalidFileNameChars().Contains(character) ? '_' : character)).Trim();
-        // file.open shows it by this name and refuses one with «..» in it (a title ending in «...»).
-        safeName = DotRuns.Replace(safeName, ".");
-        safeName = safeName.Length == 0 ? "Documento" : safeName[..Math.Min(safeName.Length, 80)];
         string path = Path.Combine(_documentsRoot, safeName + "-" + Guid.NewGuid().ToString("N") + "." + format);
         byte[] package = OfficePackage.Create(format, title, paragraphs);
         await File.WriteAllBytesAsync(path, package, cancellationToken).ConfigureAwait(false);
@@ -660,6 +662,23 @@ internal sealed class MicrosoftAccountAdapter : IExternalOperationAdapter
             // Encargo 75 (U43): where the file really is, the mind's line says it («en C:\\…», mind.py _outcome).
             if (ModelAids.On(ModelAids.DocumentFullPath))
                 writer.WriteString("fullPath", path);
+            // OFIC1 (LIMITES fila 15, H-131): this file is new and no file written before was changed; the one with that
+            // name, if any, is still where it was.
+            if (ModelAids.On(ModelAids.DocumentNewFile))
+            {
+                writer.WriteBoolean("newFile", true);
+                if (previous is not null)
+                    writer.WriteString("previousFileKeptAt", previous);
+                // What undoing this call is: this file, and only it, goes to the Recycle Bin (the call that asks the yes).
+                string takeOut = Baxy.Kernel.Operations.WireNames.Call("filesystem.known.trash.named",
+                    new System.Text.Json.Nodes.JsonObject { ["path"] = path });
+                // OFIC2: said as what the person may ask («undo, remove, take back»), so the model that is asked that finds the
+                // one call that does it, and none that writes into this file.
+                writer.WriteString("next", "this file is new and no file written before was changed"
+                    + (previous is null ? "" : ", the one with that name stays at previousFileKeptAt")
+                    + "; if the person asks to undo, remove or take back what this call wrote: " + takeOut
+                    + " moves this file to the Recycle Bin once the person says yes");
+            }
             if (paragraphs.Length > 0)
             {
                 writer.WriteNumber("paragraphCount", paragraphs.Length);
@@ -671,6 +690,28 @@ internal sealed class MicrosoftAccountAdapter : IExternalOperationAdapter
         });
         return ExternalJson.Success(operation, result, effectObserved: true);
     }
+
+    /// <summary>
+    /// OFIC1: the latest file of the documents' folder (by its last write) with this name in this format: the name
+    /// alone, or the name, a dash and the 32 lower-case hex digits this call adds. Only the form is compared; null with
+    /// none, or with no folder yet.
+    /// </summary>
+    private string? KeptUnderName(string safeName, string format) =>
+        !Directory.Exists(_documentsRoot)
+            ? null
+            : new DirectoryInfo(_documentsRoot)
+                .EnumerateFiles("*", SearchOption.TopDirectoryOnly)
+                .Where(file => string.Equals(file.Extension, "." + format, StringComparison.OrdinalIgnoreCase)
+                    && SameName(Path.GetFileNameWithoutExtension(file.Name), safeName))
+                .OrderByDescending(file => file.LastWriteTimeUtc)
+                .Select(file => file.FullName)
+                .FirstOrDefault();
+
+    private static bool SameName(string stem, string safeName) =>
+        string.Equals(stem, safeName, StringComparison.OrdinalIgnoreCase)
+        || (stem.Length == safeName.Length + 33
+            && stem.StartsWith(safeName + "-", StringComparison.OrdinalIgnoreCase)
+            && stem[(safeName.Length + 1)..].All(char.IsAsciiHexDigitLower));
 
     /// <summary>
     /// Banco de entorno del NB (U44, 2 of 3: a table of products and prices sent as a workbook's paragraphs, refused bare,

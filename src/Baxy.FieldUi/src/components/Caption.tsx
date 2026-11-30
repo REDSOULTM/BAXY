@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import type { BaxyState, BootPieces } from '../types';
 import { useT } from '../i18n';
-import { causeText, ON_PROCESSOR_TEXT, readingText, type FailureCard } from '../causes';
+import { answersShort, apiSaid, causeText, ON_PROCESSOR_TEXT, readingText, type Answers, type FailureCard } from '../causes';
 import { plainOf } from '../marks';
+import { readingNow } from '../reading';
 
 /* Under the face (design chat.jsx BxCap4, BxBoot; parts.jsx BxSub): BAXY's words as captions, the live transcription
    while it listens, the call it is running, what it waits for, and the start with each piece marked only once the host
@@ -60,7 +61,10 @@ function lastLoad(): number | null {
 }
 
 // VRAM5B (REV19 V-2): the failed start's card, so an integrated GPU's line speaks of RAM as the breakdown does.
-export function Boot({ boot, card }: { boot: BootPieces; card?: FailureCard | null }) {
+// EXT1 (real session, 17-11): with a model by API the card said «Modelo Qwen3.5-4B ✓», a model this start does not load: it
+// names the model that answers (by API, with where what is said goes; another model of this PC by its name). RVT6 X3: also
+// while the other model is still starting (it starts before the mind does), and no model's name before the host says which.
+export function Boot({ boot, card, answers }: { boot: BootPieces; card?: FailureCard | null; answers: Answers | null | undefined }) {
   const t = useT();
   const [now, setNow] = useState(() => Date.now());
   const [previous] = useState(lastLoad);
@@ -73,7 +77,11 @@ export function Boot({ boot, card }: { boot: BootPieces; card?: FailureCard | nu
   // a piece the host found missing is said so; one it has not read yet keeps its spinner.
   const parts: [string, boolean | null][] = [
     [t('Reconocimiento de voz', 'Speech recognition'), boot.stt], [t('Palabra de activación «BAXY»', 'Wake word “BAXY”'), boot.wake],
-    [t('Voz de BAXY', 'BAXY’s voice'), boot.tts], [t('Modelo Qwen3.5-4B', 'Qwen3.5-4B model'), boot.model ? true : boot.failed ? false : null],
+    [t('Voz de BAXY', 'BAXY’s voice'), boot.tts],
+    [answers === undefined ? t('Modelo', 'Model') : !answers ? t('Modelo Qwen3.5-4B', 'Qwen3.5-4B model')
+      : answers.where === 'out' ? t('Modelo por API: ', 'Model by API: ') + answers.model
+        : t('Modelo ', 'Model ') + answers.model + (answers.where === 'here' ? answersShort(answers, t) : ''),
+      boot.model ? true : boot.failed ? false : null],
   ];
   return (
     <div className="bx-boot">
@@ -83,8 +91,9 @@ export function Boot({ boot, card }: { boot: BootPieces; card?: FailureCard | nu
           <span>{d === false ? l + t(' · no disponible', ' · not available') : l}</span>
         </div>
       ))}
+      {answers && answers.where !== 'local' ? <div className="el api">{apiSaid(answers, t)}</div> : null}
       {!boot.model && !boot.failed ? <div className="bar"><i></i></div> : null}
-      {!boot.model && !boot.failed && boot.reading ? <div className="el">{readingText(boot.reading, t)}</div> : null}
+      {!boot.model && !boot.failed && boot.reading ? <div className="el">{readingText(readingNow(boot.reading, now), t)}</div> : null}
       {!boot.model && boot.onProcessor ? <div className="el">{t.w(ON_PROCESSOR_TEXT)}</div> : null}
       {!boot.model && !boot.failed && boot.lastFailure ? (
         <div className="el">

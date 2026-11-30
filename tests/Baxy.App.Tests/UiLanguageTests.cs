@@ -65,8 +65,8 @@ public sealed class UiLanguageTests
         var arguments = new JsonObject { ["application"] = "Spotify" };
         string spanish = FieldStepProjection.Label("app.open", arguments);
         UiLanguage.Use(UiLanguage.English);
-        JsonObject declined = FieldStepProjectionTests.Finished(OperationStatuses.Rejected, verified: false, new JsonObject(),
-            errorCode: "declined_by_person", english: true);
+        JsonObject unknown = FieldStepProjectionTests.Finished(OperationStatuses.Rejected, verified: false, new JsonObject(),
+            errorCode: "unknown_operation", english: true);
         JsonObject verified = FieldStepProjectionTests.Finished(OperationStatuses.Completed, verified: true,
             new JsonObject { ["status"] = "completed", ["verification"] = OperationVisibleFacts.VerificationReadback },
             english: true);
@@ -75,7 +75,7 @@ public sealed class UiLanguageTests
         {
             Assert.That(spanish, Is.EqualTo("Abrir app · Spotify"));
             Assert.That(FieldStepProjection.Label("app.open", arguments), Is.EqualTo("Open app · Spotify"));
-            Assert.That((string?)declined["reason"], Is.EqualTo("Not run: you said no"));
+            Assert.That((string?)unknown["reason"], Is.EqualTo("Not run: that action does not exist"));
             Assert.That((string?)verified["obs"], Is.EqualTo("Verified"));
             Assert.That(FieldStepProjection.Catalog()["groups"]!.AsArray().Select(static g => (string?)g!["name"]),
                 Does.Contain("Web and browser").And.Not.Contain("Web y navegador"));

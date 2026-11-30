@@ -46,6 +46,20 @@ BLOCK = 1600            # 100 ms
 BEFORE_S = 2.0          # audio before the trigger that goes into the transcription
 VOICE_RMS = 0.012       # voice threshold of TranscripcionBaxy/probar_ultra.py
 SPEECH_P = 0.5          # Silero's own speech threshold (0.3 and 0.7 closed the same requests within 0.1 s)
+# T1-c (the owner's real calls: 3 of 78 requests lost behind a pause after «Baxi»): after the trigger the call is what
+# Silero hears going on from it, not a fixed time. A longer fixed tail (0.6 s) recovered them and lost lone «sí» said
+# 0.4-0.5 s after the trigger (9 → 13 of 1000), because it also took the words said after a pause for the call. Home
+# Assistant (VoiceCommandSegmenter) listens for the first word of the command at a lower threshold than the one it is
+# followed at (0.2 then 0.5), and nothing is the call but what has no silence between it and the word.
+# T1C2 (a blind reader of t1c, and S-cortas on the 1650): sherpa-onnx's Silero, once in speech, stays in it while the
+# probability is over its threshold less 0.15 (and min_silence_duration more), so the track at 0.2 let go only at 0.05
+# and held «Baxy» over a reply said right behind it; and the first word heard at 0.2 began requests on soft music, a TV
+# or a cough, and on a long soft hold of «Baxy» before the request. Measured, the first word at 0.2 had changed no turn
+# (T1C1: 0 of 108 real; T1C1S: 0 of 270 soft replies): it is gone, and the low track only follows the hold of «Baxy».
+SPEECH_FIRST_P = 0.35   # the hold of «Baxy» is heard from this probability on, and until it falls to 0.2 (less 0.15)
+FIRST_SILENCE_S = 0.0   # sherpa-onnx's min_silence_duration for it: nothing held under 0.2
+CALL_RUN_S = 0.6        # the most of Silero's hold of «Baxy» that is still the call, after WORD_TAIL_S (NOISY_TAIL_S in a loud room)
+CALL_GAP_BLOCKS = 1     # the most blocks (100 ms each) of silence inside that hold: two end it
 VAD_STEP = 512          # Silero's window at 16 kHz (32 ms); sherpa-onnx gives it the 64 samples before as context
 # VOZ1: Silero is recurrent, and its state drifts on a long steady sound: after 30-120 s of BAXY's own alarm (Alarm01.wav
 # through the simulated room of ALR1), a voice said over it was heard as speech in 0.0-0.3 of its windows on the
@@ -58,7 +72,11 @@ VAD_STEP = 512          # Silero's window at 16 kHz (32 ms); sherpa-onnx gives i
 # 0.7 s pause inside one of the owner's requests heard his soft words after it too late, and the request was cut.
 VAD_RESET_S = 2.0
 VAD_RESET_QUIET = 5
-END_SILENCE_S = 0.9     # silence that closes the request
+# Silence that closes the request. OID1 (2026-11-18): the real sessions of 17-18 November replayed through this path
+# (78 requests of two rooms and two speakers, the audio of their recordings, the trigger at the time of the log): their
+# pauses inside a request were under 0.8 s or over 1.5 s but one, of exactly 0.9 s, where the request was cut and the
+# person called again for its second half. 1.0 keeps it whole and changes no other request; each waits 0.1 s more.
+END_SILENCE_S = 1.0
 # A request whose early transcript (palanca 2, decoded 0.2 s into the silence) is left hanging (a preposition, article,
 # conjunction, filler or comma at its end) waits END_SLOW_S instead of END_SILENCE_S, so a slow speaker is not cut
 # (real use, 2026-10-26). LiveKit's turn detector waits up to 2.5-3 s when the turn is not complete, Pipecat Smart Turn
@@ -90,7 +108,7 @@ HANGING_WORDS = frozenset(
     "pero sino que porque si cuando como aunque donde mientras mi mis tu tus su sus nuestro me te se le les eh em mm "
     "este esto bueno pues tipo the an to of and but or so because um uh like my your".split())
 HANGING_ENDS = frozenset({"o sea", "a ver", "voy a", "hay que", "es que", "i mean", "quiero que", "puedes"})
-WORD_TAIL_S = 0.4       # voice in the first 0.4 s after the trigger is the end of «Baxy», not the request
+WORD_TAIL_S = 0.4       # voice in the first 0.4 s after the trigger is the end of «Baxy», not the request; its hold in pieces goes on (CALL_RUN_S)
 # VOZ1 (DEP6, 2026-11-09: «Baxi, gracias» said in one breath gave no turn): the tail was set for k4, which fired a chunk
 # after the word; v7a decides every 40 ms and fires 0.14 s p50 after it (its README), so a short request said with no
 # pause lies wholly inside the tail (on BAXY's voice, its words began 0.0-0.24 s after the trigger) and was dropped
@@ -163,6 +181,31 @@ WAKE_GAIN_CAP = 4.0
 # afresh, as it does when BAXY speaks: no word is cut.
 WAKE_RESET_S = 60.0
 WAKE_QUIET_S = 1.5
+# After each reset (BAXY starting to speak, the quiet minute, a start) the detector had no past: it heard nothing while
+# BAXY spoke and began again with the microphone's first block, and the causal k6r settles on what it hears first. Reset
+# 0.1 s before «Baxi» it heard 83 of 101 real calls it hears with its past, 0.3 s before 90, 0.6 s 95 (WAK1: the room
+# audio of the 17/18-11 sessions, the owner and another person). So after each reset it first hears about WAKE_PRIME_S
+# of a quiet room, noise at WAKE_PRIME_RMS (about -60 dBFS; digital silence settles it worse, 95 and 98): 99, 98 and
+# 101 of those 101, and 101 reset 1.0 s before. Within 4 s of a reset the scores move both ways: of 117 firings of
+# those sessions 12 change, 2 calls newly heard, 3 heard 0.6-1.0 s sooner and 1 heard 0.64 s later (RVT7 W2).
+# The primer is a whole number of the detector's decisions (wake_primer_s): 0.5 s is 12.5 of k6r's 40 ms, and that
+# half step moved every later decision 20 ms and changed calls near the threshold for the rest of the stream (a call
+# 27 s later, 0.94 → 0.28); with 0.48 s no decision past the first 4 s after the reset crosses the threshold either
+# way (of 143,875 paired frames of those sessions, 112 between 4.0 and 4.8 s after a reset differ, by 0.011 at most).
+WAKE_PRIME_S = 0.48
+WAKE_PRIME_RMS = 1e-3
+
+
+def wake_primer_s(shift: int) -> float:
+    """The primer's length for a detector deciding every ``shift`` fbank frames of 10 ms: whole decisions, about
+    WAKE_PRIME_S (k6r, 4 frames: 0.48 s; a 1.28 s chunk: one chunk)."""
+    step = shift / 100
+    return max(1, round(WAKE_PRIME_S / step)) * step
+
+
+def wake_primer(seconds: float) -> np.ndarray:
+    """``seconds`` of a quiet room: the same low noise every time (WAKE_PRIME_RMS)."""
+    return (np.random.default_rng(0).standard_normal(round(seconds * RATE)) * WAKE_PRIME_RMS).astype(np.float32)
 
 
 def wake_gain(peak: float, block: np.ndarray) -> tuple[float, np.ndarray]:
@@ -325,6 +368,8 @@ class StaggeredWake:
         self._copies = [first] + [copy.copy(first) for _ in range(copies - 1)]
         chunk_s = self._copies[0].shift * 0.01   # fbank frames of 10 ms
         self._lead = [k * chunk_s / copies for k in range(copies)]
+        self.primer_s = wake_primer_s(self._copies[0].shift)
+        self._primer = wake_primer(self.primer_s)
         self._rearm_s = rearm_s
         self.reset()
 
@@ -338,17 +383,24 @@ class StaggeredWake:
 
     def reset(self) -> None:
         self._last = -1e9
+        self._primed = 0.0   # primer_s once the next accept has given each copy its quiet room first
         for detector, lead in zip(self._copies, self._lead):
             detector.reset()
             if lead:
                 detector.accept(np.zeros(int(lead * RATE), np.float32))
 
     def accept(self, block: np.ndarray) -> list[Any]:
+        if not self._primed:
+            for detector in self._copies:
+                detector.accept(self._primer)  # what it fires on in a quiet room is not told
+            self._primed = self.primer_s
         heard = []
         for detector, lead in zip(self._copies, self._lead):
             for detection in detector.accept(block):
-                detection.time_s -= lead
-                if detection.time_s - self._last >= self._rearm_s:
+                detection.time_s -= lead + self._primed
+                # 1e-6: on the detector's 40 ms grid a name said again exactly the re-arm later came out a rounding
+                # under it once the lead and the primer were taken off both times, and was lost (RVT7 W1)
+                if detection.time_s - self._last >= self._rearm_s - 1e-6:
                     self._last = detection.time_s
                     heard.append(detection)
         return heard
@@ -356,11 +408,11 @@ class StaggeredWake:
     def scores(self) -> list[tuple[float, float]]:
         """(time, probability) of each frame the first copy scored since the last call, when its detector keeps them
         (the package's ``trace``, which reset() turns off); from this call on it keeps them. The first copy has no lead,
-        so its times are the audio's own; the others score the same audio."""
+        so its times are the audio's own once the primer is taken off; the others score the same audio."""
         first = self._copies[0]
         scored = getattr(first, "trace", None) or []
         first.trace = []
-        return list(scored)
+        return [(t - self._primed, p) for t, p in scored]
 
 
 class _IdleThreadsSleep:
@@ -681,11 +733,20 @@ class Vad:
             silero_vad=sherpa_onnx.SileroVadModelConfig(model=str(model), threshold=SPEECH_P, min_silence_duration=0.05,
                                                         min_speech_duration=0.05, window_size=VAD_STEP),
             sample_rate=RATE, num_threads=1, provider="cpu"))
+        # T1-c: the same windows at SPEECH_FIRST_P (and what it hears at SPEECH_P counts too): sherpa-onnx gives only
+        # the verdict, not the probability, so a second model with the same state follows the first.
+        self._first_model = sherpa_onnx.VadModel.create(sherpa_onnx.VadModelConfig(
+            silero_vad=sherpa_onnx.SileroVadModelConfig(model=str(model), threshold=SPEECH_FIRST_P,
+                                                        min_silence_duration=FIRST_SILENCE_S, min_speech_duration=0.05,
+                                                        window_size=VAD_STEP),
+            sample_rate=RATE, num_threads=1, provider="cpu"))
         self._size = self._model.window_size()  # VAD_STEP and its context
+        self.first = np.zeros(0, bool)  # the marks of the last block at SPEECH_FIRST_P (``marks`` is at SPEECH_P)
         self.reset()
 
     def reset(self) -> None:
         self._model.reset()
+        self._first_model.reset()
         self._pending = np.zeros(self._size - VAD_STEP, np.float32)  # silence as the first window's context
         self._since_reset = 0  # windows heard since the model's state was reset
         self._quiet = 0        # windows in a row not heard as speech
@@ -697,9 +758,13 @@ class Vad:
         behind = len(self._pending) - (self._size - VAD_STEP)  # samples of the blocks before not yet in a window
         self._pending = np.concatenate([self._pending, block])
         marks = np.zeros(len(block), bool)
+        first = np.zeros(len(block), bool)
         at = 0
         while len(self._pending) - at >= self._size:
-            if self._model.is_speech(self._pending[at:at + self._size]):
+            window = self._pending[at:at + self._size]
+            if self._first_model.is_speech(window):
+                first[at + VAD_STEP - 1 - behind] = True
+            if self._model.is_speech(window):
                 marks[at + VAD_STEP - 1 - behind] = True
                 self._quiet = 0
             else:
@@ -707,9 +772,11 @@ class Vad:
             self._since_reset += 1
             if settle and self._since_reset * VAD_STEP >= VAD_RESET_S * RATE and self._quiet >= VAD_RESET_QUIET:
                 self._model.reset()  # its state only: the next window keeps the context before it (VAD_RESET_S)
+                self._first_model.reset()
                 self._since_reset = 0
             at += VAD_STEP
         self._pending = self._pending[at:]
+        self.first = first | marks
         return marks
 
 
@@ -730,19 +797,22 @@ class Recent:
         self._keep = keep
         self._audio = np.zeros(2 * keep + 2 * BLOCK, np.float32)
         self._speech = np.zeros(len(self._audio), bool)
+        self._first = np.zeros(len(self._audio), bool)  # T1-c: the marks at SPEECH_FIRST_P
         self._end = 0
 
     def clear(self) -> None:
         self._end = 0
 
-    def add(self, block: np.ndarray, marks: np.ndarray) -> None:
+    def add(self, block: np.ndarray, marks: np.ndarray, first: np.ndarray) -> None:  # first: Vad.first, as long
         if self._end + len(block) > len(self._audio):  # the last keep - len(block) samples move to the front
             kept = self._keep - len(block)              # (never overlapping: they start past keep + 2 blocks)
             self._audio[:kept] = self._audio[self._end - kept:self._end]
             self._speech[:kept] = self._speech[self._end - kept:self._end]
+            self._first[:kept] = self._first[self._end - kept:self._end]
             self._end = kept
         self._audio[self._end:self._end + len(block)] = block
         self._speech[self._end:self._end + len(block)] = marks
+        self._first[self._end:self._end + len(block)] = first
         self._end += len(block)
 
     @property
@@ -752,6 +822,10 @@ class Recent:
     @property
     def speech(self) -> np.ndarray:
         return self._speech[max(0, self._end - self._keep):self._end]
+
+    @property
+    def first(self) -> np.ndarray:
+        return self._first[max(0, self._end - self._keep):self._end]
 
 
 def loud_floor(audio: np.ndarray) -> bool:
@@ -784,7 +858,10 @@ class Voice:
     _lost_at: float | None = None     # F17: when, of the audio heard, a block was last lost
     _played_span: np.ndarray | None = None  # F44: what was played over the request just finished, to be decoded
     _played_said = ""                 # F44: what the recognizer heard in it
+    _soft: np.ndarray | None = None  # T1-c: the marks of self._speech at SPEECH_FIRST_P (_feed); None only before _reset
     _tail_said: tuple[float, Heard] | None = None  # VOZ1: the end of the voice in the call's tail, and its words
+    # T1C2: an end of voice, and whether the recognizer heard words in what was said up to it (None: asked, not yet)
+    _heard_at: tuple[float, bool | None] | None = None  # Voice._said_in_hold
 
     def __init__(self, write: Callable[[dict[str, Any]], None],
                  on_spoken: Callable[[float, float, bool], None] = lambda *_spoken: None,
@@ -827,6 +904,9 @@ class Voice:
         # microphone was opened, and the stage with its closing while it runs.
         self._echo_wanted = voice_echo.wanted(True)
         self._echo_asked = self._echo_wanted
+        # EXT1: the stage was wanted at the last opening and did not open (its runtime lacked a module, no output device):
+        # the App says it; stderr alone reached nobody (1.5.6 installed, every installation).
+        self._echo_off = False
         self._played_twin: Any = None   # F44: the detector that hears what the PC played, built on its first use
         self._blocks: queue.Queue[np.ndarray] = queue.Queue()
         self._heard = 0                 # moved on by every reset and stop
@@ -843,10 +923,14 @@ class Voice:
 
     def status(self) -> dict[str, Any]:
         stt = self._recognizer is not None
+        # RVT6 E2: a stage whose loopback ended by itself (the output unplugged) takes nothing out: it is not «echo».
+        echo = self._echo
+        lost = echo is not None and echo.failed()
         # What the App reads of it (MindSidecarClient): whether the ear works and whether it is still loading.
         return {"available": stt and self._input, "input": self._input, "stt": stt,
                 "wake": self._detector is not None, "tts": self.speech.ready,
-                "pending": not self._loaded.is_set(), "echo": self._echo is not None,
+                "pending": not self._loaded.is_set(), "echo": echo is not None and not lost,
+                "echo_off": self._echo_off or lost,
                 # Encargo 10 (punto 6): the ear or the voice is not loaded for want of memory, and will be retried.
                 "deferred": bool(self.deferred or self.speech.deferred),
                 # Uso 95: what the ear needs and found left to commit while it waits for memory (the App says it).
@@ -1087,6 +1171,7 @@ class Voice:
                 echo.close()
             raise
         self._stream, self._echo, self._echo_asked = stream, echo, self._echo_wanted
+        self._echo_off = self._echo_wanted and self._wav_feed is None and echo is None
 
     def _revive(self) -> None:
         """No block for STALL_S from an open microphone: it is opened again (STALL_S)."""
@@ -1125,6 +1210,7 @@ class Voice:
             self._recent = Recent(int(KEEP_S * RATE))
         self._recent.clear()
         self._audio, self._speech = self._recent.audio, self._recent.speech  # Vad.marks of self._audio
+        self._soft = self._recent.first
         self._first = 0                 # absolute index of self._audio[0]
         self._total = 0                 # samples heard since the mode started
         self._start: float | None = 0.0 if self._mode == "direct" else None  # the request window's opening
@@ -1133,6 +1219,7 @@ class Voice:
         self._partial = ""
         self._turn_heard = None
         self._tail_said = None
+        self._heard_at = None
         self._held_call: _HeldCall | None = None  # F44: a firing waiting to know whether the PC played the word
         self._lost_at = None
         self._played_span, self._played_said = None, ""
@@ -1253,6 +1340,11 @@ class Voice:
         lag = self._total / RATE - start
         self._start = start
         self._partial = ""  # a new request's live caption is told even when it repeats the last one
+        # T1C4: what the recognizer heard in the last call's hold and tail is not this call's (_hold_unheard): a call
+        # that ended empty resets nothing (BAXY does not speak), and every call in wake mode opens here
+        self._heard_at = self._tail_said = None
+        # T1C5 (the blind reader of t1c4, C1): nor its early transcript, when this call's early one has no words (_finish)
+        self._early_heard = None
         if self._wake_log is not None:
             self._wake_logged = self._wake_log.mark(lag, getattr(detection, "probability", None))
         self._event("wake_detected")
@@ -1261,8 +1353,9 @@ class Voice:
             self._on_wake()
 
     def _feed(self, block: np.ndarray) -> tuple[np.ndarray, float | None, Callable[[Heard], None]] | None:
-        self._recent.add(block, self._vad.marks(block, settle=self._start is None and self._held_call is None))
-        self._audio, self._speech = self._recent.audio, self._recent.speech
+        marks = self._vad.marks(block, settle=self._start is None and self._held_call is None)
+        self._recent.add(block, marks, self._vad.first)
+        self._audio, self._speech, self._soft = self._recent.audio, self._recent.speech, self._recent.first
         self._total += len(block)
         self._first = self._total - len(self._audio)
         if self._mode == "wake":
@@ -1283,7 +1376,7 @@ class Voice:
         if start is not None and self._over(start):
             return self._finish(start)
         if start is not None:
-            return self._early(start) or self._said_in_tail(start) or self._live(start)
+            return self._early(start) or self._said_in_hold(start) or self._said_in_tail(start) or self._live(start)
         return None
 
     def _told_wake(self, detection: Any, lag_s: float, how: str = "") -> None:
@@ -1339,16 +1432,71 @@ class Voice:
         return start + (blocks[-1] + 1) * BLOCK / RATE if blocks else None
 
     def _request_voice(self, start: float, tail: bool = True) -> list[int]:
-        """The blocks from ``start`` that are the speaker's voice (SPEAKER_DB), the end of «Baxy» left out (``tail``)."""
+        """The blocks from ``start`` that are the speaker's voice (SPEAKER_DB), the end of «Baxy» left out (``tail``).
+        T1C2: the voice past WORD_TAIL_S that is still Silero's hold of «Baxy» (_call_blocks) is the request, as with
+        the fixed tail, unless the recognizer heard nothing in what was said up to its end (_said_in_hold): a reply said
+        right behind the call («esa» 0.16 s after the trigger, S-cortas) and the hold can look alike to Silero."""
+        heard = self._heard_voice(start, tail)
+        if heard is None:
+            return []
+        voice_blocks, tail_blocks, call_blocks = heard
+        held = self._hold_end(start, *heard)
+        voice_blocks[:call_blocks if self._hold_unheard() and held is not None else tail_blocks] = False
+        return [int(i) for i in np.flatnonzero(voice_blocks)]
+
+    def _heard_voice(self, start: float, tail: bool) -> tuple[np.ndarray, int, int] | None:
+        """The speaker's voice from ``start`` (a bool per block), how many blocks of it are the call's tail
+        (WORD_TAIL_S, NOISY_TAIL_S in a loud room) and how many are «Baxy» still (_call_blocks); 0 and 0 in direct mode
+        or without ``tail``; None before any speech."""
         a = self._at(start)
         wake = self._mode == "wake"
         level = self._speaker_level(self._at(start - CALL_BACK_S) if wake else a)
         if level is None:
-            return []
+            return None
         rms, speech = _blocks(self._audio[a:], self._speech[a:])
         voice_blocks = speech & (rms >= max(SPEAKER_FLOOR, level * 10 ** (-SPEAKER_DB / 20)))
-        cut = (NOISY_TAIL_S if self._noisy(a) else WORD_TAIL_S) if wake and tail else 0.0
-        return [int(i) for i in np.flatnonzero(voice_blocks) if i * BLOCK / RATE >= cut]
+        if not (wake and tail):
+            return voice_blocks, 0, 0
+        noisy = self._noisy(a)
+        soft = _blocks(self._audio[a:], self._soft[a:])[1] & (rms >= SPEAKER_FLOOR)
+        return voice_blocks, round((NOISY_TAIL_S if noisy else WORD_TAIL_S) * RATE / BLOCK), self._call_blocks(soft, noisy)
+
+    def _hold_unheard(self) -> bool:
+        """T1C3: the recognizer heard no words in what was said up to the end of the hold of «Baxy» (_said_in_hold). All
+        of the hold was in that audio (its end is a block past WORD_TAIL_S at the soonest, the audio went TURN_AT_S past
+        it: past CALL_RUN_S), so it stands for this call when the end is read again and moves: soft voice heard in the
+        wait lowers the speaker's level, a softer block of the hold becomes voice, and an exact end (t1c2) took the hold
+        for the request again and closed it before the words (the blind reader of t1c2, S3)."""
+        heard = self._heard_at
+        return heard is not None and heard[1] is False
+
+    @staticmethod
+    def _hold_end(start: float, voice_blocks: np.ndarray, tail_blocks: int, call_blocks: int) -> float | None:
+        """T1C2: when the voice past the call's tail ended, if all of it is in the hold of «Baxy»; else None."""
+        past = np.flatnonzero(voice_blocks[tail_blocks:])
+        if not past.size or tail_blocks + int(past[-1]) >= call_blocks:
+            return None
+        return start + (tail_blocks + int(past[-1]) + 1) * BLOCK / RATE
+
+    @staticmethod
+    def _call_blocks(soft: np.ndarray, noisy: bool) -> int:
+        """T1-c: how many blocks from the trigger are «Baxy» still. The first WORD_TAIL_S always are (loud rooms:
+        NOISY_TAIL_S); if there is voice (at SPEECH_FIRST_P) in them, its hold goes on as long as the voice does, with
+        no more than CALL_GAP_BLOCKS of silence in it, up to CALL_RUN_S: on the owner's real calls Silero's hold of «Baxy»
+        comes in pieces 0.2-0.6 s after the trigger, and the last piece taken for the request closed it 1.0 s later,
+        before the words said after the pause. Voice after two blocks of silence is the request, whatever its time."""
+        floor = round((NOISY_TAIL_S if noisy else WORD_TAIL_S) * RATE / BLOCK)
+        cap = round((NOISY_TAIL_S if noisy else CALL_RUN_S) * RATE / BLOCK)
+        held = np.flatnonzero(soft[:floor])
+        if not held.size:
+            return floor
+        last = int(held[-1])
+        at = last + 1
+        while at < min(cap, len(soft)) and at - last <= CALL_GAP_BLOCKS + 1:
+            if soft[at]:
+                last = at
+            at += 1
+        return max(floor, last + 1)
 
     def _speaker_level(self, r: int) -> float | None:
         """The level of the one who speaks: the 80th percentile of the blocks of speech heard from ``r`` (None before
@@ -1375,7 +1523,11 @@ class Voice:
         end = self._voice_end(start)
         if end is None:
             return now - start >= (NO_COMMAND_S if self._mode == "wake" else DIRECT_WAIT_S)
-        early = self._early_heard if self._early_at == end else None
+        # OID1 (real use, 2026-11-18: a dictated message cut right after «para»): the end of voice is read again on every
+        # block with the speaker's level of the moment, and it can move back a block after the early transcript was
+        # decoded at it; that transcript still holds all the voice up to the end, so its hanging words still count.
+        # One decoded before the end (the person went on) does not (early.py takes it back).
+        early = self._early_heard if self._early_at is not None and self._early_at >= end else None
         rule = end_silence(early.text) if early is not None else END_SILENCE_S
         if not self._request_voice(start):
             # VOZ1: words only in the call's tail (_said_in_tail) may be the end of «Baxy» misheard: on the owner's real
@@ -1428,6 +1580,7 @@ class Voice:
 
         def then(transcript: Heard) -> None:
             text = transcript.text
+            self._heard_at = (end, bool(transcript.without_call().text))  # T1C2: the same as _said_in_hold asks
             if text and text != self._partial:
                 self._partial = text
                 self._write({"type": "voice.event", "event": "partial", "mode": self._mode, "text": text})
@@ -1451,6 +1604,8 @@ class Voice:
         now = self._total / RATE
         if end is None or now - end < TURN_AT_S - 1e-6 or (self._tail_said is not None and self._tail_said[0] == end):
             return None
+        if self._hold_unheard():
+            return None  # T1C2: nothing heard in the same audio (_said_in_hold)
         self._tail_said = (end, Heard(""))  # asked once for this end of voice
         begin = max(0.0, start - BEFORE_S)
 
@@ -1458,6 +1613,27 @@ class Voice:
             if self._tail_said is not None and self._tail_said[0] == end:
                 said = transcript.without_call()
                 self._tail_said = (end, said if said.words and not said.unsure() else Heard(""))
+
+        return self._segment(begin, now), start - begin, then
+
+    def _said_in_hold(self, start: float) -> tuple[np.ndarray, float | None, Callable[[Heard], None]] | None:
+        """T1C2: when all the voice past the call's tail is in Silero's hold of «Baxy», TURN_AT_S into the silence after
+        it the request so far is decoded once with the call cut by time (_transcribe), as the early transcript is (which
+        answers it when it comes first): words, any words, and it is the request, as with the fixed tail; none, and it
+        was the hold of «Baxy» (3 of 78 of the owner's real calls with a pause after it closed on it, with no text): the
+        wait for the request goes on. Until it is heard, it is the request."""
+        heard = self._heard_voice(start, True) if self._mode == "wake" else None
+        end = None if heard is None else self._hold_end(start, *heard)
+        now = self._total / RATE
+        if end is None or now - end < TURN_AT_S - 1e-6 or (self._heard_at and self._heard_at[0] == end) \
+                or self._hold_unheard():
+            return None
+        self._heard_at = (end, None)  # asked once for this end of voice
+        begin = max(0.0, start - BEFORE_S)
+
+        def then(transcript: Heard) -> None:
+            if self._heard_at == (end, None):
+                self._heard_at = (end, bool(transcript.without_call().text))
 
         return self._segment(begin, now), start - begin, then
 
@@ -1504,7 +1680,9 @@ class Voice:
                 self._wake_log.turn(logged, heard.text, voiced_enough)
             if heard.text:
                 self._told = heard
-                self._write({"type": "voice.transcript", "text": heard.text})
+                # VIS3: and whether the ear was unsure of any of its words (what the mind is told, Voice.unsure): the App
+                # names a conversation by its first words, and does not by words it was not sure it heard
+                self._write({"type": "voice.transcript", "text": heard.text, "unsure": bool(heard.unsure())})
             if not wake:
                 # A direct request is one utterance; the voice goes back to what it was doing before.
                 self._mode = self._resume

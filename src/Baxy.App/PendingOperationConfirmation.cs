@@ -31,9 +31,24 @@ internal sealed class PendingOperationConfirmation
 
     internal const string SystemChangeCause = "system_change";
 
+    /// <summary>
+    /// APPB2: why the App holds the game this opening launches by its store (NetworkEgress.HoldsStoreGame, when it asked the
+    /// person: game_title_not_said or game_title_partly_said); null: the App did not hold it itself (the card says no
+    /// cause rather than one it did not weigh).
+    /// </summary>
+    internal string? GameCause { get; set; }
+
     /// <summary>Encargo 83: the setting of Windows this call would change, when that is why the kernel asks.</summary>
     internal JsonElement? SystemChange =>
         Facts is { } facts && facts.TryGetProperty("systemChange", out JsonElement change) ? change : null;
+
+    /// <summary>
+    /// APP3 (RVT14 B1): the game an opening launches by its store (its title and its number in that store's catalog),
+    /// when that is why the kernel asks: the App weighs it as a game launch (NetworkEgress, game_title_not_said).
+    /// </summary>
+    internal JsonElement? StoreGame =>
+        Facts is { } facts && facts.TryGetProperty("storeGame", out JsonElement game)
+            && game.ValueKind == JsonValueKind.Object ? game : null;
 
     /// <summary>
     /// Whether the person's «sí» to a heartbeat's proposal also answers this challenge: the same invocation, not one that

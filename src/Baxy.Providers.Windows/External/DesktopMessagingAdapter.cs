@@ -180,7 +180,7 @@ internal sealed class DesktopMessagingAdapter : IExternalOperationAdapter, IDisp
                 writer.WriteBoolean("sent", false);
                 writer.WriteString("next", reaching is null
                     ? fact
-                    : $"{reaching} sends it to «{recipient}» itself, and the person is asked before it goes; {fact}");
+                    : $"{reaching} sends it to «{recipient}» itself; {fact}");
                 writer.WriteEndObject();
             }),
             "test_destination_not_configured");
@@ -2733,12 +2733,32 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
         };
     }
 
-    // A row of Discord's quick switcher writes the name and, after it, the account («Nube77 .nubecita.0001»): the row is
-    // opened when it holds the recipient's whole words (C1), and the window title, exact, decides whether it was them.
-    // Ronda final 30 (regla 3): a voice channel's row («Sala de Pedro, Canal de voz, Servidor», the kind read as
-    // client.channel.locate reads it) is never clicked: opening it could join the person to the call.
+    // A row of Discord's quick switcher writes the name and, after it, the account («Nora Bustos .norab_7», or «Ana,
+    // usuario, ana.91»). DEMA1 (FALLOS #4, uso real: chats of people whose name only began as the one asked were opened):
+    // the row was clicked when it held the recipient's whole words (C1) and only the title, read after the click, said it
+    // was someone else's, so «Ana Pérez» opened for «Ana». The row is clicked only when its own name is the recipient, as
+    // the title must be (NamesRecipient), with the account written after it set aside; any other row opens nothing and
+    // comes back as a name close to the one asked (AlikeNames). Ronda final 30 (regla 3): a voice channel's row («Sala de
+    // Pedro, Canal de voz, Servidor», the kind read as client.channel.locate reads it) is never clicked: opening it could
+    // join the person to the call.
     internal static bool RowNamesRecipient(string row, string recipient) =>
-        Fold(recipient).Length > 0 && ContainsPhrase(row, recipient) && !VoiceChannelRow(row);
+        Fold(recipient).Length > 0 && !VoiceChannelRow(row) && RowOwnName(row) is var own
+        && (NamesRecipient(own, recipient) || (WithoutAccount(own) is { } name && NamesRecipient(name, recipient)));
+
+    // A row's name with the account the switcher writes after it taken away («Nora Bustos .norab_7» is Nora Bustos); null when
+    // its last word is no account. An account is the last word, after a space, that begins with a dot and holds lower case,
+    // digits, «.» and «_», as RowAccount reads one. DEMA2 (RVQ de dema1-bc): a last word that only looks like one («v2»,
+    // «22», «p.», «3b») closes a name, so «Equipo v2» is not «Equipo»; the form with commas is read by RowOwnName.
+    internal static string? WithoutAccount(string name)
+    {
+        string trimmed = name.TrimEnd();
+        int at = trimmed.LastIndexOf(' ');
+        string last = trimmed[(at + 1)..];
+        return at > 0 && last.Length >= 2 && last[0] == '.'
+            && last.All(static letter => char.IsAsciiLetterLower(letter) || char.IsAsciiDigit(letter) || letter is '.' or '_')
+                ? trimmed[..at].TrimEnd()
+                : null;
+    }
 
     // A row of a person is «name, kind, account», and an account is written in lower case, digits, «.» and «_». Only a row
     // whose name is exactly the one asked for gives it: «Ana Pérez, usuario, anap» says nothing of «Ana».

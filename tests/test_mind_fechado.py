@@ -86,3 +86,43 @@ def test_the_model_writes_the_search_itself_when_it_can(tmp_path: Path, monkeypa
     step = mind.decide(1, "¿Quién ganó el premio Nobel de Física 2023?")
     assert step["kind"] == "action" and step["operation"] == "web_search" and fills == ["web_search"]
     assert len(server.bodies) == 1 and DATED_NOTE not in [m.get("content") for m in mind.conversation]
+
+
+def test_a_dated_question_about_a_name_memory_gave_is_not_looked_up(tmp_path: Path, monkeypatch) -> None:
+    # PRIV2 (privacy): the look-up of a dated question had no guard: a contact memory returned in an earlier turn, asked
+    # of with a year, went to web_search. Only the form: a word of the person's that memory gave in this session.
+    monkeypatch.delenv("BAXY_AYUDAS", raising=False)
+    mind, server = _mind(tmp_path, [_call("memory_recall", {"query": "familia"}), _say("Es tu prima."),
+                                    _say("No sé si se casó en 2019."), _call("web_search", {"query": "Telmira boda 2019"})])
+    mind.wire_to_op = {**mind.wire_to_op, "memory_recall": "memory.recall"}
+    mind.decide(1, "¿quién es telmira?")
+    mind.continue_turn(2, json.dumps({"status": "completed", "items": [{"text": "Telmira es mi prima"}]}))  # made up
+    assert mind.decide(3, "¿telmira se casó en 2019?")["reply"] == "No sé si se casó en 2019."
+    assert len(server.bodies) == 3 and DATED_NOTE not in json.dumps(server.bodies[-1], ensure_ascii=False)
+
+
+def test_a_dated_question_of_the_world_after_a_memory_read_is_still_looked_up(tmp_path: Path, monkeypatch) -> None:
+    # PRIV2: only what memory gave counts, not the keys of its result nor the mind's facts line after it («…terminó sin
+    # verificar su efecto»): «efecto» asked of the world is looked up as without the read.
+    monkeypatch.delenv("BAXY_AYUDAS", raising=False)
+    mind, server = _mind(tmp_path, [_call("memory_recall", {"query": "familia"}), _say("Es tu prima."),
+                                    _say("Subió el paro."), _call("web_search", {"query": "efecto crisis 2008"})])
+    mind.wire_to_op = {**mind.wire_to_op, "memory_recall": "memory.recall"}
+    mind.decide(1, "¿quién es telmira?")
+    mind.continue_turn(2, json.dumps({"status": "completed", "observed": {"facts": [{"text": "Telmira es mi prima"}]}}))
+    assert mind.decide(3, "¿qué efecto tuvo la crisis de 2008?")["kind"] == "action"
+    assert server.bodies[-1]["messages"][-1]["content"] == DATED_NOTE
+
+
+def test_a_dated_question_with_a_word_memory_gave_that_is_no_name_is_still_looked_up(tmp_path: Path,
+                                                                                    monkeypatch) -> None:
+    # PRIV3 (RVS39 A5): the look-up was off for any word of four letters or more memory gave («costa», «para»…); only
+    # the names it gave keep a dated question from the web.
+    monkeypatch.delenv("BAXY_AYUDAS", raising=False)
+    mind, server = _mind(tmp_path, [_call("memory_recall", {"query": "familia"}), _say("Es tu prima."),
+                                    _say("Hubo un temporal."), _call("web_search", {"query": "temporal costa 2019"})])
+    mind.wire_to_op = {**mind.wire_to_op, "memory_recall": "memory.recall"}
+    mind.decide(1, "¿quién es telmira?")
+    mind.continue_turn(2, json.dumps({"status": "completed", "items": [{"text": "Telmira es mi prima y vive en la costa"}]}))
+    assert mind.decide(3, "¿qué pasó en la costa en 2019?")["kind"] == "action"  # made up
+    assert server.bodies[-1]["messages"][-1]["content"] == DATED_NOTE

@@ -117,6 +117,22 @@ test('sin palabra de activación, «Siempre activo» dice por qué no responde y
   await expect(p.locator('.bx-notice')).toHaveCount(0);
 });
 
+test('el micrófono abierto sin la cancelación de eco pedida lo dice, y deja de decirlo al cerrarse', async () => {
+  // EXT1 (1.5.6 installed, 2026-11-17): «Ignorar lo que suena en el PC» on and not started (a module missing from the
+  // runtime) on every installation; music covered a request and the view said nothing.
+  h = await openView({ mic: 'always' });
+  const p = h.page;
+  h.emit({ type: 'voice', available: true, mode: 'wake', speaking: false, echo_off: true });
+  await expect(p.locator('.bx-notice')).toContainText('no puedo quitar lo que suena en el PC');
+  await p.waitForTimeout(3200); // longer than a passing notice lasts
+  await expect(p.locator('.bx-notice')).toContainText('no puedo quitar lo que suena en el PC');
+  h.emit({ type: 'voice', available: true, mode: 'off', speaking: false, echo_off: false });
+  await expect(p.locator('.bx-notice')).toHaveCount(0);
+  h.emit({ type: 'voice', available: true, mode: 'wake', speaking: false });
+  await p.waitForTimeout(300);
+  await expect(p.locator('.bx-notice')).toHaveCount(0);
+});
+
 test('un detector que no es el instalado se dice como tal, y con la palabra de activación no hay aviso', async () => {
   h = await openView({ mic: 'always' });
   h.emit({ type: 'voice', available: true, mode: 'off', speaking: false, no_wake: true, wake_problem: 'wake_changed' });
@@ -239,6 +255,113 @@ test('un pedido que el host rechazó vuelve a la caja, no se pierde', async () =
   await expect(box()).toHaveValue('abre la calculadora');
 });
 
+test('un pedido escrito que llegó con otro turno en marcha vuelve a la caja y dice que fue el que se dejó (VYT1)', async () => {
+  h = await openView();
+  h.reply('/turn', () => ({ status: 409, body: { ok: false, error: 'turn_in_progress' } }));
+  await box().fill('abre la calculadora');
+  await box().press('Enter');
+  await expect(h.page.locator('.bx-notice')).toContainText('tu pedido escrito no se envió');
+  await expect(box()).toHaveValue('abre la calculadora');
+});
+
+test('el aviso del pedido escrito dejado dura mientras corre el otro turno, y con una pregunta pendiente no invita a reenviar (I163)', async () => {
+  h = await openView();
+  h.emit({ type: 'state', value: 'thinking' });
+  h.reply('/turn', () => ({ status: 409, body: { ok: false, error: 'turn_in_progress' } }));
+  await box().fill('sí, adelante');
+  await box().press('Enter');
+  await expect(h.page.locator('.bx-notice')).toContainText('tu pedido escrito no se envió');
+  await h.page.waitForTimeout(3200);
+  await expect(h.page.locator('.bx-notice'), 'more than the 2.6 s of a notice, while the other turn runs').toContainText('tu pedido escrito no se envió');
+  h.emit({ type: 'item', item: card('c-i163') });
+  h.emit({ type: 'state', value: 'idle' });
+  await expect(h.page.locator('.bx-notice')).toContainText('lo que envíes ahora la contesta');
+  await expect(box()).toHaveValue('sí, adelante');
+});
+
+test('el aviso del pedido dejado sobrevive a un estado speaking a mitad del turno y sólo lo cierra idle (VIVA1 T17)', async () => {
+  h = await openView();
+  h.emit({ type: 'state', value: 'thinking' });
+  h.reply('/turn', () => ({ status: 409, body: { ok: false, error: 'turn_in_progress' } }));
+  await box().fill('¿qué hora es?');
+  await box().press('Enter');
+  await expect(h.page.locator('.bx-notice')).toContainText('tu pedido escrito no se envió');
+  // the host says «speaking» in the middle of the turn (a sentence in the queue) but the label stays «thinking» (quiet)
+  h.emit({ type: 'state', value: 'speaking', quiet: 'thinking' });
+  await h.page.waitForTimeout(400); // the view paints that state before the next one comes
+  h.emit({ type: 'state', value: 'thinking' });
+  await h.page.waitForTimeout(3200);
+  await expect(h.page.locator('.bx-notice'), 'the turn is still running: the note stays').toContainText('tu pedido escrito no se envió');
+  h.emit({ type: 'state', value: 'speaking', quiet: 'thinking' });
+  await h.page.waitForTimeout(400);
+  await expect(h.page.locator('.bx-notice'), 'speaking over a quiet thinking is the same turn').toContainText('tu pedido escrito no se envió');
+  h.emit({ type: 'state', value: 'idle' });
+  await expect(h.page.locator('.bx-notice')).toHaveCount(0);
+  await expect(box()).toHaveValue('¿qué hora es?');
+});
+
+// FIL21 (VIVO6 y VIVO7, T17): the turn that ran was a web search, and «Salió a internet» took the note's place for its
+// 4.2 s; the turn ended before the banner did, so the note was gone 1.6 s before «Listo» with the request still in the box
+test('el aviso del pedido dejado no lo tapa la franja «Salió a internet» de una búsqueda a mitad del turno (FIL21 T17)', async () => {
+  h = await openView();
+  h.emit({ type: 'state', value: 'thinking' });
+  h.reply('/turn', () => ({ status: 409, body: { ok: false, error: 'turn_in_progress' } }));
+  await box().fill('¿qué hora es?');
+  await box().press('Enter');
+  await expect(h.page.locator('.bx-notice')).toContainText('tu pedido escrito no se envió');
+  h.emit({ type: 'net', what: 'búsqueda «habitantes de Noruega»', ts: '12:01' });
+  await expect(h.page.locator('.bx-netban')).toContainText('búsqueda «habitantes de Noruega»');
+  // at once, not when the banner leaves (1.5 s is well inside its 4.2 s)
+  await expect(h.page.locator('.bx-notice'), 'the banner and the note are both said').toContainText('tu pedido escrito no se envió', { timeout: 1500 });
+  await expect(h.page.locator('[role=status][aria-live=polite]').first(), 'and both to who does not see them')
+    .toHaveText('Salió a internet: búsqueda «habitantes de Noruega» · BAXY: tu pedido escrito no se envió: BAXY estaba con otro pedido · sigue en la caja, envíalo cuando termine');
+  await h.page.waitForTimeout(2800); // past the 2.6 s of a brief notice, with the banner (4.2 s) still shown
+  await expect(h.page.locator('.bx-netban')).toHaveCount(1);
+  await expect(h.page.locator('.bx-notice'), 'while the other turn runs').toContainText('tu pedido escrito no se envió');
+  // the banner leaves and the turn still runs: the note stays, alone, and is the only thing said
+  await expect(h.page.locator('.bx-netban')).toHaveCount(0);
+  await expect(h.page.locator('.bx-notice')).toContainText('tu pedido escrito no se envió');
+  await expect(h.page.locator('[role=status][aria-live=polite]').first())
+    .toHaveText('BAXY: tu pedido escrito no se envió: BAXY estaba con otro pedido · sigue en la caja, envíalo cuando termine');
+  h.emit({ type: 'state', value: 'idle' });
+  await expect(h.page.locator('.bx-notice')).toHaveCount(0);
+  await expect(box()).toHaveValue('¿qué hora es?');
+});
+
+test('con una pregunta pendiente, el aviso del pedido que sigue en la caja se ve junto a la franja «Salió a internet» (FIL21)', async () => {
+  h = await openView();
+  h.emit({ type: 'state', value: 'thinking' });
+  h.reply('/turn', () => ({ status: 409, body: { ok: false, error: 'turn_in_progress' } }));
+  await box().fill('sí, adelante');
+  await box().press('Enter');
+  await expect(h.page.locator('.bx-notice')).toContainText('tu pedido escrito no se envió');
+  await h.page.waitForTimeout(2800); // the brief notice of the refusal (2.6 s) is over: what is said now is the note
+  // the turn ends asking, and what it read on the web is said as it ends
+  h.emit({ type: 'item', item: card('c-fil21') });
+  h.emit({ type: 'net', what: 'búsqueda «vuelos a Lima»', ts: '12:03' });
+  h.emit({ type: 'state', value: 'idle' });
+  await expect(h.page.locator('.bx-netban')).toContainText('búsqueda «vuelos a Lima»');
+  await expect(h.page.locator('.bx-notice')).toContainText('lo que envíes ahora la contesta', { timeout: 1500 });
+  // two searches in a row: the banner says the last one, and the note is still there
+  h.emit({ type: 'net', what: 'búsqueda «hoteles en Lima»', ts: '12:03' });
+  await expect(h.page.locator('.bx-netban')).toContainText('búsqueda «hoteles en Lima»');
+  await expect(h.page.locator('.bx-netban')).toHaveCount(1);
+  await expect(h.page.locator('.bx-notice')).toContainText('lo que envíes ahora la contesta', { timeout: 1500 });
+  await expect(box()).toHaveValue('sí, adelante');
+});
+
+test('un aviso breve que llega con la franja «Salió a internet» a la vista se ve igual (FIL21)', async () => {
+  h = await openView();
+  h.emit({ type: 'net', what: 'clima · Querétaro', ts: '12:02' });
+  await expect(h.page.locator('.bx-netban')).toContainText('clima · Querétaro');
+  // field-native-bridge.js: no answer from the host; its notice lasts 2.6 s, less than the banner's 4.2 s
+  h.reply('/turn', () => ({ status: 503, body: { error: 'Error: BAXY native request timed out: http' } }));
+  await box().fill('abre la calculadora');
+  await box().press('Enter');
+  await expect(h.page.locator('.bx-notice')).toContainText('no pudo recibir el pedido', { timeout: 1500 });
+  await expect(h.page.locator('.bx-netban'), 'what left the PC is still said').toHaveCount(1);
+});
+
 test('un pedido sin respuesta del host (plazo del puente agotado) no vuelve a la caja: pudo haberse tomado', async () => {
   h = await openView();
   // field-native-bridge.js: a request that timed out or failed in the bridge answers 503 with no host refusal
@@ -324,6 +447,48 @@ test('el detalle de una respuesta sólo dice «Cómo lo comprobé» cuando todo 
   await expect(p.locator('.bx-c4-baxy')).toHaveAttribute('aria-label', 'Respuesta de BAXY: Hecho, sin poder comprobarlo');
   await expect(p.getByRole('button', { name: /Cómo lo comprobé/ })).toHaveCount(0);
   await expect(p.getByRole('button', { name: /Qué hice · 1 paso/ })).toHaveCount(1);
+});
+
+// APPB9D (VIVO41: on a slow PC a call the kernel was about to hold showed «Qué hice · 1 paso ▴» for 1.6-3.5 s before its
+// card): while every step of a reply runs, its detail says it is being done, not what was done; it says what was done
+// once one step ended. The events are the host's for one call (HeldCallStepTests, an engine 3 s late): its start, then
+// either the kernel's hold (the step leaves, the card comes) or its end with its result.
+test('el título del detalle dice el tiempo que es: «Trabajando» mientras todos sus pasos corren', async () => {
+  const running = { id: 'c1', label: 'Pulsar en la ventana · Encender ahora', fam: 'ventanas', status: 'run' };
+  const reply = (steps: unknown[]) => ({ type: 'item', item: { who: 'baxy', id: 'b1', ts: '12:00', text: '', steps } });
+  h = await openView({ items: [{ who: 'you', id: 'u1', ts: '12:00', text: 'pulsa encender ahora' }] });
+  const p = h.page;
+  const title = p.locator('.bx-how-t');
+  h.emit({ type: 'state', value: 'thinking' });
+  h.emit(reply([running]));
+  h.emit({ type: 'step', phase: 'start', turn: 't1', ...running });
+  await expect(title).toHaveText(/^Trabajando · 1 paso/);
+  await expect(p.getByRole('button', { name: /Qué hice|Cómo lo comprobé/ })).toHaveCount(0);
+  await expect(p.locator('.bx-how-s .ic')).toHaveAttribute('aria-label', 'en curso');
+  await expect(p.locator('.bx-out')).toHaveCount(0);
+  // the kernel held it: its end with no status of its own, the reply without it, the card
+  h.emit({ type: 'step', phase: 'end', turn: 't1', ...running });
+  h.emit(reply([]));
+  h.emit({ type: 'item', item: card('k1') });
+  await expect(p.locator('.bx-card.s-pending')).toHaveCount(1);
+  await expect(title).toHaveCount(0);
+  // a call that ran: running, then its result
+  h.emit(reply([{ ...running, id: 'c2' }]));
+  await expect(title).toHaveText(/^Trabajando · 1 paso/);
+  h.emit(reply([{ ...running, id: 'c2', status: 'ok', obs: 'Cambió a «Apagar ahora»' }]));
+  await expect(title).toHaveText(/^Cómo lo comprobé · 1 paso/);
+  h.emit(reply([{ ...running, id: 'c2', status: 'maybe', reason: 'Terminó, pero no se pudo verificar' }]));
+  await expect(title).toHaveText(/^Qué hice · 1 paso/);
+  // one ended and one still running: something was done
+  h.emit(reply([{ ...running, id: 'c2', status: 'ok' }, { ...running, id: 'c3' }]));
+  await expect(title).toHaveText(/^Qué hice · 2 pasos/);
+  // and in English
+  h.reply('/settings/general', () => ({ body: { language: 'en', languageInUse: 'en' } }));
+  await expect(p.locator('.bx-gear')).toHaveAttribute('aria-label', 'Settings', { timeout: 10_000 });
+  h.emit(reply([{ ...running, id: 'c4' }]));
+  await expect(title).toHaveText(/^Working · 1 step/);
+  h.emit(reply([{ ...running, id: 'c4', status: 'fail', reason: 'No answer' }]));
+  await expect(title).toHaveText(/^What I did · 1 step/);
 });
 
 // COR1 (VIVO3 A3): a turn that changed one of BAXY's own settings shows it without a click, never only inside the fold
@@ -1235,6 +1400,110 @@ test('modelo por API: activo, la privacidad deja de decir que el modelo corre aq
   await expect(p.locator('.bx-priv')).toHaveText('Modelo por API');
 });
 
+test('modelo por API: la tarjeta de arranque y una insignia fija nombran el modelo que contesta y que sale del PC', async () => {
+  // EXT1 (real session, 17-11-2026): a whole session by API, the start card said «Modelo Qwen3.5-4B» (which that start does
+  // not load) and nothing fixed in sight said a company's model was answering.
+  h = await openView();
+  h.reply('/settings/external-model', () => ({ body: { ...EXTERNAL, enabled: true, hasKey: true, active: true, activeModel: 'claude-opus-5-5' } }));
+  const p = h.page;
+  const boot = { type: 'boot', stt: true, wake: true, tts: true, model: false, startedAt: Date.now(), readyAt: null };
+  h.emit({ type: 'agent', built: true, ready: false, powered: true });
+  h.emit(boot);
+  const card = p.locator('.bx-boot');
+  await expect(card).toContainText('Modelo por API: claude-opus-5-5');
+  await expect(card).toContainText('Contesta claude-opus-5-5, un modelo por API de Anthropic: lo que le pases a BAXY sale de este PC hacia esa empresa');
+  await expect(card).not.toContainText('Qwen3.5-4B');
+  const pill = p.locator('.bx-api-pill');
+  await expect(pill).toHaveText('Contesta claude-opus-5-5 · por API');
+  await expect(pill).toHaveAttribute('aria-label', /sale de este PC hacia esa empresa · abrir Ajustes › Modelo$/);
+  h.emit({ ...boot, model: true, readyAt: Date.now() });
+  h.emit({ type: 'agent', built: true, ready: true, powered: true });
+  // with the conversation empty and after the start, still in sight
+  await p.waitForTimeout(3200);
+  await expect(pill).toBeVisible();
+  await pill.click();
+  await expect(p.locator('.settings-tab[aria-selected="true"], .settings-tab.on')).toContainText('Modelo');
+});
+
+test('un servidor compatible en este mismo PC no se anuncia como salida hacia una empresa', async () => {
+  // RVT6 X2: «Otra» at an address of this PC read «un modelo por API de Otra: … sale de este PC hacia esa empresa». Nothing
+  // BAXY sends leaves the PC there, and «Otra» is no company: the host says where the address is, and the view says that.
+  h = await openView();
+  h.reply('/settings/external-model', () => ({ body: { ...EXTERNAL, provider: 'compatible', url: 'http://127.0.0.1:1234/v1', enabled: true, active: true,
+    activeModel: 'un-modelo', activeOnThisPc: true, onThisPc: true } }));
+  const p = h.page;
+  const boot = { type: 'boot', stt: true, wake: true, tts: true, model: false, startedAt: Date.now(), readyAt: null };
+  h.emit({ type: 'agent', built: true, ready: false, powered: true });
+  h.emit(boot);
+  const card = p.locator('.bx-boot');
+  await expect(card).toContainText('Modelo un-modelo · servidor de este PC');
+  await expect(card).toContainText('Contesta un-modelo, servido por un programa de este mismo PC: BAXY le pasa a ese programa lo que digas y no lo envía fuera de este PC');
+  for (const falso of ['empresa', 'Otra', 'sale de este PC', 'Qwen3.5-4B']) await expect(card).not.toContainText(falso);
+  const pill = p.locator('.bx-api-pill');
+  await expect(pill).toHaveText('Contesta un-modelo · servidor de este PC');
+  await expect(pill).toHaveAttribute('aria-label', /no lo envía fuera de este PC · abrir Ajustes › Modelo$/);
+  await expect(pill).not.toHaveAttribute('aria-label', /empresa|Otra/);
+});
+
+test('otro servidor fuera de este PC se dice como servidor, sin llamar empresa a «Otra»', async () => {
+  h = await openView();
+  h.reply('/settings/external-model', () => ({ body: { ...EXTERNAL, provider: 'compatible', url: 'https://ejemplo.invalid/v1', enabled: true, hasKey: true, active: true,
+    activeModel: 'un-modelo', activeOnThisPc: false, onThisPc: false } }));
+  const p = h.page;
+  h.emit({ type: 'agent', built: true, ready: false, powered: true });
+  h.emit({ type: 'boot', stt: true, wake: true, tts: true, model: false, startedAt: Date.now(), readyAt: null });
+  const card = p.locator('.bx-boot');
+  await expect(card).toContainText('Modelo por API: un-modelo');
+  await expect(card).toContainText('Contesta un-modelo, un modelo por API en otro servidor: lo que le pases a BAXY sale de este PC hacia ese servidor');
+  for (const falso of ['empresa', 'Otra']) await expect(card).not.toContainText(falso);
+  await expect(p.locator('.bx-api-pill')).toHaveText('Contesta un-modelo · por API');
+});
+
+test('mientras el modelo por API arranca, la tarjeta ya lo nombra; si no arrancó, nombra el de BAXY', async () => {
+  // RVT6 X3: the other model starts before the mind does, and until it answers the card read «Modelo Qwen3.5-4B», the model
+  // that start does not load.
+  h = await openView();
+  let host: Record<string, unknown> = { ...EXTERNAL, enabled: true, hasKey: true, active: false, activeModel: null };
+  h.reply('/settings/external-model', () => ({ body: host }));
+  const p = h.page;
+  h.emit({ type: 'agent', built: true, ready: false, powered: true });
+  h.emit({ type: 'boot', stt: true, wake: true, tts: true, model: false, startedAt: Date.now(), readyAt: null });
+  const card = p.locator('.bx-boot');
+  await expect(card).toContainText('Modelo por API: claude-opus-5-5');
+  await expect(card).toContainText('un modelo por API de Anthropic');
+  await expect(card).not.toContainText('Qwen3.5-4B');
+  // not answering yet: no badge, and the rail does not say it is by API
+  await expect(p.locator('.bx-api-pill')).toHaveCount(0);
+  host = { ...host, problem: 'traductor_no_arranca' };
+  await expect(card).toContainText('Modelo Qwen3.5-4B', { timeout: 8000 });
+  await expect(card).not.toContainText('por API');
+});
+
+test('la insignia del modelo por API se anuncia a quien no ve la pantalla', async () => {
+  // RVT6 X4: the badge came with no word to a screen reader
+  h = await openView();
+  let host: Record<string, unknown> = { ...EXTERNAL };
+  h.reply('/settings/external-model', () => ({ body: host }));
+  const p = h.page;
+  h.emit({ type: 'agent', built: true, ready: true, powered: true });
+  const said = p.locator('.sr-only[aria-live=polite]:not([role])');
+  await expect(said).toHaveText('');
+  host = { ...EXTERNAL, enabled: true, hasKey: true, active: true, activeModel: 'claude-opus-5-5' };
+  await expect(said).toHaveText('Contesta claude-opus-5-5, un modelo por API de Anthropic: lo que le pases a BAXY sale de este PC hacia esa empresa', { timeout: 8000 });
+});
+
+test('con el modelo de BAXY no hay insignia de API y la tarjeta de arranque nombra el suyo', async () => {
+  h = await openView();
+  h.reply('/settings/external-model', () => ({ body: { ...EXTERNAL } }));
+  const p = h.page;
+  h.emit({ type: 'agent', built: true, ready: false, powered: true });
+  h.emit({ type: 'boot', stt: true, wake: true, tts: true, model: false, startedAt: Date.now(), readyAt: null });
+  await expect(p.locator('.bx-boot')).toContainText('Modelo Qwen3.5-4B');
+  await expect(p.locator('.bx-boot')).not.toContainText('por API');
+  await p.waitForTimeout(400);
+  await expect(p.locator('.bx-api-pill')).toHaveCount(0);
+});
+
 test('modelo por API: apagado después de usarlo, la privacidad no dice que nada salió', async () => {
   h = await openView();
   h.reply('/settings/external-model', () => ({ body: { ...EXTERNAL, hasKey: true, apiThisRun: true } }));
@@ -1583,6 +1852,33 @@ test('sin mente cargada nunca dice Listo, aunque el arranque traiga un fallo sin
   await expect(label).not.toContainText('Listo');
   h.emit({ type: 'boot', stt: true, wake: true, tts: true, model: true, startedAt: 1, readyAt: 2 });
   await expect(label).toContainText('Listo');
+});
+
+test('un motor local que tarda más de lo normal en arrancar lo dice, sin frase de fallo, y vuelve a Arrancando', async () => {
+  // ARR3C: on a slow laptop the core's hello took more than 10 s in 1 start of 3; it is waited for and said as such
+  h = await openView();
+  const label = h.page.locator('.bx-statel');
+  h.emit({ type: 'boot', stt: null, wake: null, tts: null, model: false, startedAt: 1, readyAt: null });
+  h.emit({ type: 'agent', built: false, ready: false, failure: null, engineLate: true });
+  await expect(label).toContainText('El motor local tarda más de lo normal');
+  await expect(label).not.toContainText('no arrancó');
+  h.emit({ type: 'agent', built: true, ready: false, failure: null, engineLate: false });
+  await expect(label).toContainText('Arrancando');
+  await expect(label).not.toContainText('tarda');
+});
+
+test('un motor local que tarda en recuperarse con el modelo ya arriba lo dice, y vuelve a Listo', async () => {
+  // ARR3D: the engine died and is relaunched with the mind alive (boot.model true, the host idle); it was said only while «booting»
+  h = await openView();
+  const label = h.page.locator('.bx-statel');
+  h.emit({ type: 'boot', stt: null, wake: null, tts: null, model: true, startedAt: 1, readyAt: 2 });
+  h.emit({ type: 'state', value: 'idle' });
+  h.emit({ type: 'agent', built: true, ready: false, failure: null, engineLate: true });
+  await expect(label).toContainText('El motor local tarda más de lo normal');
+  await expect(label).not.toContainText('no arrancó');
+  await h.page.waitForTimeout(400);
+  h.emit({ type: 'agent', built: true, ready: true, failure: null, engineLate: false });
+  await expect(label).not.toContainText('tarda');
 });
 
 test('la avería de un equipo lento dice además que no usa tarjeta gráfica cuando no la usa', async () => {
@@ -5391,6 +5687,20 @@ test('rutinas: el carril tiene «Rutinas» con cuántas hay activas, y nada mien
   // it sits right after «Alarmas»
   const labels = await p.locator('.bx-mods .bx-mod .l').allInnerTexts();
   expect(labels.indexOf('Rutinas')).toBe(labels.indexOf('Alarmas') + 1);
+});
+
+// RAIL2 (VIVO12 fila 6): with no profile decided the App says no count (tools: null): the rail shows «—», never a guessed 195,
+// and then the number of the profile the start took.
+test('carril: «Capacidades» dice «—» mientras la App no ha decidido el perfil, y luego la cifra del perfil', async () => {
+  h = await openView();
+  const btn = h.page.locator('.bx-mod', { hasText: 'Capacidades' });
+  h.emit({ type: 'surfaces', sessions: 1, memory: 1, tools: null, tools_total: 195, triggers: 0 });
+  await expect(btn.locator('.n')).toHaveText('—');
+  h.emit({ type: 'surfaces', sessions: 1, memory: 1, tools: 50, tools_total: 195, triggers: 0 });
+  await expect(btn.locator('.n')).toHaveText('50');
+  // RAIL3 (R-A1): a new start of the mind takes the decision back (tools: null again): the rail goes back to «—», not to a stale 50
+  h.emit({ type: 'surfaces', sessions: 1, memory: 1, tools: null, tools_total: 195, triggers: 0 });
+  await expect(btn.locator('.n')).toHaveText('—');
 });
 
 test('rutinas: el panel dice en llano cómo se dispara cada una y qué hace, y marca la que no correrá', async () => {

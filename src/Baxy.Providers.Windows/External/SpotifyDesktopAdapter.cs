@@ -182,7 +182,7 @@ internal sealed class SpotifyDesktopAdapter : IExternalOperationAdapter, IDispos
                     burst,
                     run => _runner.RunAsync(
                         "powershell.exe",
-                        ["-NoProfile", "-NonInteractive", "-STA", "-File", _scriptPath,
+                        [.. PowerShellScriptWorker.Flags, "-File", _scriptPath,
                             "-DeadlineMs", ScriptDeadlineMs(budget),
                             Convert.ToBase64String(Encoding.UTF8.GetBytes(title)),
                             exactSelection ? "exact" : "query"],

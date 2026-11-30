@@ -12,7 +12,19 @@ namespace Baxy.Providers.Windows.Tests;
 public sealed class PageRowsTests
 {
     private static readonly DateTime Now = new(2026, 11, 4, 11, 0, 0, DateTimeKind.Local);
-    private static readonly CultureInfo Spanish = CultureInfo.GetCultureInfo("es-CL");
+    private static readonly CultureInfo Spanish = SpanishWithItsMonths();
+
+    // The month abbreviations a Spanish mail list shows, written here: the ones the machine's globalization data has for
+    // es-CL differ from one Windows or ICU to another («dic» was no month on a Spanish Windows of the 1650), and this
+    // test is of the page rows, not of that data.
+    private static CultureInfo SpanishWithItsMonths()
+    {
+        var culture = (CultureInfo)CultureInfo.GetCultureInfo("es-CL").Clone();
+        string[] months = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic", ""];
+        culture.DateTimeFormat.AbbreviatedMonthNames = months;
+        culture.DateTimeFormat.AbbreviatedMonthGenitiveNames = months;
+        return culture;
+    }
 
     private static UserBrowserPageRow Row(double top, params string[] cells) => new(top, top + 20, cells);
 
@@ -83,6 +95,20 @@ public sealed class PageRowsTests
             Assert.That(PageRows.When("Nov 3, 2026", Now, Spanish)?.Day, Is.EqualTo(3));
             Assert.That(PageRows.When("10:31", Now, Spanish)?.Date, Is.EqualTo(Now.Date));
             Assert.That(PageRows.When("3:05 PM", Now, Spanish)?.Hour, Is.EqualTo(15));
+        });
+    }
+
+    // The parser fills a missing year with the machine's clock: the answer must come from the `now` it is given.
+    [Test]
+    public void ADateWithoutAYearGoesByTheNowItIsGivenNotByTheMachinesClock()
+    {
+        var later = new DateTime(2030, 1, 10, 11, 0, 0, DateTimeKind.Local);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(PageRows.When("28 dic", later, Spanish)?.Year, Is.EqualTo(2029));
+            Assert.That(PageRows.When("3 nov", later, Spanish)?.Year, Is.EqualTo(2029));
+            Assert.That(PageRows.When("5 ene", later, Spanish)?.Year, Is.EqualTo(2030));
         });
     }
 

@@ -117,7 +117,12 @@ internal sealed class Texts
     internal required string FailOtherHelp { get; init; }
     internal required string NotRegisteredTitle { get; init; }
     internal required string NotRegisteredBody { get; init; }
+    internal required string MissingEntry { get; init; }
+    internal required string MissingUninstaller { get; init; }
+    internal required string MissingShortcut { get; init; }
+    internal required string MissingLicenses { get; init; }
     internal required string NotRegisteredHelp { get; init; }
+    internal required string NotRegisteredHelpGone { get; init; }
     internal required string Retry { get; init; }
     internal required string UninstallTitle { get; init; }
     internal required string UninstallBody { get; init; }
@@ -130,6 +135,21 @@ internal sealed class Texts
     internal required string UninstalledTitle { get; init; }
 
     internal static Texts For(string language) => language == "es" ? Spanish : English;
+
+    /// <summary>INS3: what the registration left out, each part on its own line, as <see cref="RegistrationParts"/> says.</summary>
+    internal string NotRegisteredBodyFor(RegistrationParts missing)
+    {
+        (RegistrationParts Part, string Text)[] parts =
+        [
+            (RegistrationParts.Entry, MissingEntry),
+            (RegistrationParts.Uninstaller, MissingUninstaller),
+            (RegistrationParts.Shortcut, MissingShortcut),
+            (RegistrationParts.Licenses, MissingLicenses),
+        ];
+        return string.Join(
+            Environment.NewLine,
+            parts.Where(part => missing.HasFlag(part.Part)).Select(static part => "• " + part.Text).Prepend(NotRegisteredBody));
+    }
 
     /// <summary>What the uninstall screen says before the person chooses: what the data are, how much room they take
     /// when that is known (INS-9) and, when the uninstall will take alarms or reminders out of Windows
@@ -258,8 +278,13 @@ internal sealed class Texts
         FailOther = "{0}",
         FailOtherHelp = "Vuelve a intentarlo. El detalle quedó en {0}.",
         NotRegisteredTitle = "Ya estoy instalado, pero falta un paso.",
-        NotRegisteredBody = "Windows no me dejó crear mi acceso en el menú Inicio o mi entrada en «Aplicaciones instaladas».",
+        NotRegisteredBody = "No pude dejar:",
+        MissingEntry = "mi entrada en «Aplicaciones instaladas», desde donde se me desinstala",
+        MissingUninstaller = "la copia nueva del programa que me desinstala (sigue la anterior)",
+        MissingShortcut = "mi acceso en el menú Inicio",
+        MissingLicenses = "los textos de mi licencia en mi carpeta",
         NotRegisteredHelp = "Reintenta sólo ese paso: no vuelvo a bajar nada. Mientras tanto puedes abrirme desde aquí. El detalle quedó en {0}.",
+        NotRegisteredHelpGone = "El instalador que abriste ya no está donde lo abriste, así que repetir este paso no lo arregla: ábrelo otra vez desde donde lo bajaste (o bájalo de nuevo) y deja que termine. Si estaba en una unidad que quitaste, vuelve a ponerla. Mientras tanto puedes abrirme desde aquí. El detalle quedó en {0}.",
         Retry = "Reintentar",
         UninstallTitle = "¿Me desinstalo?",
         UninstallBody = "Tus datos son lo que recuerdo de ti, tus conversaciones, notas y ajustes, las claves que me diste, las capturas de pantalla que guardé y los modelos que bajé después de instalarme. Tú decides si se quedan.",
@@ -374,8 +399,13 @@ internal sealed class Texts
         FailOther = "{0}",
         FailOtherHelp = "Try again. The details are in {0}.",
         NotRegisteredTitle = "I’m installed, but one step is missing.",
-        NotRegisteredBody = "Windows didn’t let me create my Start menu shortcut or my entry in «Installed apps».",
+        NotRegisteredBody = "I couldn’t leave:",
+        MissingEntry = "my entry in «Installed apps», where I’m uninstalled from",
+        MissingUninstaller = "the new copy of the program that uninstalls me (the previous one stays)",
+        MissingShortcut = "my Start menu shortcut",
+        MissingLicenses = "my license texts in my folder",
         NotRegisteredHelp = "Try just that step again: I won’t download anything twice. Meanwhile you can open me from here. The details are in {0}.",
+        NotRegisteredHelpGone = "The installer you opened is no longer where you opened it from, so repeating this step won’t fix it: open it again from where you downloaded it (or download it again) and let it finish. If it was on a drive you removed, plug it back in. Meanwhile you can open me from here. The details are in {0}.",
         Retry = "Try again",
         UninstallTitle = "Should I uninstall myself?",
         UninstallBody = "Your data is what I remember about you, your conversations, notes and settings, the keys you gave me, the screenshots I saved and the models I downloaded after I was installed. You decide whether it stays.",

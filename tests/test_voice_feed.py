@@ -54,7 +54,8 @@ class _Vad:
         pass
 
     def marks(self, block, settle: bool = False) -> np.ndarray:
-        return np.ones(len(block), bool)
+        self.first = np.ones(len(block), bool)  # Vad.first: the same at SPEECH_FIRST_P
+        return self.first
 
 
 def _wav(path: Path, voice_s: float, alternate: bool = False, rate: int = RATE) -> Path:

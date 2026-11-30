@@ -27,27 +27,63 @@ internal interface IOpeningFront
 /// front was told verified with no word of the front, the Calculator opened just before held it, and the text typed
 /// next went into the Calculator): whether the window an opening verified holds the front, read once when the opening
 /// answers, asked in front or not. Held: the window in front is that window, a window inside it or one it owns
-/// (the windows its keys reach: VisibleControlSurface.ForegroundIsOrOwnedBy). Otherwise the window in front, by its
+/// (the windows its keys reach: VisibleControlSurface.ForegroundIsOrOwnedBy), and no window of another program drawn
+/// over its centre (RCB1: VisibleControlSurface.CoveringWindow; such a window is then the holder). Otherwise the window in front, by its
 /// title and the program a view names it by (a packaged app's own, not its frame host's); none when Windows reports no
 /// window in front. Only read, never fought for: a front taken after this read is not in it.
 /// Process: the program a view names the verified window itself by, read the same way as the holder's (and as the keys'
 /// sentTo), so one window has one name in every receipt: the Calculator's window is CalculatorApp's, never that of
 /// System32\calc.exe, which only launches it. Null when no name was read.
+/// RET3 (RVT17, R-B1): Covered, the holder is a window of another program drawn over the opened one's centre (the only
+/// read that says a window is over it); a window that holds the front otherwise (the person's, the opened one shown
+/// above it without its keyboard, one on another screen or beside it) is not said to cover it. CoverRead (R-A1): false
+/// when the opened one holds the focus and what is over its centre could not be read; null otherwise.
 /// </summary>
-public sealed record OpenedWindowFront(bool Held, string? Process, string? HolderTitle = null, string? HolderProcess = null)
+public sealed record OpenedWindowFront(
+    bool Held,
+    string? Process,
+    string? HolderTitle = null,
+    string? HolderProcess = null,
+    bool Covered = false,
+    bool? CoverRead = null)
 {
-    public static OpenedWindowFront Read(long window)
+    public static OpenedWindowFront Read(long window) =>
+        Read(
+            window,
+            static hwnd => External.VisibleControlSurface.ViewProcess(hwnd).ProcessName,
+            static () => checked((nint)ForegroundHandBack.Foreground()),
+            External.VisibleControlSurface.IsOrOwnedBy,
+            static hwnd => (External.VisibleControlSurface.CoveringWindow(hwnd, out bool read), read),
+            External.VisibleControlSurface.WindowTitle);
+
+    /// <summary>
+    /// <see cref="Read(long)"/> over its reads: the program a view names a window by, the window in front, whether that
+    /// window is the opened one (inside it or owned by it), the window of another process drawn over the opened one's
+    /// centre (0: none; VisibleControlSurface.CoveringWindow, the clicks' own read) with whether that centre was read,
+    /// and a window's title.
+    /// </summary>
+    internal static OpenedWindowFront Read(
+        long window,
+        Func<nint, string> processOf,
+        Func<nint> foreground,
+        Func<nint, nint, bool> isOrOwnedBy,
+        Func<nint, (nint Window, bool Read)> coveringWindow,
+        Func<nint, string?> titleOf)
     {
         nint opened = checked((nint)window);
-        string named = External.VisibleControlSurface.ViewProcess(opened).ProcessName;
+        string named = processOf(opened);
         string? process = named.Length > 0 ? named : null;
-        nint front = checked((nint)ForegroundHandBack.Foreground());
+        nint front = foreground();
         if (front == 0)
             return new(false, process);
-        if (External.VisibleControlSurface.IsOrOwnedBy(opened, front))
-            return new(true, process);
-        return new(false, process, External.VisibleControlSurface.WindowTitle(front),
-            External.VisibleControlSurface.ViewProcess(front).ProcessName);
+        // RCB1 (S1·2: «al frente, comprobado» with the window drawn behind another application's): the focus alone is not
+        // the front a person sees. A window of another program over the opened one's centre holds it, and is named.
+        if (!isOrOwnedBy(opened, front))
+            return new(false, process, titleOf(front), processOf(front));
+        (nint cover, bool read) = coveringWindow(opened);
+        if (cover == 0)
+            return new(true, process, CoverRead: read ? null : false);
+        return new(false, process, titleOf(cover), processOf(cover), Covered: true);
     }
 }
 

@@ -84,6 +84,8 @@ export interface AgentStatus {
   pendingConfirmation?: boolean;
   /** uso 95: a message of the person's waits for the model to come up (it starts or is relaunched) */
   waitingForMind?: boolean;
+  /** ARR3C: the local engine (core) is alive and its start takes longer than usual; it is waited for, not failed */
+  engineLate?: boolean;
   /** uso 95: why the model's last start failed while none is up (ram_insuficiente, vram_insuficiente, …) */
   failureCause?: string | null;
   // VIVO1 F4: why the server of another model refused the turn (model_refused), in the translator's words
@@ -116,6 +118,8 @@ export interface VoiceStatus {
   no_wake?: boolean;
   /** V132: why, when the installation names one: wake_missing (its folder gone or empty) or wake_changed (not the installed one) */
   wake_problem?: string | null;
+  /** EXT1: the open microphone hears without the echo cancellation «Ignorar lo que suena en el PC» asks for (it did not start) */
+  echo_off?: boolean;
 }
 
 /** each piece is null while the host has not read it, false when it is not there. */
@@ -163,7 +167,8 @@ export interface Surfaces {
   sessions_revision?: number;
   memory: number | null;
   memory_revision?: number;
-  tools: number;
+  /** RAIL2: null until the start has decided the profile (the rail says «—», not a guess) */
+  tools: number | null;
   triggers: number | null;
   /** RUT3: the routines that are on (RUTINAS.md §6); absent from an App that does not give it yet */
   routines?: number | null;
@@ -214,7 +219,7 @@ export interface GeneralSettings {
  *  list when the view connects or a session is opened. */
 export type ServerEvent =
   | { type: 'state'; value: HostState; quiet?: HostState }
-  | { type: 'agent'; built: boolean; ready: boolean; failure?: string | null; pendingConfirmation?: boolean; powered?: boolean; waitingForMind?: boolean; failureCause?: string | null; failureWhy?: string | null; failureKind?: string | null; failureMemory?: FailureMemory | null; failureRead?: FailureRead | null; failureCard?: FailureCard | null }
+  | { type: 'agent'; built: boolean; ready: boolean; failure?: string | null; pendingConfirmation?: boolean; powered?: boolean; waitingForMind?: boolean; engineLate?: boolean; failureCause?: string | null; failureWhy?: string | null; failureKind?: string | null; failureMemory?: FailureMemory | null; failureRead?: FailureRead | null; failureCard?: FailureCard | null }
   | { type: 'item'; item: ChatItem }
   | { type: 'transcript'; items: ChatItem[] }
   | ({ type: 'step'; phase: 'start' | 'end'; turn: string } & Step)

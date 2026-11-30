@@ -42,6 +42,39 @@ public sealed class LocalFilesystemProviderTests
         }
     }
 
+    // CND1 (RVL21 O4): a file.write over a .docx that exists, with other text and no hash, is refused whichever way the
+    // path names it (as written, in other letter case, or in full): version_conflict, the bytes as they were, nothing
+    // in the Recycle Bin and no temporary file. It is what a write after office.document.create meets.
+    [TestCase("BAXY/informe-4b1d6f0e9a2c4c7f8e3b5a6d7c8e9f01.docx")]
+    [TestCase("baxy/INFORME-4B1D6F0E9A2C4C7F8E3B5A6D7C8E9F01.DOCX")]
+    [TestCase("")]
+    public void AnExistingDocxWrittenWithOtherTextAndNoHashIsRefusedAndStaysAsItWas(string said)
+    {
+        using TemporaryDirectory temporary = new();
+        var bin = new KnownFileToolsTests.FolderRecycleBin(Path.Combine(temporary.Path, "bin"));
+        var provider = InOwnFolder(Path.Combine(temporary.Path, "sandbox"), bin);
+        FilesystemMutationResult created = provider.WriteText(
+            "BAXY/informe-4b1d6f0e9a2c4c7f8e3b5a6d7c8e9f01.docx", "Las ventas subieron un 10 %", null);
+        string file = created.FullPath!;
+        byte[] before = File.ReadAllBytes(file);
+        string path = said.Length == 0 ? file : said;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                () => provider.WriteText(path, "", null),
+                Throws.TypeOf<FilesystemProviderException>()
+                    .With.Property(nameof(FilesystemProviderException.Code)).EqualTo("version_conflict"));
+            Assert.That(
+                () => provider.WriteText(path, "Introducción\nLas ventas subieron un 10 %", null),
+                Throws.TypeOf<FilesystemProviderException>()
+                    .With.Property(nameof(FilesystemProviderException.Code)).EqualTo("version_conflict"));
+            Assert.That(File.ReadAllBytes(file), Is.EqualTo(before));
+            Assert.That(bin.Recycled, Is.Empty);
+            Assert.That(Directory.GetFiles(Path.GetDirectoryName(file)!), Has.Length.EqualTo(1));
+        });
+    }
+
     [TestCase("tabla.xlsx", false)]
     [TestCase("informe.PDF", false)]
     [TestCase("foto.png", false)]
@@ -523,9 +556,9 @@ public sealed class LocalFilesystemProviderTests
                     + "end, call file_write again with path \"home/BAXY-bench/notas.txt\" and append true; without "
                     + "append, a new notas.txt is made here"));
             }
-            // A name found nowhere (a hidden folder is not looked in) is made, as before.
-            Assert.That(made.Succeeded, Is.True, made.ErrorCode);
-            Assert.That(File.ReadAllText(Path.Combine(home, "lista.txt")), Is.EqualTo("pan"));
+            // A name found nowhere (a hidden folder is not looked in) is no place the person said (FILE1): nothing is made.
+            Assert.That(made.ErrorCode, Is.EqualTo("path_names_no_folder"));
+            Assert.That(File.Exists(Path.Combine(home, "lista.txt")), Is.False);
         });
     }
 
@@ -1049,7 +1082,9 @@ public sealed class LocalFilesystemProviderTests
         };
 
         JsonElement same = await WriteMessage(provider, """{"path":"proyecto/notas.txt","text":"uno"}""");
-        JsonElement single = await WriteMessage(provider, """{"path":"notas.txt","text":"dos"}""");
+        // FILE1: a name alone is no longer made in the home folder (see ANameAloneIsNeverMadeWhereThePersonDidNotSayIt);
+        // the same name under «home» is the home folder said.
+        JsonElement single = await WriteMessage(provider, """{"path":"home/notas.txt","text":"dos"}""");
 
         Assert.Multiple(() =>
         {
@@ -1061,6 +1096,225 @@ public sealed class LocalFilesystemProviderTests
             Assert.That(File.ReadAllText(Path.Combine(home, "notas.txt")), Is.EqualTo("dos"));
             Assert.That(Directory.EnumerateFiles(sandbox, "*", SearchOption.AllDirectories), Is.Empty);
         });
+    }
+
+    // FILE1 (VIVO25 nº 7: «escribe en vivo25-editor.txt una función…» with that file open in a window made a file in the
+    // person's home folder and was told «Hecho y comprobado»): a path that names no folder is not a place the person
+    // said. Nothing is made, nothing is left in BAXY's folder either, and the refusal tells the model the facts: the
+    // name, that no folder was said, and the folders the tool takes, where each is.
+    [TestCase("""{"path":"vivo25-editor.txt","text":"uno"}""", "file.write")]
+    [TestCase("""{"path":"in vivo25-editor.txt","text":"uno"}""", "file.write")]
+    [TestCase("""{"path":"./lista.txt","text":"uno"}""", "file.write")]
+    [TestCase("""{"path":".\\lista.txt","text":"uno","append":true}""", "file.write")]
+    [TestCase("""{"path":"Proyectos"}""", "filesystem.create.directory")]
+    // FILE2 (RVQ13 B1): the same name written with a trailing separator, a «.» or a «..» is still a name alone: the form
+    // is read on the path as Windows resolves it, not on its text.
+    [TestCase("""{"path":"Proyectos/"}""", "filesystem.create.directory")]
+    [TestCase("""{"path":"Proyectos\\."}""", "filesystem.create.directory")]
+    [TestCase("""{"path":"lista.txt\\","text":"uno"}""", "file.write")]
+    [TestCase("""{"path":"lista.txt/.","text":"uno"}""", "file.write")]
+    [TestCase("""{"path":"sub\\..\\lista.txt","text":"uno"}""", "file.write")]
+    [TestCase("""{"path":"Documentos\\..\\lista.txt","text":"uno"}""", "file.write")]
+    [TestCase("""{"path":".\\.\\sub/../lista.txt","text":"uno","append":true}""", "file.write")]
+    public async Task ANameAloneIsNeverMadeWhereThePersonDidNotSayIt(string arguments, string operation)
+    {
+        using TemporaryDirectory temporary = new();
+        var bin = new KnownFileToolsTests.FolderRecycleBin(Path.Combine(temporary.Path, "bin"));
+        string sandbox = Path.Combine(temporary.Path, "sandbox");
+        string home = Path.Combine(temporary.Path, "home");
+        string documents = Path.Combine(home, "Documents");
+        Directory.CreateDirectory(documents);
+        var provider = new LocalFilesystemProvider(sandbox, bin)
+        {
+            KnownFolderPath = folder => folder switch
+            {
+                "home" => home,
+                "documents" => documents,
+                _ => Path.Combine(temporary.Path, "absent", folder),
+            },
+        };
+
+        OperationOutcome outcome = await Handle(provider, operation, arguments);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.Succeeded, Is.False);
+            Assert.That(outcome.ErrorCode, Is.EqualTo("path_names_no_folder"));
+            Assert.That(outcome.EffectMayHaveOccurred, Is.False);
+            Assert.That(Directory.EnumerateFileSystemEntries(home, "*", SearchOption.AllDirectories)
+                .Select(path => Path.GetRelativePath(home, path)), Is.EqualTo(new[] { "Documents" }));
+            Assert.That(Directory.Exists(sandbox)
+                ? Directory.EnumerateFiles(sandbox, "*", SearchOption.AllDirectories) : [], Is.Empty);
+            string result = outcome.Result!.Value.GetRawText();
+            Assert.That(result, Does.Contain("\"pathHasFolder\":false"));
+            Assert.That(result, Does.Contain(JsonSerializer.Serialize(documents).Trim('"')));
+            Assert.That(result, Does.Contain(JsonSerializer.Serialize(home).Trim('"')));
+            Assert.That(result, Does.Not.Contain("absent"));
+            Assert.That(result, Does.Contain("not a place"));
+        });
+    }
+
+    // FILE1: what stays as it was: a name alone that is a file (or folder) already in the home folder is that file (an
+    // append, or a replacement under its hash); a path with any folder part says one (a known folder, or any other
+    // folder of the home, P2.4); and an append that finds its name elsewhere keeps its own answer.
+    [Test]
+    public async Task ANameAloneOfAFileAlreadyInTheHomeFolderIsThatFileAndAFolderPartIsAFolderSaid()
+    {
+        using TemporaryDirectory temporary = new();
+        var bin = new KnownFileToolsTests.FolderRecycleBin(Path.Combine(temporary.Path, "bin"));
+        string sandbox = Path.Combine(temporary.Path, "sandbox");
+        string home = Path.Combine(temporary.Path, "home");
+        Directory.CreateDirectory(Path.Combine(home, "BAXY-bench"));
+        File.WriteAllText(Path.Combine(home, "lista.txt"), "pan\n");
+        File.WriteAllText(Path.Combine(home, "BAXY-bench", "gastos.txt"), "luz\n");
+        var provider = new LocalFilesystemProvider(sandbox, bin)
+        {
+            KnownFolderPath = folder => folder == "home" ? home : Path.Combine(temporary.Path, "absent", folder),
+        };
+
+        OperationOutcome appended = await Handle(provider, "file.write", """{"path":"lista.txt","text":"leche","append":true}""");
+        OperationOutcome inFolder = await Handle(provider, "file.write", """{"path":"BAXY-bench/nuevo.txt","text":"uno"}""");
+        OperationOutcome elsewhere = await Handle(provider, "file.write", """{"path":"gastos.txt","text":"agua","append":true}""");
+        OperationOutcome existingFolder = await Handle(provider, "filesystem.create.directory", """{"path":"BAXY-bench"}""");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(appended.Succeeded, Is.True, appended.ErrorCode);
+            Assert.That(File.ReadAllText(Path.Combine(home, "lista.txt")), Does.Contain("leche"));
+            Assert.That(inFolder.Succeeded, Is.True, inFolder.ErrorCode);
+            Assert.That(File.Exists(Path.Combine(home, "BAXY-bench", "nuevo.txt")), Is.True);
+            Assert.That(elsewhere.ErrorCode, Is.EqualTo("append_target_missing"));
+            Assert.That(File.Exists(Path.Combine(home, "gastos.txt")), Is.False);
+            Assert.That(existingFolder.Succeeded, Is.True, existingFolder.ErrorCode);
+        });
+    }
+
+    // FILE2 (RVQ13 A1, second way out): «~» and «%USERPROFILE%» are the person's home folder written as Windows people
+    // write it. They were read as a folder of that literal name inside the home (a folder «~» made there, the very fault
+    // of VIVO25 nº 7 with another spelling): now they are the home folder. What a path says with a trailing separator
+    // that names a folder that is there, or «home/…», goes on as before.
+    [TestCase("""{"path":"~/notas.txt","text":"uno"}""", "notas.txt")]
+    [TestCase("""{"path":"~\\notas.txt","text":"uno"}""", "notas.txt")]
+    [TestCase("""{"path":"%USERPROFILE%\\notas.txt","text":"uno"}""", "notas.txt")]
+    [TestCase("""{"path":"%userprofile%/sub/notas.txt","text":"uno"}""", "sub\\notas.txt")]
+    [TestCase("""{"path":"home/notas.txt","text":"uno"}""", "notas.txt")]
+    public async Task TheHomeFolderWrittenAsTildeOrUserProfileIsTheHomeFolderNotAFolderOfThatName(
+        string arguments, string expected)
+    {
+        using TemporaryDirectory temporary = new();
+        var bin = new KnownFileToolsTests.FolderRecycleBin(Path.Combine(temporary.Path, "bin"));
+        string sandbox = Path.Combine(temporary.Path, "sandbox");
+        string home = Path.Combine(temporary.Path, "home");
+        Directory.CreateDirectory(home);
+        var provider = new LocalFilesystemProvider(sandbox, bin)
+        {
+            KnownFolderPath = folder => folder == "home" ? home : Path.Combine(temporary.Path, "absent", folder),
+        };
+
+        OperationOutcome outcome = await Handle(provider, "file.write", arguments);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.Succeeded, Is.True, outcome.ErrorCode);
+            Assert.That(File.ReadAllText(Path.Combine(home, expected)), Is.EqualTo("uno"));
+            Assert.That(Directory.EnumerateDirectories(home).Select(Path.GetFileName)
+                .Where(name => name is "~" or "%USERPROFILE%" or "%userprofile%"), Is.Empty);
+        });
+    }
+
+    // FILE3 (RVQ15 A2): «~/Documentos/x.txt» made a folder literally called Documentos inside the home folder, with the
+    // person's Documents (kept elsewhere by OneDrive here) untouched, and the model told them it was saved in Documents.
+    // A known folder's name right after «~» or «%USERPROFILE%» is that known folder, where Windows keeps it, as it is as
+    // a first part; the receipt says which folder it is. («home/Documentos/…», with the label a result gives, goes on
+    // being a folder of that name inside the home: AFirstPartNamingAKnownFolderIsThatFolderWhereWindowsKeepsIt.)
+    [TestCase("~/Documentos/x.txt", "documents", "x.txt")]
+    [TestCase("~\\Documents\\sub\\x.txt", "documents", "sub\\x.txt")]
+    [TestCase("%USERPROFILE%/Escritorio/x.txt", "desktop", "x.txt")]
+    [TestCase("%userprofile%\\Descargas\\x.txt", "downloads", "x.txt")]
+    public async Task AKnownFolderNameAfterTildeOrUserProfileIsThatKnownFolderNotAFolderOfThatNameInTheHome(
+        string path, string label, string relative)
+    {
+        using TemporaryDirectory temporary = new();
+        var bin = new KnownFileToolsTests.FolderRecycleBin(Path.Combine(temporary.Path, "bin"));
+        string home = Path.Combine(temporary.Path, "home");
+        string cloud = Path.Combine(temporary.Path, "OneDrive");
+        var places = new Dictionary<string, string>
+        {
+            ["home"] = home,
+            ["documents"] = Path.Combine(cloud, "Documentos"),
+            ["desktop"] = Path.Combine(cloud, "Escritorio"),
+            ["downloads"] = Path.Combine(home, "Downloads"),
+        };
+        foreach (string folder in places.Values)
+            Directory.CreateDirectory(folder);
+        var provider = new LocalFilesystemProvider(Path.Combine(temporary.Path, "sandbox"), bin)
+        {
+            KnownFolderPath = folder => places.TryGetValue(folder, out string? where)
+                ? where : Path.Combine(temporary.Path, "absent", folder),
+        };
+
+        OperationOutcome outcome = await Handle(provider, "file.write",
+            JsonSerializer.Serialize(new { path, text = "uno" }));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.Succeeded, Is.True, outcome.ErrorCode);
+            Assert.That(File.ReadAllText(Path.Combine(places[label], relative)), Is.EqualTo("uno"));
+            Assert.That(outcome.Result!.Value.GetProperty("folder").GetString(), Is.EqualTo(label));
+            Assert.That(outcome.Result!.Value.GetProperty("fullPath").GetString(),
+                Is.EqualTo(Path.Combine(places[label], relative)));
+            Assert.That(Directory.EnumerateDirectories(home).Select(Path.GetFileName)
+                .Where(name => name is "Documentos" or "Documents" or "Escritorio" or "Descargas"), Is.Empty);
+        });
+    }
+
+    // FILE3 (RVQ15 A7): «home\..\x.txt» goes out of the home folder: the tool says so (path_outside_folder, as the same
+    // path with another folder said does) and not that the path is a name alone, which it is not. Nothing is made.
+    [TestCase("""{"path":"home\\..\\x.txt","text":"uno"}""", "file.write")]
+    [TestCase("""{"path":"home/../x.txt","text":"uno"}""", "file.write")]
+    [TestCase("""{"path":"~/../x.txt","text":"uno"}""", "file.write")]
+    [TestCase("""{"path":"%USERPROFILE%\\sub\\..\\..\\x.txt","text":"uno"}""", "file.write")]
+    [TestCase("""{"path":"home/../x"}""", "filesystem.create.directory")]
+    public async Task APathThatLeavesTheHomeFolderIsOutsideTheFolderNotANameAlone(string arguments, string operation)
+    {
+        using TemporaryDirectory temporary = new();
+        var bin = new KnownFileToolsTests.FolderRecycleBin(Path.Combine(temporary.Path, "bin"));
+        string home = Path.Combine(temporary.Path, "home");
+        Directory.CreateDirectory(home);
+        var provider = new LocalFilesystemProvider(Path.Combine(temporary.Path, "sandbox"), bin)
+        {
+            KnownFolderPath = folder => folder == "home" ? home : Path.Combine(temporary.Path, "absent", folder),
+        };
+
+        OperationOutcome outcome = await Handle(provider, operation, arguments);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.Succeeded, Is.False);
+            Assert.That(outcome.ErrorCode, Is.EqualTo("path_outside_folder"));
+            Assert.That(outcome.EffectMayHaveOccurred, Is.False);
+            Assert.That(File.Exists(Path.Combine(temporary.Path, "x.txt")), Is.False);
+            Assert.That(Directory.Exists(Path.Combine(temporary.Path, "x")), Is.False);
+            Assert.That(Directory.EnumerateFileSystemEntries(home), Is.Empty);
+        });
+    }
+
+    // FILE2: a trailing separator on a folder that is already there is that folder (nothing to refuse, as before).
+    [Test]
+    public async Task ATrailingSeparatorOnAFolderAlreadyInTheHomeFolderIsThatFolder()
+    {
+        using TemporaryDirectory temporary = new();
+        var bin = new KnownFileToolsTests.FolderRecycleBin(Path.Combine(temporary.Path, "bin"));
+        string home = Path.Combine(temporary.Path, "home");
+        Directory.CreateDirectory(Path.Combine(home, "Proyectos"));
+        var provider = new LocalFilesystemProvider(Path.Combine(temporary.Path, "sandbox"), bin)
+        {
+            KnownFolderPath = folder => folder == "home" ? home : Path.Combine(temporary.Path, "absent", folder),
+        };
+
+        OperationOutcome outcome = await Handle(provider, "filesystem.create.directory", """{"path":"Proyectos/"}""");
+
+        Assert.That(outcome.Succeeded, Is.True, outcome.ErrorCode);
     }
 
     // Al máximo, flujos (P263, 26 of 27 runs: «crea la carpeta Proyectos en Documentos» → relativePath

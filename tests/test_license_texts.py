@@ -723,11 +723,16 @@ def test_the_agreements_add_no_term_to_the_detectors_cc_by_sa(path: str) -> None
         assert NO_ADDED_TERMS[language] in text
 
 
-def test_the_friends_permission_is_said_to_be_by_word_until_it_is_written() -> None:
-    # LIC2: Ley 19.628, art. 4, «La autorización debe constar por escrito»; today it was given by word.
+def test_the_friends_contract_is_said_with_whose_word_it_is() -> None:
+    # LIC2: Ley 19.628, art. 4, «La autorización debe constar por escrito». On 25-11-2026 the developer said the friends
+    # signed a contract; nobody else has seen it, so the text must keep saying it is his word, and claim no more.
     wake = (LICENSES / "PALABRA_DE_ACTIVACION.md").read_text(encoding="utf-8")
-    assert "| Con su permiso, dado de palabra; por escrito, pendiente |" in wake
+    assert "| Con su permiso; contrato firmado, según el desarrollador (25-11-2026) |" in wake
+    assert "según el desarrollador, firmaron un contrato (25-11-2026)" in wake
     assert "| Con su permiso | — |" not in wake
+    assert "| Con su permiso; contrato firmado |" not in wake
+    assert "| Con su permiso; contrato firmado (25-11-2026) |" not in wake
+    assert wake.count("contrato") == wake.count("según el desarrollador")
 
 
 

@@ -46,6 +46,57 @@ public sealed class MediaSessionPreferenceTests
     public void AnUnnamedControlReachesTheOneSessionPlayingWhenTheCurrentDoesNot(bool[] playing, string action, int expected) =>
         Assert.That(WindowsMediaSessionAdapter.PlayingInsteadOfCurrent(false, playing, action), Is.EqualTo(expected));
 
+    // MED3 (grupo 10: «no hay sesión de reproducción» with a browser tab playing): Windows' current session was a closed
+    // one of another application and the session that played was never reached (media_session_not_found). An unnamed
+    // request reaches the open session that plays, else the first open one; the same application's open one first, as
+    // before (Edge's closed session in front of its own playing tab).
+    [Test]
+    public void AClosedCurrentSessionOfAnotherApplicationGivesWayToTheOneThatPlays() =>
+        Assert.That(
+            WindowsMediaSessionAdapter.OpenInsteadOfClosed(
+                [(Spotify, true, false), ("Microsoft.ZuneMusic", false, false), (Opera, false, true)], Spotify, named: false),
+            Is.EqualTo(2));
+
+    // I163 (RVT13 aviso 1): with nothing playing among the open sessions, a pause, stop, toggle, skip or status does not
+    // land on another application's paused player: the chain goes on (a tab that plays without publishing a session
+    // is paused by the next adapter), as before MED3. «paused» on a player that already was, or a toggle that starts
+    // it over a video, would be said of something the person did not mean.
+    [Test]
+    public void AClosedCurrentSessionWithNothingPlayingIsNoSessionForAControl() =>
+        Assert.That(
+            WindowsMediaSessionAdapter.OpenInsteadOfClosed(
+                [(Spotify, true, false), (Opera, false, false)], Spotify, named: false),
+            Is.Null);
+
+    // A «play» with nothing playing does reach another application's paused player (that is what it asks for).
+    [Test]
+    public void AClosedCurrentSessionWithNothingPlayingGivesWayToTheFirstOpenOneForAPlay() =>
+        Assert.That(
+            WindowsMediaSessionAdapter.OpenInsteadOfClosed(
+                [(Spotify, true, false), (Opera, false, false)], Spotify, named: false, firstOpenWillDo: true),
+            Is.EqualTo(1));
+
+    [Test]
+    public void TheSameApplicationsOpenSessionStillComesFirst() =>
+        Assert.That(
+            WindowsMediaSessionAdapter.OpenInsteadOfClosed(
+                [("MSEdge", true, false), (Opera, false, true), ("MSEdge", false, false)], "MSEdge", named: false),
+            Is.EqualTo(2));
+
+    // A session the model named by its id is that one or none: another application is never acted on in its place.
+    [Test]
+    public void ANamedClosedSessionNeverGivesWayToAnotherApplication() =>
+        Assert.That(
+            WindowsMediaSessionAdapter.OpenInsteadOfClosed(
+                [(Spotify, true, false), (Opera, false, true)], Spotify, named: true),
+            Is.Null);
+
+    [Test]
+    public void OnlyClosedSessionsAreNoSession() =>
+        Assert.That(
+            WindowsMediaSessionAdapter.OpenInsteadOfClosed([(Spotify, true, false), (Opera, true, false)], Spotify, named: false),
+            Is.Null);
+
     // RUT8 (the owner's routine «tiempo» = the play/pause key): the receipt of a toggle said only «paused», and the
     // model told it backwards 2 of 3 times («estaba pausado, ahora suena»). The state read before the command is in
     // the receipt, right before the state read after it.
@@ -184,7 +235,7 @@ public sealed class MediaSessionPreferenceTests
         });
     }
 
-    // Uso real 2026-11-02 («para la canción y pon otra»): SMTC leaves a Play or a Pause to the app, and an app may take it
+    // Uso real 2026-11-02 (stop it, play another): SMTC leaves a Play or a Pause to the app, and an app may take it
     // as its play/pause key, so a play sent to the song already playing paused it. A session that already reads the
     // state asked for gets no command; a toggle, a stop and a skip are still sent.
     [TestCase("play", GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing, null)]

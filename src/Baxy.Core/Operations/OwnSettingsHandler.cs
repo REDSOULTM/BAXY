@@ -65,12 +65,6 @@ internal sealed class OwnSettingsHandler(string? dataRoot, TimeProvider? time = 
 
     private const string LanguageKey = "language";
 
-    private static readonly string[] LanguageValues = ["english", "spanish"];
-
-    private static readonly string[] SwitchValues = ["on", "off"];
-
-    private static readonly string[] SilenceValues = ["30m", "1h", "tomorrow", "on"];
-
     private readonly TimeProvider _time = time ?? TimeProvider.System;
 
     public OperationDefinition Definition { get; } = ProductCatalog.CreateDefinition(Operation);
@@ -167,14 +161,9 @@ internal sealed class OwnSettingsHandler(string? dataRoot, TimeProvider? time = 
         return Receipt(setting!, value!, changed, until);
     }
 
-    // The values each setting takes; null for one BAXY does not have.
-    private static string[]? ValuesOf(string? setting) =>
-        setting == Proposals ? SilenceValues
-        : setting == ToolProfile ? ToolProfileStore.Presets
-        : setting == Language ? LanguageValues
-        : setting is BaxySettingHandler.ConfirmationBypass or AccessibleMode || (setting is not null && Switches.ContainsKey(setting))
-            ? SwitchValues
-            : null;
+    // The values each setting takes; null for one BAXY does not have. AVIS5: the table is the kernel's
+    // (OwnSettingDomain), so the App knows this refusal before it opens a notice for the call (ForeseenRefusal).
+    private static string[]? ValuesOf(string? setting) => OwnSettingDomain.ValuesOf(setting);
 
     // The confirmation mode, as system.settings.set switches it off: a file that cannot be read is not «normal», it is
     // written only when it says otherwise, and then read back.

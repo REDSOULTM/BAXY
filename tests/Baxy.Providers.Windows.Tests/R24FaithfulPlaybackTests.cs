@@ -88,7 +88,7 @@ public sealed class R24FaithfulPlaybackTests
         Assert.Multiple(() =>
         {
             Assert.That(passed.Where(static argument => argument.StartsWith('-')),
-                Is.EqualTo(new[] { "-NoProfile", "-NonInteractive", "-STA", "-File", "-DeadlineMs" }));
+                Is.EqualTo(new[] { "-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "-File", "-DeadlineMs" }));
             Assert.That(passed[^1], Is.EqualTo(mode));
         });
     }

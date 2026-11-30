@@ -30,6 +30,9 @@ public sealed class WindowsExternalCapabilityProvider : IExternalCapabilityProvi
     // Feria (writing with no window): the program of the window in front, named apart from the refused one. Null in the
     // test seams.
     private Func<string?>? _frontProcess;
+    // WIN4: the window the conversation works with and the windows a text or a key with no window may reach. Null in
+    // the test seams that give none (the act goes to the front, as before).
+    private KeyboardWindowFacts? _keyboardWindows;
     private int _disposed;
 
     /// <summary>
@@ -54,6 +57,7 @@ public sealed class WindowsExternalCapabilityProvider : IExternalCapabilityProvi
         _refusedProcess = RefusedProcess;
         _frontProcess = static () => ProgramOf(VisibleControlSurface.FrontWindow());
         _openWindows = OpenWindows;
+        _keyboardWindows = ProductKeyboardWindows;
         _elevatedAct = static (operation, arguments) => ElevatedActCode(operation, ActTarget(operation, arguments),
             static window => unchecked((int)VisibleControlSurface.ProcessOf(window)), VisibleControlSurface.RunsAboveUs,
             VisibleControlSurface.Elevated, VisibleControlSurface.FrontWindow());
@@ -100,7 +104,7 @@ public sealed class WindowsExternalCapabilityProvider : IExternalCapabilityProvi
             new WindowsAppMuteAdapter(),
             new WindowsMediaSessionAdapter(),
             // 2026-09-22 (owner's turn 148): the YouTube tab this session plays answers
-            // media.control/media.status after SMTC, so «para la canción» stops what was
+            // media.control/media.status after SMTC, so a request to stop the song stops what was
             // just played. The Spotify client is controlled through its SMTC session.
             new WebBrowserAdapter(root, browserSessionContext),
             new SpotifyDesktopAdapter(),
@@ -113,7 +117,7 @@ public sealed class WindowsExternalCapabilityProvider : IExternalCapabilityProvi
                 Scripts = uia,
             },
             new WindowsDisplayModeAdapter(),
-            new WindowsMonitorAdapter(),
+            new WindowsMonitorAdapter(root),
             new WindowsAudioDeviceAdapter(),
             new WingetPackageAdapter(),
             new ShellCommandAdapter(),
@@ -331,6 +335,36 @@ public sealed class WindowsExternalCapabilityProvider : IExternalCapabilityProvi
             .Select(window => new OpenWindow(VisibleControlSurface.WindowTitle(window.Window),
                 VisibleControlSurface.ViewProcess(window.Window).ProcessName, (long)window.Window))];
 
+    /// <summary>
+    /// WIN4: what the provider reads of the windows a text or a key with no window may reach: the window the conversation
+    /// works with, the one in front, whether an act on a window is refused (<see cref="VisibleControlSurface.ActRefused"/>),
+    /// whether it is a console a name opened to acts (<see cref="VisibleControlSurface.NamedConsole"/>), how a result
+    /// names a window, and whether any console was named yet (pure).
+    /// </summary>
+    internal sealed record KeyboardWindowFacts(
+        ConversationWindow Conversation,
+        Func<nint> Front,
+        Func<nint, bool> Refused,
+        Func<nint, bool> NamedConsole,
+        Func<nint, string> Shown,
+        Func<bool> AnyNamedConsole);
+
+    // The product's: the shared conversation window and the desktop as VisibleControlSurface reads it.
+    private static KeyboardWindowFacts ProductKeyboardWindows { get; } = new(
+        ConversationWindow.Shared,
+        VisibleControlSurface.FrontWindow,
+        VisibleControlSurface.ActRefused,
+        VisibleControlSurface.NamedConsole,
+        static window => new OpenWindow(VisibleControlSurface.WindowTitle(window),
+            VisibleControlSurface.ViewProcess(window).ProcessName, (long)window).Shown,
+        static () => VisibleControlSurface.AnyNamedProtected);
+
+    // A test seam's way to give the windows a text or a key with no window may reach (the product's reads the desktop).
+    internal KeyboardWindowFacts? KeyboardWindows
+    {
+        set => _keyboardWindows = value;
+    }
+
     /// <summary>A desktop window an act may reach: its title, its program and its number (what the act takes as window).</summary>
     internal readonly record struct OpenWindow(string Title, string Process, long Number)
     {
@@ -375,7 +409,7 @@ public sealed class WindowsExternalCapabilityProvider : IExternalCapabilityProvi
         return null;
     }
 
-    private static bool ActOnProtectedWindow(string operation, JsonElement arguments) =>
+    internal static bool ActOnProtectedWindow(string operation, JsonElement arguments) =>
         ActTarget(operation, arguments) is var target and not 0 && VisibleControlSurface.ActRefused(target);
 
     /// <summary>
@@ -484,6 +518,39 @@ public sealed class WindowsExternalCapabilityProvider : IExternalCapabilityProvi
                 Complete: false,
                 Array.Empty<InstalledGameCatalogEntry>());
         }
+    }
+
+    /// <summary>
+    /// GUA6: the buttons a dialog shows, read by UI Automation (the look's worker); empty when no look adapter is here or
+    /// it could not read them. The window provider asks it for a dialog whose buttons are no windows of their own.
+    /// </summary>
+    public async ValueTask<IReadOnlyList<string>> DialogButtonsAsync(nint dialog, CancellationToken cancellationToken)
+    {
+        foreach (WindowsVisibleControlAdapter adapter in _adapters.OfType<WindowsVisibleControlAdapter>())
+            return await adapter.DialogButtonsAsync(dialog, cancellationToken).ConfigureAwait(false);
+        return [];
+    }
+
+    /// <summary>
+    /// APPC2: the modal dialogs a window draws inside itself, with no window of their own, read by UI Automation (the
+    /// look's worker); null when no look adapter is here or it could not read the window.
+    /// </summary>
+    public async ValueTask<IReadOnlyList<Windows.InnerDialog>?> InnerDialogsAsync(nint window, CancellationToken cancellationToken)
+    {
+        foreach (WindowsVisibleControlAdapter adapter in _adapters.OfType<WindowsVisibleControlAdapter>())
+        {
+            try
+            {
+                return await adapter.InnerDialogsAsync(window, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or JsonException or IOException
+                                                  or TimeoutException)
+            {
+                return null;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -618,17 +685,29 @@ public sealed class WindowsExternalCapabilityProvider : IExternalCapabilityProvi
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        KeyboardWindowFacts? windows = _keyboardWindows;
+        // WIN4: the window an act names is the one the conversation works with from then on (refused or not: after a
+        // protected_window refusal, a text or a key with no window does not fall to whatever holds the front).
+        nint named = windows is not null && TakesAWindow(operation) ? MissionWindow(arguments) : 0;
+        if (named != 0)
+            windows?.Conversation.Note(named);
         // FT/proveedores goal (E6): a keyboard act with no window, while the application app.open just opened is not in
         // front, goes to that application's window as if it named it: the protected-window refusal judges that window,
         // the mission lease below brings it up after the person's pause or refuses (input_user_not_paused,
         // input_window_not_in_front) with nothing sent, and the adapter's named-window path sends it there or nowhere.
         // A window the act names always wins; with no fresh opening, or one of its windows in front, nothing changes.
+        // WIN5 (A1 of RVQ22): only while the opening is the window the conversation works with; a window looked at,
+        // named or refused (protected_window) after it is judged by the gate below, as for any other window.
         if (_openedKeyboard is not null && IsKeyboardAct(operation, arguments) && NamesNoWindow(arguments)
+            && OpeningIsTheConversations(windows)
             && await _openedKeyboard.WindowAsync(cancellationToken).ConfigureAwait(false) is { } opened)
         {
+            windows?.Conversation.Note(opened.Window);
+            IReadOnlyCollection<nint> shownBefore = ShownBefore(windows, opened.Window);
             return FromOpened(
-                await InvokeBoundAsync(operation, WithWindow(arguments, opened.Window), cancellationToken)
-                    .ConfigureAwait(false),
+                Acted(windows, opened.Window, shownBefore,
+                    await InvokeBoundAsync(operation, WithWindow(arguments, opened.Window), cancellationToken)
+                        .ConfigureAwait(false)),
                 opened);
         }
 
@@ -636,13 +715,37 @@ public sealed class WindowsExternalCapabilityProvider : IExternalCapabilityProvi
         // there and was refused, while a look and a click land on the person's window below it. It goes to that window as
         // if it named it, by the same lease and refusal as the opened application's. A key keeps the front: whether its
         // Enter or space needs the person's yes (a declared text field, a dialog's answer) is read before, on the front.
-        if (_surfaceBelowProduct is not null && operation == "input.text.type" && NamesNoWindow(arguments)
-            && _surfaceBelowProduct() is { } surface)
+        bool clipboardKeys = operation is "clipboard.copy" or "input.select.all" or "clipboard.paste";
+        OpenedKeyboardWindow? surface = _surfaceBelowProduct is not null && operation == "input.text.type"
+            && NamesNoWindow(arguments)
+                ? _surfaceBelowProduct()
+                : null;
+        // Encargo A9 (U27): see below; read here so that the gate judges the window the keys would reach.
+        OpenedKeyboardWindow? keysSurface = _surfaceForFrontKeys is not null && clipboardKeys && NamesNoWindow(arguments)
+            ? _surfaceForFrontKeys()
+            : null;
+
+        // WIN4 (VIVO31 §6.1, k4b): a text or a key with no window goes only to the window the conversation is working
+        // with; any other window that would take it (the front, or the person's below BAXY's own) gets nothing.
+        // WIN5 (A2 of RVQ22): a paste, a select-all or a copy with no window acts on the window in front as a text does
+        // (a paste writes there, a copy reads it): the same gate.
+        nint reached = 0;
+        if (windows is not null && (IsKeyboardAct(operation, arguments) || clipboardKeys) && NamesNoWindow(arguments))
         {
+            reached = surface?.Window ?? keysSurface?.Window ?? windows.Front();
+            string? belowField = surface is not null ? "windowBelowBaxy" : keysSurface is not null ? "windowBelowFront" : null;
+            if (NotTheConversationsWindow(operation, arguments, reached, belowField, windows) is { } elsewhere)
+                return elsewhere;
+        }
+
+        if (surface is { } below)
+        {
+            IReadOnlyCollection<nint> shownBefore = ShownBefore(windows, below.Window);
             return FromSurface(
-                await InvokeBoundAsync(operation, WithWindow(arguments, surface.Window), cancellationToken)
-                    .ConfigureAwait(false),
-                surface);
+                Acted(windows, below.Window, shownBefore,
+                    await InvokeBoundAsync(operation, WithWindow(arguments, below.Window), cancellationToken)
+                        .ConfigureAwait(false)),
+                below);
         }
 
         // Encargo A9 (U27): a copy or a select-all with no window acts on the window in front; with the desktop or BAXY's
@@ -657,15 +760,138 @@ public sealed class WindowsExternalCapabilityProvider : IExternalCapabilityProvi
         // the taskbar or BAXY's own in front it pasted there (or was refused at BAXY's as protected_window, its next
         // pointing to app_open); it goes to the person's window by the same rule and lease. Its receipt stays the
         // adapter's (sentTo, readBack), which names the window the text reached.
-        if (_surfaceForFrontKeys is not null && operation is "clipboard.copy" or "input.select.all" or "clipboard.paste"
-            && NamesNoWindow(arguments) && _surfaceForFrontKeys() is { } keysSurface)
+        if (keysSurface is { } person)
         {
-            return await InvokeBoundAsync(operation, WithWindow(arguments, keysSurface.Window), cancellationToken)
-                .ConfigureAwait(false);
+            IReadOnlyCollection<nint> shownBefore = ShownBefore(windows, person.Window);
+            return Acted(windows, person.Window, shownBefore,
+                await InvokeBoundAsync(operation, WithWindow(arguments, person.Window), cancellationToken)
+                    .ConfigureAwait(false));
         }
 
-        return await InvokeBoundAsync(operation, arguments, cancellationToken).ConfigureAwait(false);
+        // WIN5 (A3): a click or a wheel turn with no window counts as an act into the conversation's window only when that
+        // window holds the front before it (Acted judges it); the pointer's own click (input.pointer.control) is never
+        // counted. The window and the windows of its owner already shown are read before the act (the review of WIN5).
+        nint into = named != 0 ? named
+            : reached != 0 ? reached
+            : windows is not null && operation is "input.visible.click" or "input.scroll" && NamesNoWindow(arguments)
+                ? windows.Front()
+                : 0;
+        IReadOnlyCollection<nint> shownAtAct = ShownBefore(windows, into);
+        ExternalCapabilityReceipt receipt = await InvokeBoundAsync(operation, arguments, cancellationToken)
+            .ConfigureAwait(false);
+        // WIN4: the window a look showed (by its application, its title or the front) is the one the conversation works
+        // with, protected or not.
+        if (windows is not null && operation == "input.visible.controls" && LookedWindow(receipt) is var looked and not 0)
+            windows.Conversation.Note(looked);
+        return Acted(windows, into, shownAtAct, receipt);
     }
+
+    // WIN5 (A3): the windows of the owner of window shown before an act into it (empty when it is not the conversation's).
+    private static IReadOnlyCollection<nint> ShownBefore(KeyboardWindowFacts? windows, nint window) =>
+        windows is null || window == 0 ? [] : windows.Conversation.ShownBefore(window);
+
+    /// <summary>WIN5 (A3 of RVQ22): an act that may have reached <paramref name="window"/>, the conversation's, is noted
+    /// (a window of the same owner that comes up just after it, and was not among <paramref name="shownBefore"/>, is that
+    /// act's: Ctrl+S → Save as).</summary>
+    private static ExternalCapabilityReceipt Acted(
+        KeyboardWindowFacts? windows, nint window, IReadOnlyCollection<nint> shownBefore, ExternalCapabilityReceipt receipt)
+    {
+        if (windows is not null && window != 0
+            && (receipt.EffectObserved || receipt.Verified || receipt.EffectMayHaveOccurred))
+            windows.Conversation.Acted(window, shownBefore);
+        return receipt;
+    }
+
+    /// <summary>WIN5 (A1 of RVQ22): the application app.open opened moments ago is the window the conversation works with
+    /// (none is noted, or the one noted is the opening's): only then does a keyboard act with no window go to it.</summary>
+    private bool OpeningIsTheConversations(KeyboardWindowFacts? windows) =>
+        windows is null || windows.Conversation.Current() is var current && (current == 0
+            || _openedKeyboard?.Holds(current) == true);
+
+    // WIN4: the window a look's result names (window.hwnd); 0 when it names none.
+    private static nint LookedWindow(ExternalCapabilityReceipt receipt) =>
+        receipt.Result is { ValueKind: JsonValueKind.Object } result
+        && result.TryGetProperty("window", out JsonElement window) && window.ValueKind == JsonValueKind.Object
+        && window.TryGetProperty("hwnd", out JsonElement hwnd) && hwnd.ValueKind == JsonValueKind.Number
+        && hwnd.TryGetInt64(out long number) && number > 0
+            ? checked((nint)number)
+            : 0;
+
+    /// <summary>
+    /// WIN4 (VIVO31 §6.1: «ahora escribe hola ahí» went, with Enter, into another program's terminal; k4b: after a
+    /// protected_window refusal the text was sent again with no window and its Enter came back verified): a text or a
+    /// key with no window would reach <paramref name="target"/> (the window in front, or the person's below BAXY's own)
+    /// while the conversation is working with another window (<see cref="ConversationWindow"/>), and is not the
+    /// application app.open just opened. Nothing is sent; the result says which window holds the front, which one the
+    /// conversation was working with and, when that one is refused (protected), that nothing was written anywhere. Null
+    /// when the act may go (no window noted, or it is that one).
+    /// WIN5 (B1 of RVQ22): the next is an instruction to the model, and a window's title is set by whatever page or
+    /// document it shows: the next names the windows by their numbers and by the fields that hold them, and the titles
+    /// stay in those fields (as ProtectedNext does, w11-rev4).
+    /// </summary>
+    private ExternalCapabilityReceipt? NotTheConversationsWindow(
+        string operation, JsonElement arguments, nint target, string? belowField, KeyboardWindowFacts windows)
+    {
+        nint working = windows.Conversation.Current();
+        if (working == 0 || target == 0)
+            return null;
+        if (windows.Conversation.Is(target))
+        {
+            // Writing on in the same window keeps it the conversation's (a long dictation does not run out).
+            windows.Conversation.WentOn(target);
+            return null;
+        }
+
+        // A window of the application app.open just opened, while that opening is the conversation's window (WIN5 A1).
+        if (_openedKeyboard is { } openedKeyboard && openedKeyboard.Holds(target) && openedKeyboard.Holds(working))
+            return null;
+
+        bool refused = windows.Refused(working);
+        bool targetRefused = windows.Refused(target);
+        string step = WireNames.Of(operation);
+        string field = belowField ?? "frontWindow";
+        string where = belowField switch
+        {
+            "windowBelowBaxy" => $"BAXY's own window is in front, and the window it would go to (the one below it, "
+                + $"window {(long)target}, in windowBelowBaxy)",
+            "windowBelowFront" => $"the desktop or BAXY's own window is in front, and the window it would go to "
+                + $"(window {(long)target}, in windowBelowFront)",
+            _ => $"the window in front (window {(long)target}, in frontWindow)",
+        };
+        string other = targetRefused
+            ? $"; window {(long)target} belongs to a program where BAXY does not act"
+            : "";
+        // A paste, a select-all or a copy takes no window (WIN5 A2): it is done again once that window is in front.
+        string again = TakesAWindow(operation)
+            ? $"call {step} again with {CallArguments(arguments)} and window set to {(long)working}"
+            : $"window {(long)working} is brought to the front first: window_resolve finds it by the title and program "
+                + "in conversationWindow (each candidate gives a windowId) and window_focus brings it up; with more than one "
+                + $"candidate of that title the person is asked which; then {step} is done again there";
+        return new ExternalCapabilityReceipt(operation, false, false, ExternalJson.Create(writer =>
+        {
+            writer.WriteStartObject();
+            writer.WriteNumber("version", 1);
+            writer.WriteString(field, windows.Shown(target));
+            writer.WriteString("conversationWindow", windows.Shown(working));
+            writer.WriteNumber("conversationWindowNumber", (long)working);
+            if (refused)
+                writer.WriteBoolean("conversationWindowProtected", true);
+            writer.WriteString("next", $"nothing was sent: {step} with no window goes to the window in front; {where} "
+                + $"is not window {(long)working}, the window this conversation was working with (in conversationWindow)"
+                + other
+                + (refused
+                    ? $"; nothing can be sent to window {(long)working} either: it belongs to a program where BAXY does not "
+                        + "act (protected_window), so nothing was written or pressed anywhere, and the person is told so"
+                    : targetRefused
+                        ? $"; to do it in window {(long)working}, {again}, or the person is asked where"
+                        : $"; the person is asked in which of the two to do it; for window {(long)working}, {again}"));
+            writer.WriteEndObject();
+        }), FrontNotTheConversationsWindow);
+    }
+
+    /// <summary>WIN4: the error code of a text or a key with no window refused because the window in front is not the
+    /// one the conversation was working with.</summary>
+    internal const string FrontNotTheConversationsWindow = "front_window_not_the_conversations";
 
     // Al máximo, flujos: the read of the one adapter that claims the operation (with several, the dispatch decides
     // among them, so nothing is read before).
@@ -675,6 +901,78 @@ public sealed class WindowsExternalCapabilityProvider : IExternalCapabilityProvi
         CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if (ReachesANamedConsole(operation, arguments) && _keyboardWindows is { } windows && windows.AnyNamedConsole())
+            return NamedConsolePreflightAsync(operation, arguments, windows, cancellationToken);
+        return ClaimedPreflightAsync(operation, arguments, cancellationToken);
+    }
+
+    /// <summary>
+    /// WIN4 (A4 of RVQ16, VIVO31 §2: «mira PowerShell» then «escribe hola en la consola …» typed into the console with
+    /// no question, 2 of 2 in each arm). A console, a terminal or an editor that hosts one is acted on only when a look or
+    /// an opening named it («named ⇒ actuable», Seguridad v2); what is typed there may run (an Enter in the text, or the
+    /// next key), as an Enter there already asks (K-2 refinada). A text that would reach such a window asks the person,
+    /// bound to this call (the engine raises it as what cannot be undone); with their yes it is typed as before. Bypass
+    /// asks nothing (the owner's decision of 2026-11-02). The window is told by its process, never by words.
+    /// </summary>
+    private async ValueTask<ExternalCapabilityReceipt?> NamedConsolePreflightAsync(
+        string operation, JsonElement arguments, KeyboardWindowFacts windows, CancellationToken cancellationToken)
+    {
+        nint target = MissionWindow(arguments);
+        // PEGAR2 (RVQ34 A1): only what InvokeAsync sends to a fresh opening (a keyboard act, never a paste) is judged there.
+        if (target == 0 && IsKeyboardAct(operation, arguments) && _openedKeyboard is not null
+            && OpeningIsTheConversations(windows)
+            && await _openedKeyboard.WindowAsync(cancellationToken).ConfigureAwait(false) is { } opened)
+            target = opened.Window;
+        if (target == 0)
+        {
+            // The review of WIN4: a text with no window that the conversation's window refuses (InvokeAsync) is refused
+            // with nothing sent; the person is not asked a yes for it first. PEGAR1: a paste reaches the window its own
+            // surface gives (the person's below BAXY's own, encargo A11), as InvokeAsync sends it.
+            // A key keeps the front (InvokeAsync): no surface below.
+            Func<OpenedKeyboardWindow?>? below = operation switch
+            {
+                "clipboard.paste" => _surfaceForFrontKeys,
+                "input.text.type" => _surfaceBelowProduct,
+                _ => null,
+            };
+            target = below?.Invoke() is { } surface ? surface.Window : windows.Front();
+            nint working = windows.Conversation.Current();
+            if (working != 0 && target != 0 && !windows.Conversation.Is(target)
+                && !(_openedKeyboard is { } openedKeyboard && openedKeyboard.Holds(target)
+                    && openedKeyboard.Holds(working)))
+                target = 0;
+        }
+
+        if (target != 0 && windows.NamedConsole(target))
+        {
+            string shown = windows.Shown(target);
+            return new ExternalCapabilityReceipt(operation, false, false, ExternalJson.Create(writer =>
+            {
+                writer.WriteStartObject();
+                writer.WriteNumber("version", 1);
+                writer.WriteString("window", shown);
+                writer.WriteBoolean("runsWhatIsTyped", true);
+                writer.WriteEndObject();
+            }), null) { NeedsConfirmation = true };
+        }
+
+        return await ClaimedPreflightAsync(operation, arguments, cancellationToken).ConfigureAwait(false);
+    }
+
+    // WIN4 (A4): what writes into a window and may run there. PEGAR1 (RVQ33 A5): a paste writes too, and in a console a
+    // clipboard of several lines runs each one. PEGAR2 (RVQ34 A3): and Ctrl+V, the catalog's paste key (the key, never
+    // words).
+    private static bool ReachesANamedConsole(string operation, JsonElement arguments) =>
+        operation is "input.text.type" or "clipboard.paste"
+        || operation == "input.key.press" && arguments.ValueKind == JsonValueKind.Object
+            && arguments.TryGetProperty("key", out JsonElement key) && key.ValueKind == JsonValueKind.String
+            && key.GetString() == "ctrl_v";
+
+    private ValueTask<ExternalCapabilityReceipt?> ClaimedPreflightAsync(
+        string operation,
+        JsonElement arguments,
+        CancellationToken cancellationToken)
+    {
         IExternalOperationAdapter[] claiming = _adapters.Where(candidate => candidate.CanHandle(operation)).ToArray();
         return claiming.Length == 1
             ? claiming[0].PreflightAsync(operation, arguments, cancellationToken)
@@ -685,6 +983,9 @@ public sealed class WindowsExternalCapabilityProvider : IExternalCapabilityProvi
     public bool PreflightMayRaise(string operation, JsonElement arguments)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        // WIN4 (A4): a text may reach a console a name opened to acts (NamedConsolePreflightAsync) once any was named.
+        if (ReachesANamedConsole(operation, arguments) && _keyboardWindows?.AnyNamedConsole() == true)
+            return true;
         IExternalOperationAdapter[] claiming = _adapters.Where(candidate => candidate.CanHandle(operation)).ToArray();
         return claiming.Length == 1 && claiming[0].PreflightMayRaise(operation, arguments);
     }
@@ -990,6 +1291,7 @@ public sealed class WindowsExternalCapabilityProvider : IExternalCapabilityProvi
         CancellationToken cancellationToken)
     {
         ExternalCapabilityReceipt? lastFailure = null;
+        bool noPlayerAnywhere = operation == "media.control";
         foreach (IExternalOperationAdapter adapter in _adapters.Where(
             candidate => candidate.CanHandle(operation)))
         {
@@ -1003,15 +1305,34 @@ public sealed class WindowsExternalCapabilityProvider : IExternalCapabilityProvi
                 await RememberAssistantPlaybackAsync(operation, receipt, sessionsBefore).ConfigureAwait(false);
                 return receipt;
             }
+
+            noPlayerAnywhere &= IsNoPlayer(receipt);
             // Tanda 5: a failure that read its player's state (Result: the YouTube tab's video was not playing) is
             // the answer when no later adapter finds a player; a later «no client running here» never hides it.
             // M105 (DEV-D v4a D-s047): nor does the assistant's own YouTube tab being absent hide what the PC's
             // media session read (nothing plays at all), which answers more than that one tab.
-            if (lastFailure?.Result is null && !OnlyNarrowsAnEarlierRead(lastFailure, receipt))
+            // MSES1: the system media session's «none» that says what sounds in the mixer (WindowsMediaSessionAdapter.
+            // NoSession) is still that «none»: a later failure that read its own player answers more, as before it.
+            if ((lastFailure?.Result is null || lastFailure.ErrorCode == "media_session_not_found")
+                && !OnlyNarrowsAnEarlierRead(lastFailure, receipt))
             {
                 lastFailure = receipt;
             }
         }
+        // TEC3 (RVT1 T1): the media key is the last resort. Only when every adapter of media.control found no player
+        // (no media session to act on, no tab of BAXY's) does the media session adapter try it, and it still reads the
+        // sessions whole before sending anything (TryMediaKeyNoSessionAsync); null keeps the chain's failure.
+        // PINT2 (RVL14 A-1): the key's receipt (done, or media_key_not_delivered) REPLACES the failure, which may carry MSES1's
+        // «pressed: false» / «nothing was pressed»: that was true only while no key was sent. With null the failure stays, true.
+        if (noPlayerAnywhere
+            && lastFailure is not null
+            && _adapters.OfType<WindowsMediaSessionAdapter>().FirstOrDefault() is { } media
+            && await media.TryMediaKeyNoSessionAsync(operation, arguments, cancellationToken).ConfigureAwait(false)
+                is { } viaMediaKey)
+        {
+            return viaMediaKey;
+        }
+
         if (lastFailure is not null)
         {
             return lastFailure;
@@ -1020,6 +1341,25 @@ public sealed class WindowsExternalCapabilityProvider : IExternalCapabilityProvi
         // Every operation of the catalog has an adapter that claims it; one none claims is not supported here.
         return ExternalJson.FailureBeforeEffect(operation, "external_operation_not_supported");
     }
+
+    /// <summary>
+    /// TEC3: an adapter's «no player here» for media.control: Windows had no media session to act on, or BAXY's browser
+    /// has no tab of its own. A read that failed, a tab that read its state, a refusal: not one. PINT2 (RVL14 A-1): the
+    /// code decides, not the absence of a Result — MSES1's «no session» that says what sounds in the mixer
+    /// (<c>soundWithoutMediaControls</c>) is still that «no player here» (it read no player: it read the mixer), so the
+    /// key stays the last resort for «toggle»; a media_session_not_found with any other Result, or a tab's «none» with a
+    /// Result, read something else and is not one.
+    /// </summary>
+    private static bool IsNoPlayer(ExternalCapabilityReceipt receipt) =>
+        receipt.ErrorCode switch
+        {
+            "youtube_tab_not_found" => receipt.Result is null,
+            "media_session_not_found" => receipt.Result is null
+                || (receipt.Result is { ValueKind: JsonValueKind.Object } read
+                    && read.TryGetProperty("soundWithoutMediaControls", out JsonElement sounding)
+                    && sounding.ValueKind == JsonValueKind.Array),
+            _ => false,
+        };
 
     /// <summary>A verified playback BAXY started tells the media session adapter which session is its own.</summary>
     private static bool IsPlayback(string operation) => operation is "media.play.youtube" or "media.play.exact"

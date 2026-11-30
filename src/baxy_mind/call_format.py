@@ -106,7 +106,16 @@ def _call(name: str, arguments: dict[str, Any], index: int = 0) -> dict[str, Any
 
 
 class Unrendered(Exception):
-    """The server renders no template (the translator to Ollama or an API answers /apply-template with nothing)."""
+    """No template was read: the server refused a probe (an HTTP status, ``status``) or renders none (``NoTemplate``)."""
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+class NoTemplate(Unrendered):
+    """The server renders no template at all (the translator to Ollama or an API answers /apply-template with nothing);
+    never llama-server, whose template a status of one request leaves unread but there (review RVT4, C1)."""
 
 
 def _refused(error: Exception) -> bool:
@@ -118,7 +127,8 @@ def _refused(error: Exception) -> bool:
 def derive(render: Render) -> CallFormat | None:
     """The format from probe conversations rendered by the model's template (``render(messages, tools,
     add_generation_prompt)``); None when the template writes no call this way (the probes cannot tell it). Raises
-    Unrendered when it renders nothing at all, and what ``render`` raises when the server cannot be reached."""
+    NoTemplate when it renders nothing at all, Unrendered when the server refuses one of the three probes the format
+    needs, and what ``render`` raises when the server cannot be reached."""
     head = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": ASKED}]
     tail = [{"role": "user", "content": AFTER}]
 
@@ -140,7 +150,7 @@ def derive(render: Render) -> CallFormat | None:
         try:
             return make()
         except urllib.error.HTTPError as error:
-            raise Unrendered(f"the server refused a probe: {error.code}") from error
+            raise Unrendered(f"the server refused a probe: {error.code}", error.code) from error
         except Exception as error:  # noqa: BLE001 - a template that raises on a probe writes no call this way
             if not _refused(error):
                 raise
@@ -148,7 +158,7 @@ def derive(render: Render) -> CallFormat | None:
 
     words = main(lambda: render([*head, {"role": "assistant", "content": SAID}, *tail], TOOLS, True))
     if words is not None and not words.strip():
-        raise Unrendered("the server renders no template")
+        raise NoTemplate("the server renders no template")
     one = main(lambda: called([_call(FIRST, {})]))
     filled = main(lambda: called([_call(FIRST, {"word": "x"})]))
     if words is None or one is None or filled is None:

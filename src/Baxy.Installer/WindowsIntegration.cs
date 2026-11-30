@@ -24,6 +24,15 @@ internal sealed record WindowsPlaces(string Link, string UninstallKey, string Ru
     /// <summary>The Task Scheduler BAXY's alarms and reminders are set in (INS-1); tests give one of their own.</summary>
     internal ITaskSchedulerHost Scheduler { get; init; } = new WindowsTaskSchedulerHost();
 
+    /// <summary>The installer that becomes the copy that uninstalls (INS3): this process's own, unless a test gives one.</summary>
+    internal OwnInstaller Installer
+    {
+        get => installer ?? OwnInstaller.Running;
+        init => installer = value;
+    }
+
+    private readonly OwnInstaller? installer;
+
     /// <summary>The usual installation folder, whose BAXY uses the same data wherever «Installed apps» points; tests
     /// leave it out, or give one of their own.</summary>
     internal string? UsualRoot { get; init; }
@@ -52,9 +61,15 @@ internal static class WindowsIntegration
 
     /// <summary>
     /// The last step of installing, with BAXY's files already in place: the copy of this installer that uninstalls, the
-    /// agreement, the entry of «Installed apps» and the Start-menu shortcut. The entry goes before the shortcut, so a
+    /// entry of «Installed apps», the Start-menu shortcut and the license texts. The entry goes before the shortcut, so a
     /// BAXY whose shortcut Windows refused can still be removed from Windows. What Windows refuses comes out as
     /// <see cref="NotRegisteredException"/>: BAXY is installed, and this step can be run again alone (INS-5).
+    /// INS3 (SES2, 1.5.6): each part is tried whatever happened to the others, and the failure names the ones missing
+    /// (<see cref="NotRegisteredException.Missing"/>): one refused part (the uninstaller's copy, in the real case) left
+    /// BAXY with neither its entry nor its shortcut. An entry is written only with an uninstaller in the folder for it
+    /// to run: «Installed apps» would otherwise offer an uninstall with nothing to run. On an update that one is the
+    /// uninstaller the replaced BAXY had, which <see cref="Installation"/> carries into the new folder (review RVT4, I1);
+    /// on a first install there is none, and a refused copy leaves no entry.
     /// UNI2 (VIVO11): each installation owns only what points at its own folder. The first one takes «BAXY» (the main
     /// entry and shortcut); one installed with --dir in another folder while that one is there gets an entry and a
     /// shortcut of its own, told apart by its folder (<see cref="EntryFor"/>), instead of taking the other's.
@@ -62,42 +77,104 @@ internal static class WindowsIntegration
     internal static void Register(InstallPaths paths, string version, long installedBytes, WindowsPlaces? places = null)
     {
         places ??= WindowsPlaces.ForThisUser;
-        try
+        string installer = Path.Combine(paths.Root, InstallerName);
+        RegistrationParts missing = RegistrationParts.None;
+        List<Exception> refusals = [];
+        void Part(RegistrationParts part, Action step)
         {
-            string installer = Path.Combine(paths.Root, InstallerName);
-            File.Copy(Environment.ProcessPath!, installer, overwrite: true);
-            string licenses = Path.Combine(paths.Root, "licenses");
-            Directory.CreateDirectory(licenses);
-            File.WriteAllText(Path.Combine(licenses, "BAXY-licencia-es.txt"), LicenseText("es"));
-            File.WriteAllText(Path.Combine(licenses, "BAXY-license-en.txt"), LicenseText("en"));
-            File.WriteAllText(Path.Combine(licenses, "Installer-fonts-OFL.txt"), Resource("Baxy.Installer.fonts.OFL.txt"));
-            string entry = EntryFor(paths, places);
-            bool main = string.Equals(entry, places.UninstallKey, StringComparison.OrdinalIgnoreCase);
-            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(entry))
+            try
             {
-                key.SetValue("DisplayName", main ? "BAXY" : $"BAXY ({paths.Root})");
-                key.SetValue("DisplayVersion", version);
-                key.SetValue("Publisher", Publisher);
-                key.SetValue("InstallLocation", paths.Root);
-                key.SetValue("DisplayIcon", paths.App);
-                key.SetValue("UninstallString", $"\"{installer}\" --uninstall");
-                key.SetValue("QuietUninstallString", $"\"{installer}\" --uninstall --quiet");
-                key.SetValue("URLInfoAbout", "https://github.com/REDSOULTM/BAXY");
-                key.SetValue("NoModify", 1, RegistryValueKind.DWord);
-                key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
-                key.SetValue("EstimatedSize", (int)(installedBytes / 1024), RegistryValueKind.DWord);
-                if (main)
+                step();
+            }
+            catch (Exception refused) when (refused is IOException or UnauthorizedAccessException or SecurityException or COMException)
+            {
+                missing |= part;
+                refusals.Add(refused);
+            }
+        }
+
+        Part(RegistrationParts.Uninstaller, () => places.Installer.CopyTo(installer));
+        string? entry = null;
+        Part(RegistrationParts.Entry | RegistrationParts.Shortcut, () => entry = EntryFor(paths, places));
+        if (entry is not null)
+        {
+            bool main = string.Equals(entry, places.UninstallKey, StringComparison.OrdinalIgnoreCase);
+            bool entryWritten = false;
+            if (File.Exists(installer))
+            {
+                Part(RegistrationParts.Entry, () =>
                 {
-                    KeepReplacedLink(key, paths, places);
-                }
+                    WriteEntry(entry, main, installer, paths, version, installedBytes, places);
+                    entryWritten = true;
+                });
+            }
+            else
+            {
+                missing |= RegistrationParts.Entry;
             }
 
-            ShellLink.Write(main ? places.Link : SideLink(paths, places), paths.App, "BAXY");
+            Part(RegistrationParts.Shortcut, () =>
+            {
+                // COX-1: another installation's «BAXY» is replaced only once the entry kept it, for the uninstall to put
+                // it back (blind review of INS3).
+                if (main && !entryWritten && WouldKeep(paths, places, out _))
+                {
+                    missing |= RegistrationParts.Shortcut;
+                    return;
+                }
+
+                ShellLink.Write(main ? places.Link : SideLink(paths, places), paths.App, "BAXY");
+            });
         }
-        catch (Exception refused) when (refused is IOException or UnauthorizedAccessException or SecurityException or COMException)
+
+        Part(RegistrationParts.Licenses, () => WriteLicenses(paths));
+        if (missing == RegistrationParts.None)
         {
-            throw new NotRegisteredException($"BAXY is in {paths.Root}, but Windows refused its registration: {refused.Message}", refused);
+            return;
         }
+
+        // With no entry, «the uninstaller is not this one» says nothing more: there is nothing it would run.
+        if (missing.HasFlag(RegistrationParts.Entry))
+        {
+            missing &= ~RegistrationParts.Uninstaller;
+        }
+
+        throw new NotRegisteredException(
+            $"BAXY is in {paths.Root}, but its registration with Windows lacks {missing}: {string.Join(" | ", refusals.Select(static refused => refused.Message))}",
+            refusals.Count == 1 ? refusals[0] : new AggregateException(refusals),
+            missing)
+        {
+            InstallerGone = refusals.Any(static refused => refused is InstallerGoneException),
+        };
+    }
+
+    private static void WriteEntry(string entry, bool main, string installer, InstallPaths paths, string version, long installedBytes, WindowsPlaces places)
+    {
+        using RegistryKey key = Registry.CurrentUser.CreateSubKey(entry);
+        key.SetValue("DisplayName", main ? "BAXY" : $"BAXY ({paths.Root})");
+        key.SetValue("DisplayVersion", version);
+        key.SetValue("Publisher", Publisher);
+        key.SetValue("InstallLocation", paths.Root);
+        key.SetValue("DisplayIcon", paths.App);
+        key.SetValue("UninstallString", $"\"{installer}\" --uninstall");
+        key.SetValue("QuietUninstallString", $"\"{installer}\" --uninstall --quiet");
+        key.SetValue("URLInfoAbout", "https://github.com/REDSOULTM/BAXY");
+        key.SetValue("NoModify", 1, RegistryValueKind.DWord);
+        key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+        key.SetValue("EstimatedSize", (int)(installedBytes / 1024), RegistryValueKind.DWord);
+        if (main)
+        {
+            KeepReplacedLink(key, paths, places);
+        }
+    }
+
+    private static void WriteLicenses(InstallPaths paths)
+    {
+        string licenses = Path.Combine(paths.Root, "licenses");
+        Directory.CreateDirectory(licenses);
+        File.WriteAllText(Path.Combine(licenses, "BAXY-licencia-es.txt"), LicenseText("es"));
+        File.WriteAllText(Path.Combine(licenses, "BAXY-license-en.txt"), LicenseText("en"));
+        File.WriteAllText(Path.Combine(licenses, "Installer-fonts-OFL.txt"), Resource("Baxy.Installer.fonts.OFL.txt"));
     }
 
     /// <summary>
@@ -107,14 +184,22 @@ internal static class WindowsIntegration
     /// </summary>
     private static void KeepReplacedLink(RegistryKey key, InstallPaths paths, WindowsPlaces places)
     {
-        // One whose target cannot be read is not known to be this BAXY's: it is kept too, with no target to check. UNI2:
-        // one whose target is gone would never come back (RemoveEntries), so it does not take the place of what was kept.
-        if (File.Exists(places.Link) && ShellLink.Target(places.Link) is var target
-            && (target is null || (!IsInside(target, paths.Root) && File.Exists(target))))
+        if (WouldKeep(paths, places, out string? target))
         {
             key.SetValue(ReplacedLinkValue, File.ReadAllBytes(places.Link), RegistryValueKind.Binary);
             key.SetValue(ReplacedLinkTargetValue, target ?? string.Empty);
         }
+    }
+
+    /// <summary>
+    /// The «BAXY» shortcut is another installation's, to be kept before this one takes its name (<see cref="KeepReplacedLink"/>).
+    /// One whose target cannot be read is not known to be this BAXY's: it is kept too, with no target to check. UNI2: one
+    /// whose target is gone would never come back (RemoveEntries), so it does not take the place of what was kept.
+    /// </summary>
+    private static bool WouldKeep(InstallPaths paths, WindowsPlaces places, out string? target)
+    {
+        target = File.Exists(places.Link) ? ShellLink.Target(places.Link) : null;
+        return File.Exists(places.Link) && (target is null || (!IsInside(target, paths.Root) && File.Exists(target)));
     }
 
     private static bool IsInside(string path, string root) =>
@@ -185,26 +270,16 @@ internal static class WindowsIntegration
     private static void MoveAside(WindowsPlaces places, InstallPaths other)
     {
         string uninstaller = Path.Combine(other.Root, InstallerName);
-        string coming = uninstaller + ".new";
         try
         {
-            if (!string.Equals(Path.GetFullPath(Environment.ProcessPath!), uninstaller, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(Path.GetFullPath(places.Installer.StartedFrom), uninstaller, StringComparison.OrdinalIgnoreCase))
             {
-                File.Copy(Environment.ProcessPath!, coming, overwrite: true);
-                File.Move(coming, uninstaller, overwrite: true);
+                places.Installer.CopyTo(uninstaller);
             }
         }
         catch (Exception refused) when (refused is IOException or UnauthorizedAccessException)
         {
             Program.Log($"the uninstaller of {other.Root} stays the one it had: {refused.Message}");
-            try
-            {
-                File.Delete(coming);
-            }
-            catch (Exception left) when (left is IOException or UnauthorizedAccessException)
-            {
-                Program.Log(left.ToString());
-            }
         }
 
         bool runStartsOther;

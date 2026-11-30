@@ -247,6 +247,59 @@ internal sealed class WebBrowserAdapter : IExternalOperationAdapter, IDisposable
         CancellationToken cancellationToken)
     {
         Uri target = RequireWebUri(ExternalJson.RequiredString(arguments, "url"));
+        // NAV1 (VIVO30 PROP 13, «búscalo en Google en Edge»: Edge opened by name, the next navigation with no browser went to
+        // the person's default one, Opera GX, which nobody asked for, while the page read and the tabs listed were Edge's):
+        // a navigation that names no browser goes where the last page BAXY opened is when that is a browser a call named,
+        // still running, as the reads do; it opens no other browser, and the receipt says which took it and which is the default.
+        // NAV2 (RVQ21, aviso 3: it was kept for every later navigation, of any subject, and the default browser could not be
+        // reached without naming it): it is kept only for what continues the page it shows, by the form of the address:
+        // another page of the same site. Another site, or that very page again (asked again, so asked elsewhere), goes to
+        // the default browser as before.
+        if (_sessionContext is { Active: { HasEndpoint: true } kept, ActivePage: { } shown } && !ReferenceEquals(kept, _browser)
+            && UserBrowserSurface.SameSite(shown, target) && !UserBrowserSurface.SameAddress(shown, target))
+        {
+            effectBoundary.Cross(cancellationToken);
+            CdpNavigationResult held = await kept.NavigateAsync(target, cancellationToken).ConfigureAwait(false);
+            if (!held.Verified)
+                return effectBoundary.Failure(operation, held.ErrorCode, held.EffectObserved);
+            (string Family, string DisplayName)? keptBrowser = KeptBrowser(kept);
+            string? keptName = keptBrowser?.DisplayName;
+            if (!Uri.TryCreate(held.FinalUrl, UriKind.Absolute, out Uri? arrived))
+                arrived = target;
+            _sessionContext.Activate(kept, target);
+            if (UserBrowserSurface.IsBlockPage(target, arrived))
+                return UserBrowserSurface.BlockedPage(operation, keptName ?? "the browser the last page opened in", null, target, arrived);
+            // NAV2 (RVQ21, aviso 4): the page it arrived at is told as the default browser's is: what its site answered,
+            // and that a page with no query of its own searched nothing.
+            if (_userBrowser is not null && await _userBrowser.PageAnsweredAsync(operation,
+                    keptName ?? "the browser the last page opened in", null, target, arrived, null, cancellationToken)
+                    .ConfigureAwait(false) is { } answered)
+                return answered;
+            // NAV3 (RVS45, A3: the search it led to was a navigation with no browser to another site, which opens the
+            // person's default browser): it names the kept browser, as a named navigation does.
+            string? search = keptBrowser is { } named
+                ? UserBrowserSurface.SearchNotDone("browser.navigate.named", named.Family, target)
+                : UserBrowserSurface.SearchNotDone(operation, null, target);
+            return ExternalJson.Success(operation, ExternalJson.Create(writer =>
+            {
+                writer.WriteStartObject();
+                writer.WriteNumber("version", 1);
+                writer.WriteString("requestedUrl", held.RequestedUrl);
+                writer.WriteString("finalUrl", held.FinalUrl);
+                writer.WriteString("targetId", held.TargetId);
+                if (keptName is not null)
+                    writer.WriteString("browser", keptName);
+                writer.WriteBoolean("browserKept", true);
+                if (_userBrowser?.Resolve() is { } defaultBrowser)
+                    writer.WriteString("defaultBrowser", defaultBrowser.DisplayName);
+                writer.WriteString("authority", "cdp");
+                writer.WriteString("next", (search is null ? string.Empty : search + ". ")
+                    + "no browser was named in this call: the page opened where the last page BAXY opened "
+                    + "is, not in the person's default browser. To open it in another browser, "
+                    + $"{Baxy.Kernel.Operations.WireNames.Of("browser.navigate.named")} names it");
+                writer.WriteEndObject();
+            }));
+        }
         if (_userBrowser?.Resolve() is { } userBrowser
             && await _userBrowser.NavigateAsync(
                 operation, userBrowser, target, effectBoundary, cancellationToken).ConfigureAwait(false)
@@ -264,8 +317,17 @@ internal sealed class WebBrowserAdapter : IExternalOperationAdapter, IDisposable
             return effectBoundary.Failure(
                 operation, navigation.ErrorCode, navigation.EffectObserved);
         }
+        if (Uri.TryCreate(navigation.FinalUrl, UriKind.Absolute, out Uri? reached) && UserBrowserSurface.IsBlockPage(target, reached))
+            return UserBrowserSurface.BlockedPage(operation, "the product's browser", null, target, reached);
         return ExternalJson.Success(operation, NavigationResult(navigation, "cdp"));
     }
+
+    // The family and name of the browser a kept session runs, from the executable it was observed to start; null when it
+    // cannot be told.
+    private static (string Family, string DisplayName)? KeptBrowser(CdpBrowserSession session) =>
+        session.ObservedExecutablePath is { } path
+            ? UserBrowserIdentityResolver.Classify(Path.GetFileNameWithoutExtension(path), path)
+            : null;
 
     private async ValueTask<ExternalCapabilityReceipt> ReadPageAsync(
         string operation,
@@ -727,7 +789,7 @@ internal sealed class WebBrowserAdapter : IExternalOperationAdapter, IDisposable
         return ExternalJson.Success(operation, result, playback.EffectObserved);
     }
 
-    // Owner's test 2026-09-21 (turn 148, «para la canción» right after a YouTube
+    // Owner's test 2026-09-21 (turn 148, a request to stop the song right after a YouTube
     // playback): the playback lives in a tab of this session and SMTC may not see
     // it, so the request fell to the Spotify automation and ended in an ambiguous
     // failure. The tab this session plays is driven and read here; with no such
@@ -1530,7 +1592,7 @@ internal sealed record CdpMediaPlaybackResult(
 
 /// <summary>
 /// A YouTube tab of this session read or driven through its &lt;video&gt; element
-/// (owner's test 2026-09-21, turn 148: «para la canción» right after a YouTube
+/// (owner's test 2026-09-21, turn 148: a request to stop the song right after a YouTube
 /// playback must stop what was just played, not fall to another player).
 /// </summary>
 internal sealed record CdpMediaControlResult(
@@ -1569,6 +1631,12 @@ internal sealed class CdpBrowserSessionContext
 
     internal CdpBrowserSession? Active => Volatile.Read(ref _active);
 
+    private Uri? _page;
+
+    /// <summary>NAV2 (aviso 3): the page BAXY last opened in the active session, when a navigation there arrived; NAV3
+    /// (RVS45, B1): the address asked of it, not the one the site answered with.</summary>
+    internal Uri? ActivePage => Volatile.Read(ref _page);
+
     private UserBrowserIdentity? _userBrowser;
 
     /// <summary>
@@ -1580,10 +1648,11 @@ internal sealed class CdpBrowserSessionContext
     internal UserBrowserIdentity? UserBrowserHoldingThePage =>
         Active is null ? Volatile.Read(ref _userBrowser) : null;
 
-    internal void Activate(CdpBrowserSession session)
+    internal void Activate(CdpBrowserSession session, Uri? page = null)
     {
         ArgumentNullException.ThrowIfNull(session);
         Volatile.Write(ref _userBrowser, null);
+        Volatile.Write(ref _page, page);
         Volatile.Write(ref _active, session);
     }
 
@@ -1591,6 +1660,7 @@ internal sealed class CdpBrowserSessionContext
     {
         ArgumentNullException.ThrowIfNull(browser);
         Volatile.Write(ref _active, null);
+        Volatile.Write(ref _page, null);
         Volatile.Write(ref _userBrowser, browser);
     }
 

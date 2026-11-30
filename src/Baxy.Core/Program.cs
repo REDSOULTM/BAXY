@@ -133,6 +133,10 @@ internal static class Program
         var placeTimeZoneResolver = new GeoNamesPlaceTimeZoneResolver();
         var gpuStatusProvider = new WindowsGpuStatusProvider();
         var windowControlProvider = new WindowsWindowControlProvider(installedApplicationProvider);
+        // GUA6: a close's dialog whose buttons are no windows of their own is read by the look's UI Automation worker.
+        windowControlProvider.ReadDialogButtonsWith(externalCapabilityProvider.DialogButtonsAsync);
+        // APPC2: and a dialog the window draws inside itself, with no window of its own (Paint's «¿Guardar?»), by the same.
+        windowControlProvider.ReadInnerDialogsWith(externalCapabilityProvider.InnerDialogsAsync);
         var privatePayload = new WindowsProtectedPayload(
             Path.Combine(dataRoot, "security", "private-payload.v1.key"));
         var memoryStore = new LocalMemoryStore(
@@ -145,18 +149,22 @@ internal static class Program
         var networkIpProvider = new WindowsNetworkIpProvider();
         var networkPortProvider = new WindowsNetworkPortProvider();
         var identityProvider = new WindowsIdentityProvider();
-        var appOpenHandler = new AppOpenHandler(installedApplicationProvider,windowIdFor: windowControlProvider.IssueFor);
+        // APP2 (grupo 9): a Start entry that is a game store's launch address launches by that store's act (verified by
+        // the game's process); the same handler game.launch asks the store with.
+        var storeLaunch = new ExternalCapabilityHandler("game.launch", externalCapabilityProvider);
+        var appOpenHandler = new AppOpenHandler(installedApplicationProvider, windowIdFor: windowControlProvider.IssueFor,
+            launchGame: storeLaunch.ExecuteAsync);
         IOperationHandler[] handlers =
         [
             new AppInstalledHandler(installedApplicationProvider),
-            new ApplicationWindowStatusHandler(installedApplicationProvider),
+            new ApplicationWindowStatusHandler(installedApplicationProvider, windows: windowControlProvider),
             appOpenHandler,
             new AppRestartHandler(windowControlProvider, appOpenHandler.ExecuteAsync),
             new AssistantStatusHandler(),
             new BaxyExitHandler(),
             new BaxyUpdateHandler(dataRoot),
             new GameLaunchHandler(
-                new ExternalCapabilityHandler("game.launch", externalCapabilityProvider),
+                storeLaunch,
                 installedApplicationProvider,
                 appOpenHandler.ExecuteAsync),
             new GameStoreHandler("game.store.page", "game", "title", appOpenHandler.ExecuteAsync),
@@ -211,7 +219,7 @@ internal static class Program
             new ProcessListHandler(processStatusProvider),
             new TimeStatusHandler(timeStatusProvider, placeTimeZoneResolver),
             .. TaskHandlers.Create(taskStore, noteStore),
-            .. WindowControlHandlers.Create(windowControlProvider),
+            .. WindowControlHandlers.Create(windowControlProvider, dataRoot),
         ];
         var registry = new OperationRegistry(handlers);
         ProductCatalog.ValidateAgainst(registry);
@@ -246,7 +254,8 @@ internal static class Program
                     externalCapabilityProvider,
                     cancellationToken)
                 .ConfigureAwait(false);
-            _ = SendLateCatalogAsync(output, catalogRead, sent, cancellationToken);
+            _ = SendLateCatalogAsync(
+                output, catalogRead, installedApplicationProvider, keptCatalog, sent, cancellationToken);
         }
         catch
         {
@@ -368,30 +377,30 @@ internal static class Program
     }
 
     // Ajuste c3 (humos del 31-10): a read that ends after the hello, saying other names than the hello did, goes to the
-    // App at once (catalog.applications), so the mind is not left the whole session without the list. A failed read
-    // or write sends nothing and is said on stderr; requests are answered as before.
+    // App at once (catalog.applications), so the mind is not left the whole session without the list. CALC2: and a read
+    // that fails, with no verified list sent at the hello, is made again (LateApplicationCatalog). A failed write sends
+    // nothing and is said on stderr; requests are answered as before.
     private static async Task SendLateCatalogAsync(
         Stream output,
         Task<InstalledApplicationCatalogSnapshot> catalogRead,
+        WindowsInstalledApplicationOpenProvider installedApplicationProvider,
+        KeptApplicationCatalog keptCatalog,
         ApplicationCatalogSnapshot? sent,
         CancellationToken cancellationToken)
     {
         try
         {
-            InstalledApplicationCatalogSnapshot live = await catalogRead.ConfigureAwait(false);
-            InstalledApplicationCatalogSnapshot? update = HelloCatalogWait.LateUpdate(
-                sent is null ? new(false, false, []) : new(sent.Verified, sent.Complete, sent.Names), live);
-            if (update is null)
-            {
-                return;
-            }
-
-            await WriteMessageAsync(
-                output,
-                ProtocolJson.SerializeToUtf8Bytes(new ApplicationCatalogUpdate(
-                    ProtocolTypes.ApplicationCatalogUpdate,
-                    new ApplicationCatalogSnapshot(
-                        ApplicationCatalogContract.CurrentVersion, true, update.Complete, [.. update.Names]))),
+            await LateApplicationCatalog.SendAsync(
+                catalogRead,
+                sent,
+                token => ReadAndKeepCatalogAsync(installedApplicationProvider, keptCatalog, token),
+                async (update, token) => await WriteMessageAsync(
+                    output,
+                    ProtocolJson.SerializeToUtf8Bytes(new ApplicationCatalogUpdate(ProtocolTypes.ApplicationCatalogUpdate, update)),
+                    token).ConfigureAwait(false),
+                Task.Delay,
+                LateApplicationCatalog.RetryWaits,
+                Console.Error.WriteLine,
                 cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

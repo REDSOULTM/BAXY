@@ -135,7 +135,7 @@ def main() -> int:
         # From the App's voice.speak to the first sound, and when it sounded (the turn's own rows say when its text
         # reached the mind), so text-to-first-sound is read from this trace; a notice's row says so.
         mind._log("voice.speak", queued, None, sound_ms=round((sounded - queued) * 1000), notice=notice,
-                  sound_at=(_dt.datetime.now() + _dt.timedelta(seconds=sounded - time.perf_counter()))
+                  sound_at=(_dt.datetime.now().astimezone() + _dt.timedelta(seconds=sounded - time.perf_counter()))
                   .isoformat(timespec="milliseconds"))
 
     # The reader answers voice.speak, voice.cancel and voice.status as they arrive, so they never wait for an inference
@@ -304,6 +304,8 @@ def main() -> int:
                     front = message.get("front") if isinstance(message.get("front"), dict) else None
                     named = message.get("named") if isinstance(message.get("named"), list) else None
                     ringing = message.get("ringing") if isinstance(message.get("ringing"), list) else None
+                    # GUA6: the dialog a close left waiting, as the App checked it at the turn's start (window, buttons).
+                    dialog = message.get("dialog") if isinstance(message.get("dialog"), dict) else None
                     # RUT1: the person's routines (RoutinesHandler's store); MEM8C (REV20 M-1): what the memory keeps
                     # now, as the App knows it this turn; ALR4: ring_answer's sentence, when the words are both
                     # languages' (early.told; an early decision made with others is not used: Anticipation.settle).
@@ -311,7 +313,8 @@ def main() -> int:
                         setattr(mind, key, value)
                     protocol.write_message(held or anticipation.decide(request_id, str(message.get("text") or ""),
                                                                        message.get("pendingConfirmation"), unsure,
-                                                                       front, named, ringing))
+                                                                       front, named, ringing,
+                                                                       **({"dialog": dialog} if dialog else {})))
                 elif kind == "turn.continue":
                     # After a tool the answer may come long after the output closed (HOLD_S 20 s; file.find 11-14 s,
                     # web.fetch up to 160 s): it opens again (0.38 s on the PC) while the model writes it.
@@ -359,9 +362,19 @@ def main() -> int:
                     # gives way to any request already waiting, and to one that comes while the model writes it
                     # (server.yields, as a read ahead; revisión total, M5): the person never waits for a name.
                     conversation = message.get("conversation")
-                    title = (mind.title_of(conversation) if isinstance(conversation, list) and pending.empty()
-                             else "")
-                    protocol.write_message({"type": "session.titled", "id": request_id, "title": title})
+                    # VISTA1: «open» is the one a turn ago, still open: the model may leave it with no name yet.
+                    answer = {"type": "session.titled", "id": request_id}
+                    if not isinstance(conversation, list) or not pending.empty():
+                        answer["title"] = ""
+                        if message.get("open") is True:
+                            answer["answered"] = False
+                    elif message.get("open") is True:
+                        # VISTA3: «answered» says the model did answer (with or without a subject yet), so the App counts
+                        # only those asks: one that was too early, gave way or failed is not one of its few.
+                        answer["title"], answer["answered"] = mind.title_asked(conversation, open_now=True)
+                    else:
+                        answer["title"] = mind.title_of(conversation)
+                    protocol.write_message(answer)
                 elif kind == "session.load":
                     conversation = message.get("conversation")
                     mind.load_session(conversation if isinstance(conversation, list) else [])
@@ -376,7 +389,8 @@ def main() -> int:
                 elif kind == "voice.start":
                     mode = str(message.get("mode") or "direct")
                     if voice.start(mode, message.get("echoCancel") is not False):
-                        protocol.write_message({"type": "voice.started", "id": request_id, "mode": mode})
+                        protocol.write_message({"type": "voice.started", "id": request_id, "mode": mode,
+                                                "echoOff": voice.status()["echo_off"]})
                         if mode == "direct":
                             anticipation.wake()  # palanca 5: the button opened a request, as «Baxy» does
                     else:

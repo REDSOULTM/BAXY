@@ -6,4 +6,6 @@ internal sealed record ConversationMessage(
     bool IsUser,
     DateTimeOffset CreatedAt,
     string? Route = null,
-    string? Silent = null);
+    string? Silent = null,
+    bool HeardUnsure = false,
+    bool Answers = false);

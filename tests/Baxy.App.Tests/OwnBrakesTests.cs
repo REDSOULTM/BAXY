@@ -86,7 +86,6 @@ public sealed class OwnBrakesTests
     // Tightening a brake, and the settings that are none, never wait: whatever the words.
     [TestCase("web_search", "off")]
     [TestCase("voice", "off")]
-    [TestCase("proposals", "tomorrow")]
     [TestCase("no_interrupt_calls", "on")]
     [TestCase("overlay", "on")]
     [TestCase("accessible_mode", "on")]
@@ -96,6 +95,122 @@ public sealed class OwnBrakesTests
         var egress = new NetworkEgress();
         egress.Heard("pon un vídeo de recetas de pan");
         egress.Observed("media.play.youtube", Refused);
+
+        Assert.That(egress.Holds(OwnBrakes.Operation, Set(setting, value)), Is.Null);
+    }
+
+    // GUAM2 (MEM1, banco: «Lo he desactivado.» tras silenciar las propuestas con una frase que no hablaba de ellas, 3 de
+    // 3): silencing BAXY's proposals is not a brake the person put on, but nobody else's idea either. A change of it that
+    // no clause of this turn's words names (Ajustes' own name, anywhere in the clause) waits for the «sí», whatever the value.
+    [TestCase("voy a prestar el portátil a mi hermano este fin de semana", "proposals", "30m")]
+    [TestCase("quita la memoria", "proposals", "1h")]
+    [TestCase("desactiva la memoria", "proposals", "tomorrow")]
+    [TestCase("stop remembering things about me", "proposals", "1h")]
+    public void SilencingTheProposalsNobodyNamedWaits(string words, string setting, string value)
+    {
+        var egress = new NetworkEgress();
+        egress.Heard(words);
+
+        Assert.That(egress.Holds(OwnBrakes.Operation, Set(setting, value)), Is.EqualTo(OwnBrakes.Cause));
+    }
+
+    // GUAM3: what the call that waits would do, said by the value it carries (30m is 30 minutes, whatever was asked);
+    // nothing for any other call, setting or value.
+    [TestCase("30m", "mute BAXY's proposals for 30 minutes")]
+    [TestCase("1h", "mute BAXY's proposals for 1 hour")]
+    [TestCase("tomorrow", "mute BAXY's proposals until tomorrow")]
+    public void TheCallThatWaitsSaysWhatItWouldDo(string value, string what)
+    {
+        string? would = OwnBrakes.WouldDo(OwnBrakes.Operation, Set("proposals", value));
+
+        Assert.That(would, Does.StartWith(what + ": it is not refused"));
+        Assert.That(OwnBrakes.WouldDo(OwnBrakes.Operation, Set("proposals", "on")), Is.Null);
+        Assert.That(OwnBrakes.WouldDo(OwnBrakes.Operation, Set("voice", "off")), Is.Null);
+        Assert.That(OwnBrakes.WouldDo("memory.session.clear", Set("proposals", value)), Is.Null);
+    }
+
+    // GUAM5 (RVQ7 B1): the engine takes no «off» for the proposals (OwnSettingsHandler: 30m, 1h, tomorrow, on; anything
+    // else is invalid_arguments): a value it would refuse is not held for a «sí», and promises nothing, now or later.
+    [TestCase("off")]
+    [TestCase("english")]
+    [TestCase("spanish")]
+    [TestCase("never")]
+    public void AValueTheEngineRefusesForTheProposalsIsNotHeldAndPromisesNothing(string value)
+    {
+        JsonObject arguments = Set("proposals", value);
+        var egress = new NetworkEgress();
+        egress.Heard("voy a prestar el portátil a mi hermano este fin de semana");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(OwnBrakes.Silenced(OwnBrakes.Operation, arguments), Is.Null);
+            Assert.That(OwnBrakes.WouldDo(OwnBrakes.Operation, arguments), Is.Null);
+            Assert.That(OwnBrakes.NowIs(OwnBrakes.Operation, arguments), Is.Null);
+            Assert.That(egress.Holds(OwnBrakes.Operation, arguments), Is.Null);
+        });
+    }
+
+    // GUAM3: the change that ran says what it is now, by the value it carried; nothing for another call, setting or «on».
+    [TestCase("30m", "BAXY's proposals are now muted for 30 minutes")]
+    [TestCase("1h", "BAXY's proposals are now muted for 1 hour")]
+    [TestCase("tomorrow", "BAXY's proposals are now muted until tomorrow")]
+    public void TheChangeThatRanSaysWhatItIsNow(string value, string now)
+    {
+        Assert.That(OwnBrakes.NowIs(OwnBrakes.Operation, Set("proposals", value)), Is.EqualTo(now));
+        Assert.That(OwnBrakes.NowIs(OwnBrakes.Operation, Set("proposals", "on")), Is.Null);
+        Assert.That(OwnBrakes.NowIs(OwnBrakes.Operation, Set("voice", "off")), Is.Null);
+        Assert.That(NativeTurnLoop.WithSaid("{\"status\":\"completed\"}", "proposalsNow", now), Does.Contain(now));
+    }
+
+    // GUAM5 (RVQ7 A1, decisión del líder): as COR1 left it, the name ends the clause; a mention is not a request.
+    [TestCase("apaga las propuestas", "30m")]
+    [TestCase("silencia las propuestas", "1h")]
+    [TestCase("por favor, silencia las propuestas", "tomorrow")]
+    [TestCase("mute the proposals", "30m")]
+    [TestCase("silencia las propuestas. Gracias", "1h")]
+    public void SilencingTheProposalsTheyNamedAtTheEndOfAClauseGoes(string words, string value)
+    {
+        var egress = new NetworkEgress();
+        egress.Heard(words);
+
+        Assert.That(egress.Holds(OwnBrakes.Operation, Set("proposals", value)), Is.Null);
+    }
+
+    // The name inside a clause, followed by more words, a question about them or a refusal: the change waits for the «sí».
+    [TestCase("no me hagas propuestas por favor", "30m")]
+    [TestCase("silencia las propuestas durante una hora", "1h")]
+    [TestCase("¿qué propuestas me tienes ahora?", "30m")]
+    [TestCase("no apagues las propuestas todavía", "30m")]
+    [TestCase("mute proposals until tomorrow", "tomorrow")]
+    public void ANameInsideAClauseOfTheProposalsIsNotARequestAndWaits(string words, string value)
+    {
+        var egress = new NetworkEgress();
+        egress.Heard(words);
+
+        Assert.That(egress.Holds(OwnBrakes.Operation, Set("proposals", value)), Is.EqualTo(OwnBrakes.Cause));
+    }
+
+    // The name said as a clause, but another call came first in the turn: the change is that call's idea, as for a relaxed brake.
+    [Test]
+    public void SilencingTheProposalsAfterAnotherCallOfTheTurnWaits()
+    {
+        var egress = new NetworkEgress();
+        egress.Heard("apaga las propuestas");
+        egress.Observed("media.play.youtube", Refused);
+
+        Assert.That(egress.Holds(OwnBrakes.Operation, Set("proposals", "30m")), Is.EqualTo(OwnBrakes.Cause));
+    }
+
+    // Tightening any other brake stays as it was: they keep more private or more quiet and go directly.
+    [TestCase("web_search", "off")]
+    [TestCase("voice", "off")]
+    [TestCase("screen", "off")]
+    [TestCase("weather", "off")]
+    [TestCase("update_notice", "off")]
+    public void TheOtherBrakesTightenedGoWhateverTheWords(string setting, string value)
+    {
+        var egress = new NetworkEgress();
+        egress.Heard("voy a prestar el portátil a mi hermano este fin de semana");
 
         Assert.That(egress.Holds(OwnBrakes.Operation, Set(setting, value)), Is.Null);
     }

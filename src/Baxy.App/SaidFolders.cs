@@ -250,15 +250,30 @@ internal sealed class SaidFolders
     }
 
     /// <summary>What happens to this call in this turn; null: it runs as it is (not a file call, or inside a folder named).</summary>
-    internal Ruling? Rule(string operation, ProductOperationDescriptor descriptor, JsonObject arguments)
+    internal Ruling? Rule(string operation, ProductOperationDescriptor descriptor, JsonObject arguments) =>
+        Rule(operation, descriptor, arguments, remember: true);
+
+    /// <summary>
+    /// AVIS9 (supervisor 28-11 10:12, retoque 1): what <see cref="Rule"/> does to this call now, asked before it is sent so
+    /// that no notice is asked for a call that does not run (NativeTurnLoop.WaitsForTheYes). The same rule, remembering
+    /// nothing: a call it would tell once is not written down as told, so Rule asked next gives the same ruling while the
+    /// person's words and their folders on disk are the same (both are read again then, a moment later).
+    /// </summary>
+    internal Ruling? Foresee(string operation, ProductOperationDescriptor descriptor, JsonObject arguments) =>
+        Rule(operation, descriptor, arguments, remember: false);
+
+    // Told once: written down only when the call is sent (remember); foreseen, what was told is only looked at.
+    private bool Tells(string key, bool remember) => remember ? _told.Add(key) : !_told.Contains(key);
+
+    private Ruling? Rule(string operation, ProductOperationDescriptor descriptor, JsonObject arguments, bool remember)
     {
         if (_words.Length == 0)
             return null;
-        if (NameAsSaid(operation, arguments) is { } respelled)
+        if (NameAsSaid(operation, arguments, remember) is { } respelled)
             return respelled;
-        if (DialogName(operation, arguments) is { } whole)
+        if (DialogName(operation, arguments, remember) is { } whole)
             return whole;
-        if (DocumentPlace(operation, arguments) is { } written)
+        if (DocumentPlace(operation, arguments, remember) is { } written)
             return written;
         if (!ModelAids.On(ModelAids.SaidFolder) || ReachOf(operation, descriptor, arguments) is not { } reach)
             return null;
@@ -316,7 +331,7 @@ internal sealed class SaidFolders
         string? twin = reach.Sandbox && targets.Count == 1 && ModelAids.On(ModelAids.SaidFolderCounterpart)
             ? Twin(operation, arguments, targets[0]) : null;
         look = twin ?? look;
-        if (!_told.Add(operation + "\n" + arguments.ToJsonString()))
+        if (!Tells(operation + "\n" + arguments.ToJsonString(), remember))
         {
             // Holdout v6 V6E042 (cien s0 and s2): the search refused was written again and ran in the working folder; its
             // note said only what it had not looked at, and the model answered «no está en mi carpeta de trabajo» (the
@@ -456,7 +471,7 @@ internal sealed class SaidFolders
     // as well (the provider's receipt says intoField, WindowsDesktopInteractionAdapter), and with no window into the
     // dialog of the last look; only an index of another field is another field's. The call offered keeps the form the
     // model wrote: after a click in the dialog the look's index no longer names the field.
-    private Ruling? DialogName(string operation, JsonObject arguments)
+    private Ruling? DialogName(string operation, JsonObject arguments, bool remember)
     {
         if (operation != "input.text.type" || !ModelAids.On(ModelAids.SaidFolder)
             || (Whole(arguments["window"]) ?? _lastDialog) is not long window
@@ -464,7 +479,7 @@ internal sealed class SaidFolders
             || (Whole(arguments["index"]) is long field && field != dialog.NameIndex)
             || Text(arguments["text"]) is not { Length: > 0 } text || text.IndexOfAny(['\\', '/', ':']) >= 0
             || Places() is not [{ Sure: true } place] || Within(dialog.Folder, place.Path)
-            || !_told.Add(operation + "\n" + arguments.ToJsonString()))
+            || !Tells(operation + "\n" + arguments.ToJsonString(), remember))
             return null;
         JsonObject whole = arguments.DeepClone().AsObject();
         whole["text"] = Path.Combine(place.Path, text);
@@ -486,14 +501,15 @@ internal sealed class SaidFolders
     // refused before it is written with the call that makes it there (file.write of a .docx, WrittenFormat); the same call
     // written again runs as written. The file's name is theirs, not the title's, so the call leaves it for the model to say.
     // Aid «said_folder».
-    private Ruling? DocumentPlace(string operation, JsonObject arguments)
+    private Ruling? DocumentPlace(string operation, JsonObject arguments, bool remember)
     {
         if (operation != "office.document.create" || !ModelAids.On(ModelAids.SaidFolder)
             || Text(arguments["format"]) != "docx" || Text(arguments["title"]) is not { Length: > 0 } title
             || Places() is not { Count: > 0 } places)
             return null;
         string written = Path.Combine(Root("documents") ?? "Documents", "BAXY");
-        if (places.Any(place => Within(written, place.Path)) || !_told.Add(operation + "\n" + arguments.ToJsonString()))
+        if (places.Any(place => Within(written, place.Path))
+            || !Tells(operation + "\n" + arguments.ToJsonString(), remember))
             return null;
         string[] paragraphs = arguments["paragraphs"] is JsonArray body
             ? [.. body.Select(static line => Text(line)).OfType<string>()]
@@ -527,7 +543,7 @@ internal sealed class SaidFolders
     // chiloé 2027»: accents, separators), is refused once with the call that writes it as they said it; the same call
     // again runs as written. Only a name whose folded words are exactly theirs and that differs beyond case. Aid
     // «said_name».
-    private Ruling? NameAsSaid(string operation, JsonObject arguments)
+    private Ruling? NameAsSaid(string operation, JsonObject arguments, bool remember)
     {
         if (operation != "filesystem.create.directory" || !ModelAids.On(ModelAids.SaidName)
             || Text(arguments["path"]) is not { } relative || Parts(relative) is not { Length: > 0 } parts)
@@ -536,7 +552,7 @@ internal sealed class SaidFolders
         // A spelling no folder name can hold («informe: tercer trimestre») is not offered: the call would fail.
         if (SaidSpelling(Spoken(leaf)) is not { } theirs || string.Equals(theirs, leaf, StringComparison.OrdinalIgnoreCase)
             || theirs.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
-            || !_told.Add("name\n" + arguments.ToJsonString()))
+            || !Tells("name\n" + arguments.ToJsonString(), remember))
             return null;
         var respelled = (JsonObject)arguments.DeepClone();
         respelled["path"] = string.Join('/', [.. parts[..^1], theirs]);

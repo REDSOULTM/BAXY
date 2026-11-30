@@ -15,6 +15,10 @@ internal interface IOpenedApplicationKeyboard
     /// <summary>The opened application's window the act goes to; null when there is no fresh opening, one of its
     /// windows is already in front, or it has no usable window (the act goes to the front, as before).</summary>
     ValueTask<OpenedKeyboardWindow?> WindowAsync(CancellationToken cancellationToken);
+
+    /// <summary>WIN4: whether <paramref name="window"/> is a window of the application app.open opened moments ago
+    /// (the conversation is working with it); false when there is no fresh opening.</summary>
+    bool Holds(nint window) => false;
 }
 
 /// <summary>The window a keyboard act with no window was sent to (the opened application's, or a text's to the person's
@@ -51,6 +55,8 @@ internal sealed class OpenedApplicationKeyboard : IOpenedApplicationKeyboard
         VisibleControlSurface.FrontWindow,
         WindowsVisibleControlAdapter.IsWindowOfOpened,
         VisibleControlSurface.WindowTitle);
+
+    public bool Holds(nint window) => window != 0 && _focus.PeekOpened() is { } opened && _windowOf(window, opened);
 
     public async ValueTask<OpenedKeyboardWindow?> WindowAsync(CancellationToken cancellationToken)
     {

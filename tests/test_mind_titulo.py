@@ -19,6 +19,15 @@ def _talked(tmp_path: Path, *replies):
     return mind, server
 
 
+def _talked_twice(tmp_path: Path, *replies):
+    """VISTA3: the open name is asked from the person's second message on."""
+    from test_mind_final import _mind, _say
+    mind, server = _mind(tmp_path, [_say("Mañana en Viña: 18 °C y nublado."), _say("Pasado mañana: 20 °C."), *replies])
+    mind.decide(1, "qué tiempo hace mañana en viña del mar")
+    mind.decide(2, "y pasado mañana")
+    return mind, server
+
+
 def test_the_model_names_the_closed_conversation_as_its_slot_holds_it(tmp_path: Path) -> None:
     from baxy_mind import mind as mind_module
     mind, server = _talked(tmp_path, _named("Clima de mañana en Viña"))
@@ -401,3 +410,139 @@ def test_a_turn_that_comes_while_a_name_is_written_does_not_wait_for_it(tmp_path
     assert seen["titled"] == {"type": "session.titled", "id": 7, "title": ""}  # the App keeps the first words
     assert seen["order"] == ["session.titled", "turn.result"]
     assert seen["result"]["kind"] == "conversation" and seen["result"]["reply"] == "Hola."
+
+
+# VISTA1 (VIVO7 T48, fila 23): a conversation that opened with «no» was named «no» and stayed so while it went on. The same
+# ask, while it is still open, has the model say first (hay_tema, typed) whether the person has said yet what it is about;
+# the code only compares the form: with no subject there is no name.
+def _named_open(text: str, subject: bool = True) -> dict:
+    return {"choices": [{"message": {"content": json.dumps({"hay_tema": subject, "titulo": text}, ensure_ascii=False)},
+                         "finish_reason": "stop"}]}
+
+
+def test_an_open_conversation_is_asked_for_its_subject_before_its_name(tmp_path: Path) -> None:
+    from baxy_mind import mind as mind_module
+    mind, server = _talked_twice(tmp_path, _named_open("Clima de mañana en Viña"))
+    assert mind.title_of(mind.export_session(), open_now=True) == "Clima de mañana en Viña"
+    asked = server.bodies[-1]
+    assert asked["messages"][-1]["content"] == mind_module.TITLE_ASK_OPEN != mind_module.TITLE_ASK
+    assert "sigue abierta" in asked["messages"][-1]["content"] and "hay_tema" in asked["messages"][-1]["content"]
+    schema = asked["response_format"]["json_schema"]["schema"]
+    assert list(schema["properties"]) == ["hay_tema", "titulo"]  # the subject is written before the name
+    assert asked["tool_choice"] == "none" and asked["temperature"] == 0.0
+
+
+@pytest.mark.parametrize("ask_name", ["TITLE_ASK_OPEN", "TITLE_ASK_OPEN_EN"])
+def test_the_open_ask_gives_no_example_of_what_is_no_subject_and_has_the_conversation_read_whole(ask_name: str) -> None:
+    # VISTA2 (T48): with «un «no», un «vale»…» as the examples of a non-subject, a conversation that began with a lone «no»
+    # was read as «no subject» by the 4B in 8 of 12 even after a turn that asked something (without the examples, 12 of 12).
+    from baxy_mind import mind as mind_module
+    ask = getattr(mind_module, ask_name)
+    for example in ("«no»", "«vale»", "«ok»", "«sí»", "saludo", "greeting", "muletilla", "filler"):
+        assert example not in ask
+    assert "hay_tema" in ask and ("leída entera" in ask or "read as a whole" in ask)
+
+
+def test_a_conversation_with_no_subject_yet_has_no_name_even_if_the_model_wrote_one(tmp_path: Path) -> None:
+    mind, _ = _talked_twice(tmp_path, _named_open("Buenas noches", subject=False))
+    before = mind.export_session()
+    assert mind.title_of(before, open_now=True) == ""
+    assert mind.export_session() == before  # the conversation is untouched
+
+
+@pytest.mark.parametrize("reply", [
+    _named("Clima de mañana"),  # the closed schema, not the open one: no subject was said
+    _named_open("Una conversación larga sobre el clima de mañana"),  # past TITLE_ACCEPTED_WORDS
+    _named_open("  "),
+    {"choices": [{"message": {"content": '{"hay_tema": true, "titulo": "Clima de'}, "finish_reason": "length"}]},
+])
+def test_an_open_name_that_is_not_usable_is_no_name(tmp_path: Path, reply) -> None:
+    mind, _ = _talked_twice(tmp_path, reply)
+    assert mind.title_of(mind.export_session(), open_now=True) == ""
+
+
+def test_an_open_conversation_is_asked_in_the_language_the_person_spoke(tmp_path: Path) -> None:
+    from baxy_mind import mind as mind_module
+    from test_mind_final import _mind, _say
+    mind, server = _mind(tmp_path, [_say("Weather is short-term; climate is the long average."), _say("About 15 °C."),
+                                    _named_open("Weather and climate")])
+    mind.decide(1, "whats the difference between weather and climate")
+    mind.decide(2, "and the average in Paris")
+    assert mind.title_of(mind.export_session(), open_now=True) == "Weather and climate"
+    assert server.bodies[-1]["messages"][-1]["content"] == mind_module.TITLE_ASK_OPEN_EN
+
+
+# VISTA3 (RVL29 A1): after the first turn the 4B can take for the subject what only BAXY said: a lone «No, déjalo.» that BAXY
+# answered with «No hay nada pendiente para confirmar» was named «Confirmación pendiente» (1 of 45 in VISTA2). By form, with
+# no word read: the model is not asked the open name until the person has spoken twice.
+def test_the_open_name_is_not_asked_after_the_first_turn_and_is_from_the_second(tmp_path: Path) -> None:
+    from test_mind_final import _mind, _say
+    # the second reply is what a model asked after the first turn would have written; it is never asked, so it stays unread
+    # and the turn that follows reads the next one
+    mind, server = _mind(tmp_path, [_say("No hay nada pendiente para confirmar."), _say("Hoy hace 18 °C."),
+                                    _named_open("Clima de hoy"), _named_open("Confirmación pendiente")])
+    mind.decide(1, "No, déjalo.")
+    asked = len(server.bodies)
+    assert mind.title_asked(mind.export_session(), open_now=True) == ("", False)
+    assert len(server.bodies) == asked, "the model was asked for a name after the first turn"
+    mind.decide(2, "qué tiempo hace hoy")
+    assert mind.title_asked(mind.export_session(), open_now=True) == ("Clima de hoy", True)
+
+
+def test_a_closed_conversation_of_one_turn_is_still_named(tmp_path: Path) -> None:
+    mind, _ = _talked(tmp_path, _named("Clima de mañana en Viña"))
+    assert mind.title_asked(mind.export_session()) == ("Clima de mañana en Viña", True)
+
+
+# VISTA3 (RVL29 A2): «answered» is the mind's word that the model answered the ask, with or without a subject: an ask that
+# was too early, gave way to another request or failed is none of the App's few.
+@pytest.mark.parametrize(("reply", "expected"), [
+    (_named_open("Clima de mañana en Viña"), ("Clima de mañana en Viña", True)),
+    (_named_open("", subject=False), ("", True)),
+    ({"choices": [{"message": {"content": "no es json"}, "finish_reason": "stop"}]}, ("", False)),
+    (_named("Clima"), ("", False)),  # not the open schema
+])
+def test_the_mind_says_whether_the_model_answered_the_open_ask(tmp_path: Path, reply, expected) -> None:
+    mind, _ = _talked_twice(tmp_path, reply)
+    assert mind.title_asked(mind.export_session(), open_now=True) == expected
+
+
+def test_an_open_ask_that_gave_way_or_failed_is_not_an_answer(tmp_path: Path) -> None:
+    from baxy_mind.llm_server import Yielded
+    for failure in (Yielded(), RuntimeError("server down")):
+        mind, _ = _talked_twice(tmp_path, failure)
+        assert mind.title_asked(mind.export_session(), open_now=True) == ("", False)
+
+
+# VISTA3 (RVL29 N1): the trace keeps memory.* turns private; the conversation the name is made from does not carry those
+# calls or what they returned (a name could quote it, and it stays on the disk and in the history after each turn).
+def test_the_conversation_a_name_is_made_from_has_no_memory_calls_nor_their_results(tmp_path: Path) -> None:
+    from test_mind_final import _mind
+    mind, server = _mind(tmp_path, [_named_open("Cita con el médico")])
+    mind.wire_to_op["memory_remember"] = "memory.remember"
+    mind.wire_to_op["clock_now"] = "clock.now"
+
+    def call(ident: str, name: str) -> dict:
+        return {"id": ident, "type": "function", "function": {"name": name, "arguments": "{}"}}
+
+    conversation = [
+        {"role": "user", "content": "recuerda que mi médico es el martes"},
+        {"role": "assistant", "content": "", "tool_calls": [call("m1", "memory_remember"), call("t1", "clock_now")]},
+        {"role": "tool", "tool_call_id": "m1", "content": "KEPT-SECRET-1"},
+        {"role": "tool", "tool_call_id": "t1", "content": "10:00"},
+        {"role": "assistant", "content": "Anotado."},
+        {"role": "user", "content": "y cuándo era"},
+        {"role": "assistant", "content": "", "tool_calls": [call("m2", "memory_remember")]},
+        {"role": "tool", "tool_call_id": "m2", "content": "KEPT-SECRET-2"},
+        {"role": "assistant", "content": "El martes."},
+    ]
+    before = json.loads(json.dumps(conversation))
+    assert mind.title_asked(conversation, open_now=True) == ("Cita con el médico", True)
+    assert conversation == before  # the caller's conversation is untouched
+    sent = server.bodies[-1]["messages"]
+    text = json.dumps(sent, ensure_ascii=False)
+    assert "KEPT-SECRET" not in text and '"m1"' not in text and '"m2"' not in text
+    assert [m["role"] for m in sent[1:-1]] == ["user", "assistant", "tool", "assistant", "user", "assistant"]
+    assert [c["id"] for c in sent[2]["tool_calls"]] == ["t1"]  # the other call of the same message stays
+    assert sent[3]["tool_call_id"] == "t1"
+    assert sent[-2]["content"] == "El martes."

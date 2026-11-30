@@ -37,6 +37,8 @@ internal sealed class ToolProfile
     private (string Profile, HashSet<string>? On)? _lastRead;
     // REM1 (APP2's A-4 medio): _lastRead is the most closed profile kept while nothing could be read yet, not a choice.
     private bool _provisional;
+    // PERF2 (RVS13 A1): _startFit is BAXY's choice for the card kept from an earlier start, whose figures are that start's.
+    private bool _startFitKept;
     // VRAM4B: the ready-made profile this run started in because the card's free video memory did not hold the factory's
     // and the person never chose one (FitCard). VRAM4C: written as BAXY's choice for this PC (ByCard); this field is the
     // start that chose it, the only one whose view says it (SaidNow), and the profile if the folder refused the file.
@@ -46,6 +48,19 @@ internal sealed class ToolProfile
     // what it showed (a Personalizado keeps its list); and a retry of theirs asked while that mind still serves.
     private string? _theirsFile;
     private bool _tryTheirs;
+    // RAILU1 (r404 fila 6): the rail's figure is the one a mind produced, and travels with that mind's identity. BeginMind gives
+    // each start its own; _active is the one the rail counts (0: none), _figure what it said, null until it did. A figure of
+    // any other mind (cut, replaced, lost, however late it arrives) paints nothing, and the profile chosen meanwhile (the
+    // file's, which the next start takes) is not what runs: the rail says what runs (00_IDENTIDAD). Replaces RAIL2's
+    // _cardFitSeen, RAIL4's _running and RAIL5's _appliedMemoryOff, which guessed it from the file.
+    private long _minds;
+    private long _active;
+    private int? _figure;
+    // PERF1 (RAIL4's live run, 4 GB: «pon el perfil Completo» → «¡Listo, ya tienes el perfil completo activado!» 10 of 10
+    // while Esencial ran, and the next start stood in Esencial for it): what the card held at the hello of the mind that
+    // runs, a smaller ready-made profile than the first one asked of it (FitCard); null when the first fitted or none was
+    // measured (another model, a start that stopped).
+    private CardFitted? _startFit;
 
     /// <summary>VRAM4B: the profile a start took by itself for the card (<paramref name="Profile"/>), with the video
     /// memory that was free and what the factory's profile takes, MiB. VRAM4D (REV18 R18-2): <paramref name="ThisStart"/>
@@ -68,6 +83,86 @@ internal sealed class ToolProfile
 
             _theirsFile = null;
             _tryTheirs = false;
+        }
+
+        Stopped();
+    }
+
+    /// <summary>RAIL4 (RVL37 R3-A1): the mind that ran stopped (a switch of profile, of model, of language…): whatever starts
+    /// next, BAXY's own model or another one, has not said at its hello what it takes.</summary>
+    internal void Stopped()
+    {
+        lock (_sync)
+        {
+            // RAIL3 (RVL36 R-A1): the hello of the start before said what profile that mind took; the new one has not said it
+            // yet (the card may hold another profile now), and one that failed after its hello runs none: no active mind until
+            // the next BeginMind, so the rail says no number instead of the file's profile.
+            _active = 0;
+            _figure = null;
+            _startFit = null;
+        }
+
+        CardFitDone?.Invoke();
+    }
+
+    /// <summary>RAILU1: a start of the mind begins, and is the one the rail counts from now: its identity, to give with each
+    /// figure it produces (<see cref="FitCard"/>, <see cref="Started"/>). The one before, if any, stops being counted.</summary>
+    internal long BeginMind()
+    {
+        long mind;
+        lock (_sync)
+        {
+            mind = ++_minds;
+            _active = mind;
+            _figure = null;
+        }
+
+        CardFitDone?.Invoke();
+        return mind;
+    }
+
+    /// <summary>RAILU1: the mind the rail counts no longer is the one that answers, though it may still be shutting down (a
+    /// change of the model by API cuts the start and ends the turn's next step at once; the stop comes after the turn):
+    /// no figure from it, nor from any other until the next start says its own. Unlike <see cref="Stopped"/> it leaves what
+    /// that mind's hello told the profile (the card's figures) as it was. With <paramref name="mind"/> (a start that ends
+    /// by itself, cut or abandoned), only if it still is the active one: a newer start's figure is not taken off by it.</summary>
+    internal void RetireCount(long mind = 0)
+    {
+        lock (_sync)
+        {
+            if (mind != 0 && mind != _active)
+            {
+                return;
+            }
+
+            _active = 0;
+            _figure = null;
+        }
+
+        CardFitDone?.Invoke();
+    }
+
+    /// <summary>RAILU1: the figure the rail paints: what the active mind produced, null («—») when none did yet or none runs.</summary>
+    internal int? RailCount
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _figure;
+            }
+        }
+    }
+
+    // RAILU1: a figure of a mind is taken only from the active one; 0 is a caller that names none (the profile alone, in tests).
+    private void Said(long mind, int? figure)
+    {
+        lock (_sync)
+        {
+            if (mind == 0 || mind == _active)
+            {
+                _figure = figure;
+            }
         }
     }
 
@@ -184,6 +279,16 @@ internal sealed class ToolProfile
     private static int? Prefix(string profile) =>
         MeasuredPrefix.Where(preset => preset.Name == profile).Select(static preset => (int?)preset.Prefix).FirstOrDefault();
 
+    /// <summary>RAILU1: what a mind is configured with, read from the profile once: the operations it withholds
+    /// (<see cref="Withheld(IEnumerable{string})"/>) and, with them, how many tools it keeps (<see cref="Kept"/>), which is
+    /// the figure it produces: the profile's, with the memory's own switch moving none (RAIL1).</summary>
+    internal (IReadOnlySet<string> Withheld, int Kept) Weigh(IEnumerable<string> catalog)
+    {
+        ArgumentNullException.ThrowIfNull(catalog);
+        (string profile, HashSet<string>? on) = Read();
+        return (WithheldBy(profile, on, catalog, MemoryOff), CatalogNames.Count(name => Keeps(profile, on, name)));
+    }
+
     /// <summary>The tools the mind sees whole in the profile chosen now (the others go as stubs).</summary>
     internal int Kept
     {
@@ -262,7 +367,36 @@ internal sealed class ToolProfile
     /// elección suya cuando la tarjeta es pequeña de verdad»): kept only when the mind found the card short in all
     /// (<paramref name="shortCard"/> true, LocalContext.CardMemory); on a card with room, or not known, this start's alone,
     /// and a choice of BAXY's kept from before goes (the 1.5.1's, on a card a game held at one start).</summary>
-    internal void FitCard(CardFitted? fitted, bool? shortCard = null)
+    internal void FitCard(CardFitted? fitted, bool? shortCard = null, long mind = 0)
+    {
+        FitCardLocked(fitted, shortCard);
+        // RAILU1: the figure of the profile the hello took, as that mind's: with another identity than the active one it is
+        // not painted (the start was cut or replaced before its hello came).
+        Said(mind, Kept);
+        // PERF1: the figures as the profile keeps them (a stand-in names the person's profile as the one asked first),
+        // else this start's. PERF2 (RVS13 A1: from the second opening on a 4 GB card the hello says no card and nothing was
+        // told): on a card short in all with BAXY's choice kept, the start served that one alone (llm_server: needs =
+        // [kept]) and measured nothing new; what the card held is what that earlier start measured. PERF3 (RVS15 A-c): and
+        // on one whose size is not known, which serves the kept one alone too (llm_server: short is not False).
+        CardFitted? held = fitted is { } fit && IsPreset(fit.Profile) && fit.Profile != Completo ? Fitted ?? fit : null;
+        CardFitted? kept = held is null && fitted is null && shortCard != false ? KeptForTheCard : null;
+        lock (_sync)
+        {
+            _startFit = held ?? kept;
+            _startFitKept = kept is not null;
+        }
+
+        CardFitDone?.Invoke();
+    }
+
+    /// <summary>ARR2 (P7; VIVR1 on the GTX 1650: Esencial taken at ~171 s, the rail said «Capacidades 195» until «Listo» at
+    /// 614 s): told after each <see cref="FitCard"/> (and, RAIL3, each <see cref="StartAgain"/> and, RAIL4, <see cref="Stopped"/>,
+    /// which take the figure back; RAILU1, each <see cref="BeginMind"/> and <see cref="RetireCount"/>),
+    /// outside the lock, so that what counts the profile's tools says it as
+    /// soon as the card's start chose it, not when the mind is ready.</summary>
+    internal event Action? CardFitDone;
+
+    private void FitCardLocked(CardFitted? fitted, bool? shortCard)
     {
         lock (_sync)
         {
@@ -414,6 +548,11 @@ internal sealed class ToolProfile
                 // Not asked for by voice (baxy.settings.set takes the ready-made ones): the next start tries it.
                 fact["again"] = false;
             }
+            else
+            {
+                // PERF3 (RVS15 A-b): the call that tries it again, as the model writes it (the value on the wire, «completo»).
+                fact["call"] = WireNames.Call(OwnBrakes.Operation, new() { ["setting"] = OwnBrakes.ToolProfile, ["value"] = fitted.Factory });
+            }
         }
 
         return fact;
@@ -480,7 +619,9 @@ internal sealed class ToolProfile
 
     // REM7 (union of mem3 and ese7): ese7 shows the switch itself whole too, so with the switch off only the calls that
     // save are held; memory.enable is the person's own way to turn it on, held only where the profile keeps it off.
-    private bool HeldWhileMemoryOff(string operation) => MemoryOff && FieldStepProjection.HeldWhole(operation)
+    private bool HeldWhileMemoryOff(string operation) => HeldWhileMemoryOff(operation, MemoryOff);
+
+    private static bool HeldWhileMemoryOff(string operation, bool memoryOff) => memoryOff && FieldStepProjection.HeldWhole(operation)
         && MemoryOperationProtector.IsMemoryOperation(operation) && operation != "memory.enable";
 
     // MEM5 (VIVO16 fila 3, Esencial with the switch on: «Desactiva la memoria.» → «La memoria ya no estaba activa» 3 of 3,
@@ -506,13 +647,17 @@ internal sealed class ToolProfile
 
     /// <summary>The operations of <paramref name="catalog"/> the profile keeps off; none with Completo (but the memory's
     /// own held call while the memory is off, <see cref="MemoryOff"/>).</summary>
-    internal IReadOnlySet<string> Withheld(IEnumerable<string> catalog)
+    internal IReadOnlySet<string> Withheld(IEnumerable<string> catalog) => Withheld(catalog, MemoryOff);
+
+    private HashSet<string> Withheld(IEnumerable<string> catalog, bool memoryOff)
     {
         ArgumentNullException.ThrowIfNull(catalog);
         (string profile, HashSet<string>? on) = Read();
-        return catalog.Where(name => !Keeps(profile, on, name) || HeldWhileMemoryOff(name))
-            .ToHashSet(StringComparer.Ordinal);
+        return WithheldBy(profile, on, catalog, memoryOff);
     }
+
+    private static HashSet<string> WithheldBy(string profile, HashSet<string>? on, IEnumerable<string> catalog, bool memoryOff) =>
+        catalog.Where(name => !Keeps(profile, on, name) || HeldWhileMemoryOff(name, memoryOff)).ToHashSet(StringComparer.Ordinal);
 
     /// <summary><see cref="OffCode"/> for a catalog operation this profile keeps off (or held while the memory is off,
     /// <see cref="MemoryOff"/>), null otherwise (a name of no catalog is the App's unknown_operation).</summary>
@@ -576,15 +721,21 @@ internal sealed class ToolProfile
 
     /// <summary>ARR3: what a profile asked for by voice (baxy.settings.set «tool_profile») is told while this start stands
     /// in for the person's own one and that is the one asked: the engine's receipt reads their file, which already named
-    /// it («changed»: false), not what runs. Null otherwise.</summary>
+    /// it («changed»: false), not what runs. PERF1: otherwise, for a ready-made profile with more tools than the one the card
+    /// held at the start of the mind that runs, what was saved and what that start measured (<see cref="SavedOverTheCard"/>,
+    /// «saved»). Null otherwise.</summary>
     internal JsonObject? StandInNote(JsonObject arguments)
     {
         ArgumentNullException.ThrowIfNull(arguments);
-        if (Fitted is not { Theirs: true } standIn
-            || arguments["setting"] is not JsonValue setting || !setting.TryGetValue(out string? name) || name != "tool_profile"
-            || arguments["value"] is not JsonValue value || !value.TryGetValue(out string? asked) || asked != standIn.Factory)
+        if (arguments["setting"] is not JsonValue setting || !setting.TryGetValue(out string? name) || name != "tool_profile"
+            || arguments["value"] is not JsonValue value || !value.TryGetValue(out string? asked))
         {
             return null;
+        }
+
+        if (Fitted is not { Theirs: true } standIn || asked != standIn.Factory)
+        {
+            return SavedOverTheCard(asked);
         }
 
         // MEN3 (reparo de ARR3: «pon el perfil Completo» → «ya está activo el Completo» or an invented Diario, 3 of 8
@@ -597,15 +748,80 @@ internal sealed class ToolProfile
         return new JsonObject
         {
             ["applied"] = false,
-            ["asked"] = theirs,
-            ["active"] = runs,
+            ["chosen"] = theirs,
+            ["running"] = runs,
             ["videoMemoryFreeGb"] = free,
-            ["askedNeedsGb"] = need,
-            ["next"] = $"Not applied: the active profile is {runs}, and it stays {runs} in this reply. {theirs} does not fit "
-                + $"in this graphics card now ({freeGb} GB of video memory free, {theirs} needs about {needGb} GB). {theirs} "
+            ["chosenNeedsGb"] = need,
+            // PERF3 (RVS15 A-g): the figure is this start's, and said so.
+            ["next"] = $"Not applied: the active profile is {runs}, and it stays {runs} in this reply. {theirs} did not fit "
+                + $"in this graphics card at this start ({freeGb} GB of video memory free, {theirs} needs about {needGb} GB). {theirs} "
                 + "stays saved as the person's choice and BAXY tries it again when the model starts after this reply.",
         };
     }
+
+    // PERF1 (RAIL4's live run: the engine's receipt said «changed»: true and «toolsFrom»: «next_request», and the model
+    // told the person the profile was on; the next start stood in Esencial for it): the engine saves the choice and cannot
+    // know the card. The start of the mind that runs took a smaller profile because the first one asked of it did not fit
+    // whole, and so did none with more tools (LlmServer.fit_profiles takes the first that fits): what was saved, what runs
+    // in this reply and that start's figures, typed; whether it fits next is the next start's to say. PERF2 (RVS13 B1): read
+    // after the engine wrote, «saved» is whether the file names it now: with no file (a card with room that a start found
+    // short, or one whose size is not known) Completo already was the profile set, the engine writes nothing and nothing
+    // restarts (NeedsSwitch), and the note says only that.
+    private JsonObject? SavedOverTheCard(string? asked)
+    {
+        CardFitted? fit;
+        bool earlier;
+        lock (_sync)
+        {
+            fit = _startFit;
+            earlier = _startFitKept;
+        }
+
+        if (asked is null || fit is null || Level(asked) is not { } wanted || wanted <= (Level(fit.Profile) ?? Highest))
+        {
+            return null;
+        }
+
+        bool saved = TheirsFile().Profile == asked;
+        bool english = UiLanguage.IsEnglish;
+        string runs = Shown(fit.Profile, english), chosen = Shown(asked, english);
+        double free = Math.Round(fit.FreeMb / 1024.0, 1);
+        string freeGb = free.ToString("0.0", CultureInfo.InvariantCulture), needs = "";
+        var note = new JsonObject { ["saved"] = saved, ["chosen"] = chosen, ["running"] = runs };
+        if (saved)
+        {
+            note["toolsFrom"] = "next_request_if_it_fits";
+        }
+
+        note["videoMemoryFreeGb"] = free;
+        if (asked == fit.Factory)
+        {
+            double need = Math.Round(fit.NeedMb / 1024.0, 1);
+            note["chosenNeedsGb"] = need;
+            needs = $", {chosen} needs about {need.ToString("0.0", CultureInfo.InvariantCulture)} GB";
+        }
+
+        note["measuredAt"] = earlier ? "an_earlier_start" : "this_start";
+        // PERF3 (RVS15 A-g, A-i): when the figure was measured, in both texts.
+        string held = earlier
+            ? $"when BAXY chose {runs} for this graphics card at an earlier start, the card did not hold {chosen}"
+            : $"at this start the graphics card did not hold {chosen}";
+        // The bench of PERF1: «when the model starts again» was told as «cuando vuelvas a abrir BAXY» and «el PC necesita
+        // reiniciarse»; what restarts, when and who does it are said. PERF3 (RVS15 A-a): «each start tries it first» stops
+        // being true once a later start keeps BAXY's choice for a card found short (byCard); the next one does.
+        note["next"] = saved
+            ? $"Saved as the person's choice; {runs} still runs in this reply. Right after this reply only BAXY's model "
+                + $"restarts, by itself (the app stays open and the person does nothing), and tries {chosen}: {held} ({freeGb} "
+                + $"GB of video memory free{needs}), so if it still does not fit, BAXY starts again in the largest profile that "
+                + "fits and says so."
+            : $"Nothing was saved and nothing restarts now: {chosen} already was the profile set, and {runs} runs by BAXY's "
+                + $"own choice: {held} ({freeGb} GB of video memory free{needs}). {runs} runs until BAXY's model starts again, "
+                + $"for example when BAXY is opened again; the next start tries {chosen} first.";
+        return note;
+    }
+
+    private static int? Level(string profile) =>
+        Presets.Where(preset => preset.Name == profile).Select(static preset => (int?)preset.Level).FirstOrDefault();
 
     // The profile as Settings → Tools names it (ToolsSection.tsx, PRESETS): esencial → Esencial, or Essential in English.
     private static string Shown(string profile, bool english) => english
@@ -634,14 +850,21 @@ internal sealed class ToolProfile
     }
 
     /// <summary>A mind came up with these operations withheld.</summary>
-    internal void Started(IReadOnlySet<string> withheld)
+    internal void Started(IReadOnlySet<string> withheld, long mind = 0, int? kept = null)
     {
         ArgumentNullException.ThrowIfNull(withheld);
         lock (_sync)
         {
-            _applied = Key(withheld);
+            _applied = Key(withheld, MemoryOff);
             _tryTheirs = false;
             _started = true;
+        }
+
+        // RAILU1: the figure of the tools this mind was configured with (Weigh, as it read the profile), which no later choice
+        // of the person changes while it runs, nor the memory's own switch (RAIL1, RAIL5).
+        if (kept is { } figure)
+        {
+            Said(mind, figure);
         }
     }
 
@@ -653,10 +876,14 @@ internal sealed class ToolProfile
             string now = Key(Withheld(CatalogNames));
             lock (_sync)
             {
-                return _started && (_tryTheirs || !string.Equals(now, _applied, StringComparison.Ordinal));
+                return _started && (_tryTheirs || RunsOtherThan(now));
             }
         }
     }
+
+    // RAIL5 (RVS12 A6): the comparison of NeedsSwitch, under _sync: the mind that came up withheld other operations than the
+    // key now says (the switch as it is now).
+    private bool RunsOtherThan(string now) => !string.Equals(now, _applied, StringComparison.Ordinal);
 
     /// <summary>REM8 (REV16 M-4): whether the person's profile keeps this operation on, the memory's switch aside: what holds
     /// a held memory call is the switch, the profile or both, and its card says which.</summary>
@@ -852,9 +1079,11 @@ internal sealed class ToolProfile
 
     // REM7 (REV15 D-1): with a memory call held, the mind's fact says the switch (MindSidecarClient memoryOff), so a mind
     // started with it off is another one than with it on, even where the switch withholds nothing more (Esencial).
-    private string Key(IReadOnlySet<string> withheld) =>
+    private string Key(IReadOnlySet<string> withheld) => Key(withheld, MemoryOff);
+
+    private static string Key(IReadOnlySet<string> withheld, bool memoryOff) =>
         string.Join('\n', withheld.Order(StringComparer.Ordinal))
-        + (MemoryOff && withheld.Any(static name => FieldStepProjection.HeldWhole(name)
+        + (memoryOff && withheld.Any(static name => FieldStepProjection.HeldWhole(name)
             && MemoryOperationProtector.IsMemoryOperation(name)) ? "\n(memory off)" : "");
 
     // APP2 (REV11 A-4): a file that cannot be read now (another program holds it a moment, a broken write) or that names no

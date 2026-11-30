@@ -158,7 +158,8 @@ class _Silent:
         pass
 
     def marks(self, block: np.ndarray, settle: bool = False) -> np.ndarray:
-        return np.zeros(len(block), bool)
+        self.first = np.zeros(len(block), bool)  # Vad.first: the same at SPEECH_FIRST_P
+        return self.first
 
 
 def _gated(played: np.ndarray | None, written: list[dict]) -> Voice:
@@ -316,12 +317,15 @@ def test_a_stage_that_opens_says_so_and_on_what(monkeypatch: pytest.MonkeyPatch,
         def take(self, count: int) -> np.ndarray:
             return np.zeros(count, np.float32)
 
+        def failed(self) -> bool:
+            return False
+
         def close(self) -> None:
             pass
 
     monkeypatch.setattr(voice_echo, "Loopback", _Open)
     stage = voice_echo.open_stage(RATE)
-    assert stage is not None
+    assert stage is not None and stage.failed() is False
     assert "echo cancellation on: Altavoces de prueba" in capsys.readouterr().err
 
 
@@ -427,3 +431,33 @@ def test_a_loopback_that_does_not_open_leaves_the_microphone_as_before(monkeypat
 
     monkeypatch.setattr(voice_echo, "Loopback", broken)
     assert voice_echo.open_stage(RATE) is None
+
+
+def test_a_stage_wanted_that_did_not_open_is_said_in_the_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    # EXT1 (1.5.6 installed, 2026-11-17): «echo cancellation off: No module named 'pyaudiowpatch'» went only to stderr; the
+    # App read nothing and the owner heard no word of it. Wanted and not open is «echo_off»; switched off is not.
+    monkeypatch.delenv("BAXY_ECHO_CANCEL", raising=False)
+    events: list[str] = []
+    ear = _ear(monkeypatch, events)
+    assert ear.status()["echo_off"] is False          # no microphone opened yet: nothing to say
+    monkeypatch.setattr(voice_echo, "open_stage", lambda _rate: None)
+    assert ear.start("direct")
+    assert ear.status()["echo"] is False and ear.status()["echo_off"] is True
+    assert ear.start("direct", echo_cancel=False)     # the owner's switch off: nothing failed
+    assert ear.status()["echo_off"] is False
+    monkeypatch.setenv("BAXY_ECHO_CANCEL", "0")
+    assert ear.start("direct", echo_cancel=True)
+    assert ear.status()["echo_off"] is False
+
+
+def test_a_stage_whose_loopback_died_is_no_longer_said_to_work(monkeypatch: pytest.MonkeyPatch) -> None:
+    # RVT6 E2: the reader's thread ended (an output unplugged with «Siempre activo») and the status kept «echo: True».
+    monkeypatch.delenv("BAXY_ECHO_CANCEL", raising=False)
+    ear = _ear(monkeypatch, [])
+    lost: list[bool] = [False]
+    monkeypatch.setattr(voice_echo, "open_stage", lambda _rate: voice_echo.Stage(
+        lambda block: block, lambda: None, lambda _seconds: np.zeros(0), lambda: lost[0]))
+    assert ear.start("direct")
+    assert ear.status()["echo"] is True and ear.status()["echo_off"] is False
+    lost[0] = True
+    assert ear.status()["echo"] is False and ear.status()["echo_off"] is True

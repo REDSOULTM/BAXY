@@ -217,8 +217,8 @@ internal sealed class KeyPressHandler(ExternalCapabilityHandler keys, IKeyWindow
 /// </summary>
 internal sealed class BaxySettingHandler(IOperationHandler windows, string? dataRoot) : IOperationHandler
 {
-    internal const string Operation = "system.settings.set";
-    internal const string ConfirmationBypass = "confirmation_bypass";
+    internal const string Operation = ForeseenRefusal.SettingsOperation;
+    internal const string ConfirmationBypass = ForeseenRefusal.ConfirmationBypass;
 
     public OperationDefinition Definition => windows.Definition;
 
@@ -227,19 +227,13 @@ internal sealed class BaxySettingHandler(IOperationHandler windows, string? data
         CancellationToken cancellationToken)
     {
         JsonElement arguments = invocation.Arguments;
-        string? setting = arguments.ValueKind == JsonValueKind.Object
-            && arguments.TryGetProperty("setting", out JsonElement named)
-            && named.ValueKind == JsonValueKind.String
-                ? named.GetString()
-                : null;
-        if (setting is not ConfirmationBypass)
+        // AVIS3: the same reading of the call the App does before it opens a notice for it (ForeseenRefusal).
+        if (!ForeseenRefusal.IsBypassSetting(arguments, out int value))
         {
             return windows.ExecuteAsync(invocation, cancellationToken);
         }
 
-        int value = arguments.TryGetProperty("value", out JsonElement asked) && asked.TryGetInt32(out int number)
-            ? number
-            : -1;
+        string setting = ConfirmationBypass;
         if (value is not (0 or 1))
         {
             return ValueTask.FromResult(OperationOutcome.Failure("baxy_setting_value_invalid"));

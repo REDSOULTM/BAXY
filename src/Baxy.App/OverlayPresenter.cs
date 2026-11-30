@@ -30,6 +30,15 @@ internal sealed class OverlayPresenter : IDisposable
         _showMain = showMain ?? throw new ArgumentNullException(nameof(showMain));
         _answer = answer ?? throw new ArgumentNullException(nameof(answer));
         _window.Opened += () => { _previewUntil = DateTimeOffset.MinValue; _showMain(); Refresh(); };
+        // VIS3: the pointer came onto the overlay; it steps aside from what may be under it (OverlayModel.PointerOn).
+        _window.PointerOn += () =>
+        {
+            if (DateTimeOffset.UtcNow >= _previewUntil)
+            {
+                _model.PointerOn(DateTimeOffset.UtcNow, UiLanguage.IsEnglish);
+                Refresh();
+            }
+        };
         _window.Answered += (card, approve) => _ = Answer(() => _answer(card, approve), () =>
         {
             _model.AnswerNotTaken(card);
@@ -91,7 +100,7 @@ internal sealed class OverlayPresenter : IDisposable
             _window.Show();
         }
 
-        _window.Place(settings.Corner);
+        _window.Place(preview ? settings.Corner : _model.CornerFor(settings.Corner));
     }
 
     /// <summary>

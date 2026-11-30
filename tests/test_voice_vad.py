@@ -31,9 +31,13 @@ class _Model:
         return len(self.windows) % 2 == 1
 
 
-def _fake_sherpa(model: _Model) -> SimpleNamespace:
-    return SimpleNamespace(VadModel=SimpleNamespace(create=lambda _config: model),
-                           VadModelConfig=lambda **_kw: None, SileroVadModelConfig=lambda **_kw: None)
+def _fake_sherpa(model: _Model, first: _Model | None = None) -> SimpleNamespace:
+    """The model Vad hears at SPEECH_P is the first one created, the one at SPEECH_FIRST_P (T1-c) the second."""
+    made = iter([model, first or _Model()])
+    configs: list[dict] = []
+    return SimpleNamespace(VadModel=SimpleNamespace(create=lambda _config: next(made)),
+                           VadModelConfig=lambda **_kw: None,
+                           SileroVadModelConfig=lambda **kw: configs.append(kw) or kw, configs=configs)
 
 
 def test_every_window_is_heard_once_with_its_context_and_marks_the_block_where_it_ends() -> None:
@@ -95,6 +99,60 @@ def test_silero_s_state_is_reset_in_the_quiet_as_pipecat_does() -> None:
     for block in np.zeros((round(4 * voice.VAD_RESET_S * RATE / BLOCK), BLOCK), np.float32):
         vad.marks(block, settle=True)
     assert talking.resets == born
+
+
+def test_t1c_a_second_model_hears_the_same_windows_at_the_first_word_threshold() -> None:
+    pytest.importorskip("silero_vad", reason="Vad finds silero_vad.onnx in the runtime's silero_vad package")
+    hard, soft = _Model(), _Heard(lambda _resets, n: n % 4 != 0)  # the soft one hears speech in 3 windows of 4
+    sherpa = _fake_sherpa(hard, soft)
+    vad = Vad(sherpa)
+    assert [c["threshold"] for c in sherpa.configs] == [voice.SPEECH_P, voice.SPEECH_FIRST_P]
+    assert voice.SPEECH_FIRST_P < voice.SPEECH_P
+    block = np.ones(BLOCK, np.float32)
+    marks = vad.marks(block)
+    assert len(soft.windows) == len(hard.windows) == BLOCK // VAD_STEP
+    assert np.array_equal(vad.first & marks, marks)  # what it hears at SPEECH_P it hears at SPEECH_FIRST_P
+    assert vad.first.sum() == 3 > marks.sum() == 2
+    vad.reset()
+    assert soft.resets == 2  # reset with the other, so the two keep the same state
+
+
+def test_t1c2_the_low_track_lets_go_where_its_threshold_says() -> None:
+    # T1C2 (a blind reader of t1c): sherpa-onnx's Silero, once in speech, stays in it while the probability is over its
+    # threshold less 0.15, and min_silence_duration more; at 0.2 the low track let go only at 0.05 (0.008 on BAXY's own
+    # voice with a quiet tail), so the hold of «Baxy» ran on over what came after it
+    ort = pytest.importorskip("onnxruntime")
+    sherpa_onnx = pytest.importorskip("sherpa_onnx")
+    pytest.importorskip("silero_vad")
+    import wave
+    with wave.open(str(Path(__file__).resolve().parents[1] / "src/Baxy.Installer/Assets/voice/es_agreement.wav")) as w:
+        rate, said = w.getframerate(), np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32) / 32768
+        said = said.reshape(-1, w.getnchannels()).mean(axis=1)
+    said = np.interp(np.arange(0, len(said), rate / RATE), np.arange(len(said)), said).astype(np.float32)
+    tail = np.random.default_rng(0).standard_normal(2 * RATE).astype(np.float32) * 0.003
+    audio = np.concatenate([np.zeros(RATE // 2, np.float32), said * 0.5, tail, said * 0.05, tail])
+    audio = audio[:len(audio) // BLOCK * BLOCK]
+    vad = Vad(sherpa_onnx)
+    low, marks = [], []
+    for at in range(0, len(audio), BLOCK):
+        marks.append(vad.marks(audio[at:at + BLOCK]))
+        low.append(vad.first)
+    low, marks = np.concatenate(low), np.concatenate(marks)
+    # the same windows (each with the 64 samples before it) through Silero itself, for its probability
+    import importlib.util
+    model = Path(next(iter(importlib.util.find_spec("silero_vad").submodule_search_locations))) / "data" / "silero_vad.onnx"
+    session = ort.InferenceSession(str(model), providers=["CPUExecutionProvider"])
+    padded, state, probability = np.concatenate([np.zeros(64, np.float32), audio]), np.zeros((2, 1, 128), np.float32), []
+    for at in range(0, len(audio) - VAD_STEP + 1, VAD_STEP):
+        out = session.run(None, {"input": padded[None, at:at + VAD_STEP + 64], "state": state, "sr": np.array(RATE, np.int64)})
+        probability.append(float(out[0].ravel()[0]))
+        state = out[1]
+    probability = np.array(probability)
+    ends = np.arange(len(probability)) * VAD_STEP + VAD_STEP - 1
+    only_low = low[ends] & ~marks[ends]
+    assert only_low.any()
+    assert probability[only_low].min() > 0.2 - 1e-3  # it lets go at 0.2 (SPEECH_FIRST_P less sherpa-onnx's 0.15)
+    assert ((probability > 0.05) & (probability <= 0.2)).any()  # and there was something under it to hold on to
 
 
 def test_a_block_is_voice_only_when_it_is_loud_and_heard_as_speech() -> None:

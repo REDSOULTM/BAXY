@@ -51,7 +51,7 @@ internal static class OwnBrakes
             ["no_interrupt_games"] = ("off", ["Juegos", "Games"], "No interrumpir en juegos", "Don’t interrupt in games"),
             ["no_interrupt_videos"] = ("off", ["Vídeo a pantalla completa", "Full-screen video"],
                 "No interrumpir en vídeos", "Don’t interrupt in videos"),
-            ["proposals"] = ("on", ["Propuestas", "Proposals"], "Propuestas", "Proposals"),
+            [Proposals] = ("on", ["Propuestas", "Proposals"], "Propuestas", "Proposals"),
             ["voice"] = ("on", ["Voz", "Voice"], "Voz de BAXY", "BAXY’s voice"),
             ["web_search"] = ("on", ["Búsqueda web", "Web search"], "Búsqueda web", "Web search"),
             ["weather"] = ("on", ["Clima", "Weather"], "Clima", "Weather"),
@@ -110,6 +110,64 @@ internal static class OwnBrakes
             : Text(arguments["value"]) == brake.Relaxes)
             ? setting
             : null;
+
+    /// <summary>
+    /// GUAM2 (MEM1, banco, «prestar el portátil» en Esencial: baxy.settings.set proposals=off corrió sin tarjeta y la
+    /// respuesta dijo «Lo he desactivado.», 3 veces; Relaxed sólo mira el sentido que afloja un freno y lo que aprieta
+    /// corre). Silenciar las propuestas de BAXY (un lapso: 30m, 1h, tomorrow) no es una ocurrencia que el modelo pueda
+    /// tener solo: la persona lo pide por su nombre en Ajustes, o espera su «sí». GUAM5 (RVQ7 B1): sólo los valores que
+    /// el motor acepta (OwnSettingDomain, Kernel: «off», «english», «spanish» y cualquier otro son
+    /// invalid_arguments): una llamada que el motor rechaza no espera un «sí» que no haría nada, y su rechazo verdadero,
+    /// con los valores admitidos, vuelve al modelo. Devuelve el ajuste, o null para cualquier otra llamada, ajuste o
+    /// valor (el resto de lo que aprieta sigue directo: más privado o más callado y la persona lo oye). Sólo se compara
+    /// la forma: el valor del argumento y las palabras dichas.
+    /// </summary>
+    internal static string? Silenced(string operation, JsonObject arguments) =>
+        operation == Operation && Text(arguments["setting"]) is Proposals
+        && Text(arguments["value"]) is { } value && Mutes.ContainsKey(value)
+            ? Proposals
+            : null;
+
+    /// <summary>
+    /// GUAM3 (GUAM2, banco ×5: de 153 muestras 2 falsedades que la base no tiene, las dos con el cambio de las propuestas
+    /// esperando el «sí»: el modelo leyó «the person did not ask for this change» como un «no puedo» y dijo «No, no puedo
+    /// silenciar mis sugerencias», o preguntó «¿por una hora?» con `30m` en la llamada y tras el «sí» dijo «una hora»).
+    /// Lo que le falta no es una orden sino el dato: qué haría exactamente la llamada que espera y que no está
+    /// rechazada. Se compone con el valor del argumento (una tabla de formas, ninguna lectura de lo dicho); null para
+    /// cualquier llamada que <see cref="Silenced"/> no tome.
+    /// </summary>
+    internal static string? WouldDo(string operation, JsonObject arguments) =>
+        Silenced(operation, arguments) is not null && Text(arguments["value"]) is { } value
+            && Mutes.TryGetValue(value, out string? what)
+            ? what + ": it is not refused, it waits for their «sí» and runs if they say yes; ask them exactly this"
+            : null;
+
+    /// <summary>
+    /// GUAM3 (2.ª vuelta): lo mismo con el cambio ya hecho. Tras el «sí» el recibo de `completed` lleva el valor
+    /// (`30m`) y el 4B repitió las palabras de la persona («una hora») en 2 de 20; lo que falta es el dato dicho:
+    /// qué es ahora, por el valor de la llamada que corrió. null para cualquier otra llamada.
+    /// </summary>
+    internal static string? NowIs(string operation, JsonObject arguments) =>
+        Silenced(operation, arguments) is not null && Text(arguments["value"]) is { } value
+            && MutedNow.TryGetValue(value, out string? now)
+            ? now
+            : null;
+
+    private static readonly Dictionary<string, string> MutedNow = new(StringComparer.Ordinal)
+    {
+        ["30m"] = "BAXY's proposals are now muted for 30 minutes",
+        ["1h"] = "BAXY's proposals are now muted for 1 hour",
+        ["tomorrow"] = "BAXY's proposals are now muted until tomorrow",
+    };
+
+    private static readonly Dictionary<string, string> Mutes = new(StringComparer.Ordinal)
+    {
+        ["30m"] = "mute BAXY's proposals for 30 minutes",
+        ["1h"] = "mute BAXY's proposals for 1 hour",
+        ["tomorrow"] = "mute BAXY's proposals until tomorrow",
+    };
+
+    internal const string Proposals = "proposals";
 
     /// <summary>Whether this brake waits for the person's «sí» even when they named it: Bypass, the conscious setting.</summary>
     internal static bool AlwaysAsks(string brake) => brake == Bypass;

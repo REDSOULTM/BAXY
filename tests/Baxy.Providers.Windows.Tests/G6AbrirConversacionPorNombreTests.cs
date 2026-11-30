@@ -110,6 +110,50 @@ public sealed class G6AbrirConversacionPorNombreTests
         });
     }
 
+    // DEMA1 (FALLOS #4, uso real: «abre el chat de X» with no chat of that name opened the chats of people of a similar
+    // name): a switcher row whose name only begins as the one asked is never pressed, for a conversation or a message; it
+    // comes back as a name close to it, its account set aside, and a row that is the name asked still is.
+    [Test]
+    public void ARowOfASimilarNameIsNotPressedAndComesBackAsAlike()
+    {
+        var conversation = new ChatTarget("Rocío", Conversation: true);
+        string[] rows = ["Rocío Valdés .rociov_2", "Rocío Valdebenito, usuario, rvaldebenito", "Club de lectura (mensaje directo)"];
+        Assert.Multiple(() =>
+        {
+            Assert.That(rows.Where(conversation.RowNames), Is.Empty);
+            Assert.That(rows.Where(new ChatTarget("Rocío").RowNames), Is.Empty);
+            Assert.That(conversation.RowNames("Rocío, usuario, rocio.m"), Is.True);
+            Assert.That(conversation.RowNames("Rocío .rocio.m"), Is.True);
+            Assert.That(WindowsDesktopMessagingAutomation.AlikeNames("Rocío", rows),
+                Is.EqualTo(new[] { "Rocío Valdebenito", "Rocío Valdés" }));
+        });
+    }
+
+    // DEMA1: what the lookup brings back when no chat has the name: nothing opened, and the names close to it, as a fact.
+    [Test]
+    public async Task NoChatOfTheNameSaysSoWithTheNamesCloseToIt()
+    {
+        var automation = new Opening(new DesktopRecipientObservation(
+            false, true, (nint)42, 7, "recipient_not_found", "Rocío Valdés .rociov_2")
+        {
+            Alike = ["Rocío Valdés"],
+        });
+        using var adapter = new DesktopMessagingAdapter(automation);
+
+        ExternalCapabilityReceipt receipt = await adapter.InvokeAsync(
+            "client.channel.open", Json("""{"client":"discord","name":"Rocío"}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(receipt.Verified, Is.False);
+            Assert.That(receipt.ErrorCode, Is.EqualTo("recipient_not_found"));
+            Assert.That(receipt.Result?.GetProperty("opened").GetBoolean(), Is.False);
+            Assert.That(receipt.Result?.GetProperty("alike")[0].GetString(), Is.EqualTo("Rocío Valdés"));
+            Assert.That(receipt.Result?.GetProperty("next").GetString(), Does.Contain("nothing was opened"));
+            Assert.That(receipt.Result?.TryGetProperty("openedRow", out _), Is.False);
+        });
+    }
+
     [Test]
     public async Task AServerIsOnlyADiscordChannels()
     {

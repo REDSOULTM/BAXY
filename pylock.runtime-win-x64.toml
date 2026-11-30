@@ -235,6 +235,17 @@ url = "https://files.pythonhosted.org/packages/58/13/645df3995075112cb3cce15e879
 sha256 = "ee93a2665670ecf57ee81d197a4ca548f3dc15f9cefc56e59b8140866aaa3de5"
 
 [[packages]]
+name = "pywebrtc-audio"
+version = "0.2.0+baxy.1"
+
+[[packages.wheels]]
+name = "pywebrtc_audio-0.2.0+baxy.1-cp312-cp312-win_amd64.whl"
+path = "runtime_wheels/pywebrtc_audio-0.2.0+baxy.1-cp312-cp312-win_amd64.whl"
+
+[packages.wheels.hashes]
+sha256 = "a23633725342f1ca3425c81a0927e3d6ef7d050452415e24b6a4cabe540416eb"
+
+[[packages]]
 name = "sherpa-onnx"
 version = "1.13.4+baxy.3"
 

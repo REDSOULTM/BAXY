@@ -85,6 +85,9 @@ internal sealed partial class MainWindow : Window, IDisposable
     private int announced = -1;
     private FailureKind failure;
     private string failureDetail = string.Empty;
+    // INS3: what the last registration left out, for its screen to name it.
+    private RegistrationParts notRegistered;
+    private bool installerGone;
     private string olderInstalled = string.Empty;
     private long dataBytes;
     // AUT1: the version an update replaces, read before the swap, for what the BAXY that opens is told (UpdateOutcome).
@@ -887,8 +890,8 @@ internal sealed partial class MainWindow : Window, IDisposable
     private ScreenView NotRegisteredScreen() => new(
         Face.Sad,
         texts.NotRegisteredTitle,
-        texts.NotRegisteredBody,
-        Help: string.Format(CultureInfo.CurrentCulture, texts.NotRegisteredHelp, Program.LogPath),
+        texts.NotRegisteredBodyFor(notRegistered),
+        Help: string.Format(CultureInfo.CurrentCulture, installerGone ? texts.NotRegisteredHelpGone : texts.NotRegisteredHelp, Program.LogPath),
         First: new ButtonView(texts.Retry, true, Register, IsDefault: true),
         Second: new ButtonView(texts.OpenMe, false, OpenBaxy),
         Third: new ButtonView(texts.Close, false, Close, IsCancel: true),
@@ -1123,6 +1126,8 @@ internal sealed partial class MainWindow : Window, IDisposable
         {
             Program.Log(refused.ToString());
             finished = QuietInstall.NotRegistered;
+            notRegistered = refused.Missing;
+            installerGone = refused.InstallerGone;
             // The same screen again is said again: the person pressed «try again» and it was refused once more.
             shown = null;
             Finish(NotRegisteredScreen);

@@ -253,7 +253,18 @@ MERIDIEM = ((("de", "la", "manana"), "am"), (("por", "la", "manana"), "am"), (("
             (("afternoon",), "pm"), (("evening",), "pm"), (("tarde",), "pm"),
             (("de", "la", "noche"), "night"), (("por", "la", "noche"), "night"), (("en", "la", "noche"), "night"),
             (("at", "night"), "night"), (("noche",), "night"), (("night",), "night"),
-            (("del", "mediodia"), "noon"), (("del", "medio", "dia"), "noon"), (("del", "dia"), "noon"))
+            (("del", "mediodia"), "noon"), (("del", "medio", "dia"), "noon"), (("del", "dia"), "noon"),
+            # ALAR3 (R5 of VIVO8, «a partir del lunes recuérdame por las mañanas a las 8…»: «¿A las 8:00 de la mañana o de
+            # la tarde?» 10 of 10): the half of the day said in the plural, as the singular above.
+            (("por", "las", "mananas"), "am"), (("en", "las", "mananas"), "am"), (("todas", "las", "mananas"), "am"),
+            (("in", "the", "mornings"), "am"),
+            (("por", "las", "tardes"), "pm"), (("en", "las", "tardes"), "pm"), (("todas", "las", "tardes"), "pm"),
+            (("in", "the", "afternoons"), "pm"), (("in", "the", "evenings"), "pm"),
+            (("por", "las", "noches"), "night"), (("en", "las", "noches"), "night"), (("todas", "las", "noches"), "night"),
+            # ALAR3 (R6 of VIVO8, «a partir del lunes recuérdame cada mañana a las 8…» → a reminder once tomorrow at the
+            # hour of the request, inMinutes 1440, 7 of 10): «mañana» after «cada» is the half of the day that comes back,
+            # as «cada noche», «cada tarde» («every morning»), never the day after today (DATED).
+            (("cada", "manana"), "am"))
 DATED = ((("pasado", "manana"), 2), (("day", "after", "tomorrow"), 2), (("manana",), 1), (("tomorrow",), 1),
          (("hoy",), 0), (("today",), 0), (("esta", "noche"), 0), (("esta", "tarde"), 0), (("tonight",), 0))
 NOON = ("mediodia", "medio dia", "noon", "midday")
@@ -564,6 +575,7 @@ TEXT = {
         "say_long": "Ese texto es muy largo. Dímelo más corto.",
         "confirm_word": "Cuando digas «{phrase}»: «{order}». ¿La guardo?",
         "confirm_time": "{when}, te digo: «{say}». ¿La guardo?",
+        "start_note": "Una rutina no puede empezar el {day}: ésta empieza desde ya. ",
         "confirm_time_twin": "Ya tienes una rutina igual, «{name}»: {when_low}, te digo: «{say}». ¿Guardo otra igual?",
         "confirm_again": "Di «sí» para guardarla o «no» para dejarla. {confirm}",
         "unsure": "No te oí bien. {question}",
@@ -658,6 +670,7 @@ TEXT = {
         "say_long": "That text is too long. Tell me a shorter one.",
         "confirm_word": "When you say «{phrase}»: «{order}». Shall I save it?",
         "confirm_time": "{when}, I'll tell you: «{say}». Shall I save it?",
+        "start_note": "A routine can't start on {day}: this one starts right away. ",
         "confirm_time_twin": "You already have the same routine, «{name}»: {when_low}, I'll tell you: «{say}». Shall I save another one?",
         "confirm_again": "Say «yes» to save it or «no» to leave it. {confirm}",
         "unsure": "I didn't hear you well. {question}",
@@ -731,6 +744,8 @@ TEXT = {
 }
 DAY_NAMES = {"es": ("lunes", "martes", "miércoles", "jueves", "viernes", "sábados", "domingos"),
              "en": ("Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays")}
+DAY_NAME = {"es": ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"),
+            "en": ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")}
 
 
 def lang_of(lang: Any) -> str:
@@ -948,6 +963,20 @@ def find(name: str, routines: Any) -> dict[str, Any] | None:
                  and fold(str(r["trigger"]["at"])[1:]) == said), None)
 
 
+def on_days(name: str, routines: Any) -> list[dict[str, Any]]:
+    """ALAR3 (T15 of VIVO8: «borra la rutina de los lunes» with one routine at 10:00 on Mondays → «No tengo ninguna
+    rutina «lunes».» 10 of 10): the routines a name says by their days of the week alone, compared by form: the name is
+    only days as `spoken` reads them («lunes», «los martes y jueves», «de lunes a viernes»), with no hour, and each
+    routine kept here rings on exactly those days. Nothing for any other name."""
+    when = spoken(name)
+    if when is None or when.repeat != "days" or when.hour is not None or when.meridiem or not when.days:
+        return []
+    wanted = sorted(DAYS[day] for day in when.days)
+    return [r for r in routines or [] if isinstance(r, dict) and isinstance(r.get("trigger"), dict)
+            and r["trigger"].get("repeat") == "days" and isinstance(r["trigger"].get("days"), list)
+            and sorted(str(day) for day in r["trigger"]["days"]) == wanted]
+
+
 def _key(routine: dict[str, Any], part: str) -> str:
     """One of a routine's names, folded: ``part`` name, phrase or at (its clock)."""
     trigger = routine.get("trigger") if isinstance(routine.get("trigger"), dict) else {}
@@ -1022,9 +1051,12 @@ class Guide:
     # DIAX1 (the owner's F4): the person's words after «cuando te diga» of a one-breath routine its form did not split
     # (no comma after the word): a routine of a word by that form, whose order is what follows the word (_follows)
     after: str = field(default="", repr=False, compare=False)
+    # ALAR4: the day the person said it starts from (routine_fill.Read.start). A routine cannot start on a date
+    # (RoutinesHandler: «a date goes only with repeat once»): BAXY says so before «¿La guardo?», and saves it without one
+    start: int | None = None
 
     def _state(self) -> tuple[Any, ...]:
-        return self.step, self.kind, self.phrase, self.order, self.say, self.when, self.part, self.mode
+        return self.step, self.kind, self.phrase, self.order, self.say, self.when, self.part, self.mode, self.start
 
     def closed(self, text: str, routines: Any = None) -> bool:
         """RUT14: whether the person's words are, whole, one of the forms this step compares by itself (``answer``), so
@@ -1094,6 +1126,8 @@ class Guide:
         if self.kind is None and new is not None and new.hour is not None:
             self.kind = "time"   # an hour said is its kind, as at «¿Con una palabra tuya o a una hora?»
         same = read.kind in (None, self.kind) or formed   # a text read for the other kind of routine is not this one's
+        if self.kind == "time" and getattr(read, "start", None) is not None:
+            self.start = read.start
         if self.kind == "time":
             if new is not None and new.hour is not None and (
                     new.clock() != self.when.clock() if new.clock() is not None
@@ -1322,9 +1356,10 @@ class Guide:
             when = said_when(self.when.clock() or "", self.when.repeat or "once", self.when.days, self.when.offset,
                              self.lang)
             twin = self._twin()
+            note = self._t("start_note", day=DAY_NAME[self.lang][self.start]) if self.start is not None else ""
             if twin:
-                return self._t("confirm_time_twin", say=self.say, name=twin, when_low=when[0].lower() + when[1:])
-            return self._t("confirm" + change + "_time", say=self.say, name=self.target, when=when)
+                return note + self._t("confirm_time_twin", say=self.say, name=twin, when_low=when[0].lower() + when[1:])
+            return note + self._t("confirm" + change + "_time", say=self.say, name=self.target, when=when)
         if self.step == "what":
             return self._t("what_word" if self.kind == "word" else "what_time", name=self.target)
         if self.step == "which":
@@ -1768,6 +1803,17 @@ def _named(routine: dict[str, Any]) -> str:
     return str(routine.get("name") or trigger.get("phrase") or trigger.get("at") or "").strip()
 
 
+def have(routines: Any, lang: str) -> str:
+    """The routines there are, for a name that is none of them: each by its name and, one at a time, also by what it is
+    (ALAR3, T15 of VIVO8: «Tienes: «10:00».» said nothing of the Mondays the person named it by, so they could not tell
+    which one it was)."""
+    text = TEXT[lang_of(lang)]
+    items = [f"«{_named(r)}»" + (f" ({_item(r, lang_of(lang))})" if _when_of(r, "es") is not None and _told_whole(r)
+                                  else "")
+             for r in routines or [] if isinstance(r, dict) and _named(r)]
+    return text["have"].format(items=_listed(items, lang_of(lang))) if items else text["have_none"]
+
+
 def told(observation: str, action: str, lang: str, name: str = "", routines: Any = None) -> str | None:
     """The fixed sentence for the receipt of the call a fixed order or the guide proposed, from that receipt (and, for
     a name that is no routine, the routines the App gave this turn); None for any other receipt: the model reads it."""
@@ -1783,9 +1829,7 @@ def told(observation: str, action: str, lang: str, name: str = "", routines: Any
     observed = facts.get("observed") if isinstance(facts.get("observed"), dict) else {}
     if status != "completed":
         if error == "routine_not_found" and action in ("delete", "enable", "disable", "run", "change"):
-            names = [_named(r) for r in routines or [] if isinstance(r, dict) and _named(r)]
-            have = text["have"].format(items=_listed([f"«{n}»" for n in names], lang)) if names else text["have_none"]
-            return text["not_found"].format(name=name, have=have)
+            return text["not_found"].format(name=name, have=have(routines, lang))
         if action not in ("create", "change") or observed.get("saved") is True:
             return None
         if action == "change" and error not in ("routine_duplicate_phrase", "routine_time_passed"):

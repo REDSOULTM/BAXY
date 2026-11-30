@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using BaxyInputMark = Baxy.Providers.Windows.External.BaxyInputMark;
 using WindowsUserInputPause = Baxy.Providers.Windows.External.WindowsUserInputPause;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Baxy.Core.Operations;
 using Baxy.Kernel.Operations;
@@ -17,7 +18,8 @@ namespace Baxy.Providers.Windows.Tests;
 /// confirmación; t4-c03 t4 «ya cierra discord» → pidió confirmación y no se cerró. A window of a process BAXY launched
 /// and never wrote into, or of an application whose content lives in the account, holds nothing of the person. The
 /// close stays polite; if the application answers it with a dialog of its own, the result says closePrompted and the
-/// close goes no further. No real window is touched: the platform is a fake.
+/// close goes no further. No real window is touched: the platform is a fake (SEG16: one case makes a window of its own,
+/// off the screen and never activated, for the visible-control adapter, which keeps by the window's process).
 /// </summary>
 [TestFixture]
 public sealed class CloseWithoutAskingProvenanceTests
@@ -428,6 +430,108 @@ public sealed class CloseWithoutAskingProvenanceTests
         Assert.That(provider.HoldsNoDocument(await ActiveWindowIdAsync(provider)), Is.True);
     }
 
+    // GUA6: the dialog the application answered the close with is read right then: its title and its buttons, in order.
+    [Test]
+    public async Task TheDialogThatAnsweredTheCloseIsReadWithItsButtons()
+    {
+        var platform = new OneWindowPlatform(new WindowIdentity(
+            (nint)654, 600, 12_000, "Notepad", DateTimeOffset.UnixEpoch, @"C:\Windows\notepad.exe"))
+        {
+            CloseAnswer = CloseAnswer.Dialog,
+            Buttons = ["Guardar", "No guardar", "Cancelar"],
+        };
+        var provider = new WindowsWindowControlProvider(
+            platform, new Applications.WindowsInstalledApplicationOpenProvider(), new LaunchProvenance());
+
+        WindowCloseResult result = await provider.CloseAsync(await ActiveWindowIdAsync(provider), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.ClosePrompted, Is.True);
+            Assert.That(result.DialogButtons, Is.EqualTo(new[] { "Guardar", "No guardar", "Cancelar" }));
+            Assert.That(result.DialogTitle, Is.EqualTo("Bloc de notas"));
+            Assert.That(platform.ButtonsReadOf, Is.EqualTo((nint)4_040), "the new dialog's, not another window's");
+            // GUA7 (RVT1 G3/G4): the window that asked (its title read before the close) and the dialog's own window.
+            Assert.That(result.Title, Is.EqualTo("Ventana"));
+            Assert.That(result.Dialog, Is.EqualTo((nint)4_040));
+            // GUA7 (RVT1 G2): kept as a dialog BAXY's close provoked while it shows as that process's window.
+            Assert.That(External.AskedOnCloseDialogs.Holds((nint)4_040, _ => true, _ => 600, _ => 0), Is.True);
+            Assert.That(External.AskedOnCloseDialogs.Holds((nint)4_040, _ => true, _ => 600, _ => 77), Is.False,
+                "owned by another window now");
+            Assert.That(External.AskedOnCloseDialogs.Holds((nint)4_040, _ => true, _ => 600, _ => 0), Is.False,
+                "forgotten once it is not");
+            External.AskedOnCloseDialogs.Add((nint)4_040, 600);
+            Assert.That(External.AskedOnCloseDialogs.Holds((nint)4_040, _ => true, _ => 601, _ => 0), Is.False,
+                "another process's window");
+        });
+    }
+
+    // GUAR2: with the buttons it reads as windows of their own, the platform says which one is the dialog's Cancel (control
+    // id IDCANCEL), and the close's result carries it; the buttons UI Automation reads have no id to read, so none is told.
+    [Test]
+    public async Task TheDialogThatAnsweredTheCloseTellsItsCancelOnlyWhereTheButtonsAreWindows()
+    {
+        var provenance = new LaunchProvenance();
+        var identity = new WindowIdentity((nint)654, 600, 12_000, "Notepad", DateTimeOffset.UnixEpoch, @"C:\Windows\notepad.exe");
+        var windowed = new OneWindowPlatform(identity)
+        {
+            CloseAnswer = CloseAnswer.Dialog,
+            Buttons = ["Guardar", "No guardar", "Annuler"],
+            CancelButton = "Annuler",
+        };
+        var provider = new WindowsWindowControlProvider(
+            windowed, new Applications.WindowsInstalledApplicationOpenProvider(), provenance);
+        WindowCloseResult result = await provider.CloseAsync(await ActiveWindowIdAsync(provider), CancellationToken.None);
+
+        var drawn = new OneWindowPlatform(identity) { CloseAnswer = CloseAnswer.Dialog, CancelButton = "Annuler" };
+        var byAutomation = new WindowsWindowControlProvider(
+            drawn, new Applications.WindowsInstalledApplicationOpenProvider(), provenance);
+        byAutomation.ReadDialogButtonsWith((_, _) =>
+            ValueTask.FromResult<IReadOnlyList<string>>(["Guardar", "No guardar", "Annuler"]));
+        WindowCloseResult read = await byAutomation.CloseAsync(await ActiveWindowIdAsync(byAutomation), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.DialogCancel, Is.EqualTo("Annuler"), "IDCANCEL, whatever its words");
+            Assert.That(read.DialogButtons, Is.EqualTo(new[] { "Guardar", "No guardar", "Annuler" }));
+            Assert.That(read.DialogCancel, Is.Null, "no id is read for buttons that are not windows");
+        });
+    }
+
+    // GUA6: a dialog whose buttons are no windows of their own (a task dialog, Word's) is read by UI Automation.
+    [Test]
+    public async Task ADialogWithoutButtonWindowsIsReadByAutomation()
+    {
+        var platform = new OneWindowPlatform(new WindowIdentity(
+            (nint)654, 600, 12_000, "Notepad", DateTimeOffset.UnixEpoch, @"C:\Windows\notepad.exe"))
+        {
+            CloseAnswer = CloseAnswer.Dialog,
+        };
+        var provider = new WindowsWindowControlProvider(
+            platform, new Applications.WindowsInstalledApplicationOpenProvider(), new LaunchProvenance());
+        nint asked = 0;
+        provider.ReadDialogButtonsWith((dialog, _) =>
+        {
+            asked = dialog;
+            return ValueTask.FromResult<IReadOnlyList<string>>(["Guardar", "No guardar", "Cancelar"]);
+        });
+
+        WindowCloseResult result = await provider.CloseAsync(await ActiveWindowIdAsync(provider), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.DialogButtons, Is.EqualTo(new[] { "Guardar", "No guardar", "Cancelar" }));
+            Assert.That(asked, Is.EqualTo((nint)4_040));
+        });
+    }
+
+    [TestCase("&Guardar", "Guardar")]
+    [TestCase("&No guardar", "No guardar")]
+    [TestCase("Guardar && cerrar", "Guardar & cerrar")]
+    [TestCase("  Cancelar ", "Cancelar")]
+    public void AButtonsLabelIsReadWithoutItsAccessKeyMark(string text, string label) =>
+        Assert.That(Win32WindowControlPlatform.Label(text), Is.EqualTo(label));
+
     [Test]
     public async Task AnApplicationAnsweringTheCloseWithItsOwnDialogIsReportedAndLeftAsking()
     {
@@ -449,6 +553,380 @@ public sealed class CloseWithoutAskingProvenanceTests
             Assert.That(result.ProcessId, Is.EqualTo(600));
             // BAXY never answers or forces it: no system-menu close after the application asked.
             Assert.That(platform.SystemCloseRequests, Is.Zero);
+        });
+    }
+
+    // APPC2 (VIVO8/APPC1 en el PC, Paint de la Tienda): the application asked «¿Quieres guardar tu trabajo?» in a dialog
+    // drawn inside its window, with no window of its own; AskedOnClose saw none, the system-menu close dismissed it and the
+    // close ended verification_failed. A modal dialog drawn inside the window after the close that was not there before is
+    // the application asking: nothing more is sent and it is told with its title, buttons and Cancel.
+    private static readonly InnerDialog DrawnSaveQuestion =
+        new("42.7.4.228", "¿Quieres guardar tu trabajo?", ["Guardar", "No guardar", "Cancelar"], "Cancelar");
+
+    private static (OneWindowPlatform Platform, WindowsWindowControlProvider Provider, List<nint> Read) DrawnDialogCase(
+        bool unreadable = false, string? focused = null)
+    {
+        var platform = new OneWindowPlatform(new WindowIdentity(
+            (nint)654, 600, 12_000, "mspaint", DateTimeOffset.UnixEpoch, @"C:\Apps\Editor\editor.exe"))
+        {
+            CloseAnswer = CloseAnswer.Drawn,
+        };
+        var provider = new WindowsWindowControlProvider(
+            platform, new Applications.WindowsInstalledApplicationOpenProvider(), new LaunchProvenance());
+        var read = new List<nint>();
+        provider.ReadInnerDialogsWith((window, _) =>
+        {
+            read.Add(window);
+            return ValueTask.FromResult<IReadOnlyList<InnerDialog>?>(unreadable ? null
+                : platform.Drawing ? [DrawnSaveQuestion with { Focused = focused }]
+                : []);
+        });
+        return (platform, provider, read);
+    }
+
+    // SEG14 (RVS7 A-4): Paint's way, the one the bench measured: the drawn dialog's button with the keyboard focus, as the
+    // worker read it (the one Enter presses), is what the close tells as the dialog's; with none focused, nothing.
+    [TestCase("Guardar")]
+    [TestCase(null)]
+    public async Task TheFocusedButtonOfADialogDrawnInsideTheWindowIsTheOneTheCloseTells(string? focused)
+    {
+        (_, WindowsWindowControlProvider provider, _) = DrawnDialogCase(focused: focused);
+
+        WindowCloseResult result = await provider.CloseAsync(await ActiveWindowIdAsync(provider), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.ClosePrompted, Is.True);
+            Assert.That(result.DialogDefault, Is.EqualTo(focused));
+        });
+        External.AskedOnCloseDialogs.Forget((nint)654);
+    }
+
+    [Test]
+    public async Task AnApplicationAskingInADialogDrawnInsideItsWindowIsReportedAndLeftAsking()
+    {
+        (OneWindowPlatform platform, WindowsWindowControlProvider provider, List<nint> read) = DrawnDialogCase();
+
+        WindowCloseResult result = await provider.CloseAsync(await ActiveWindowIdAsync(provider), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.ClosePrompted, Is.True);
+            Assert.That(result.Verified, Is.True);
+            Assert.That(result.ErrorCode, Is.EqualTo(WindowControlErrorCodes.ClosePrompted));
+            Assert.That(result.DialogTitle, Is.EqualTo("¿Quieres guardar tu trabajo?"));
+            Assert.That(result.DialogButtons, Is.EqualTo(new[] { "Guardar", "No guardar", "Cancelar" }));
+            Assert.That(result.DialogCancel, Is.EqualTo("Cancelar"));
+            Assert.That(result.Title, Is.EqualTo("Ventana"));
+            // The dialog has no window: the window that asked stands for it, kept as one BAXY's close provoked.
+            Assert.That(result.Dialog, Is.EqualTo((nint)654));
+            Assert.That(External.AskedOnCloseDialogs.InsideDialog((nint)654), Is.EqualTo("42.7.4.228"));
+            // Nothing more sent: the system-menu close would have dismissed the application's question.
+            Assert.That(platform.SystemCloseRequests, Is.Zero);
+            Assert.That(platform.Drawing, Is.True, "the question is still there for the person");
+            // APPC4 (RVA1 N1): read before the close (to tell the close's question from a dialog already there) and after it.
+            Assert.That(read, Is.EqualTo(new[] { (nint)654, (nint)654 }), "read before and after the close, that window");
+        });
+        External.AskedOnCloseDialogs.Forget((nint)654);
+    }
+
+    // APPC4 (RVA1 N1): a modal drawn dialog with buttons the window already showed before the close is not the close's
+    // question: no system-menu close is sent (nothing is dismissed unasked), and it is said as what it is
+    // (window_dialog_open, with its title and buttons, read open before), never closePrompted, never kept as the close's.
+    // One that cannot be read says nothing: the close goes on exactly as before (the fallback and an honest failure).
+    [Test]
+    public async Task ADrawnDialogAlreadyThereIsNotTheClosesQuestionAndAnUnreadableOneLeavesTheCloseAsBefore()
+    {
+        var already = new InnerDialog("42.1", "Propiedades de imagen", ["Aceptar", "Cancelar"], "Cancelar");
+        var ignoring = new OneWindowPlatform(new WindowIdentity(
+            (nint)654, 600, 12_000, "mspaint", DateTimeOffset.UnixEpoch, @"C:\Apps\Editor\editor.exe"))
+        {
+            CloseAnswer = CloseAnswer.Ignore,
+        };
+        var provider = new WindowsWindowControlProvider(
+            ignoring, new Applications.WindowsInstalledApplicationOpenProvider(), new LaunchProvenance());
+        provider.ReadInnerDialogsWith((_, _) => ValueTask.FromResult<IReadOnlyList<InnerDialog>?>([already]));
+        WindowCloseResult shown = await provider.CloseAsync(await ActiveWindowIdAsync(provider), CancellationToken.None);
+
+        (OneWindowPlatform unread, WindowsWindowControlProvider blind, _) = DrawnDialogCase(unreadable: true);
+        WindowCloseResult unknown = await blind.CloseAsync(await ActiveWindowIdAsync(blind), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(shown.ClosePrompted, Is.False);
+            Assert.That(shown.ErrorCode, Is.EqualTo(WindowControlErrorCodes.WindowDialogOpen));
+            Assert.That(shown.Verified, Is.True);
+            Assert.That(shown.DialogTitle, Is.EqualTo("Propiedades de imagen"));
+            Assert.That(shown.DialogButtons, Is.EqualTo(new[] { "Aceptar", "Cancelar" }));
+            Assert.That(shown.DialogOpenBefore, Is.True);
+            Assert.That(shown.Dialog, Is.EqualTo((nint)0), "nothing is kept as the close's dialog");
+            Assert.That(ignoring.SystemCloseRequests, Is.Zero);
+            Assert.That(External.AskedOnCloseDialogs.InsideDialog((nint)654), Is.Null);
+            Assert.That(unknown.ClosePrompted, Is.False);
+            Assert.That(unknown.ErrorCode, Is.EqualTo(WindowControlErrorCodes.VerificationFailed));
+            Assert.That(unread.SystemCloseRequests, Is.EqualTo(1));
+        });
+    }
+
+    // APPC4 (RVA1 N1): what was there before the close could not be read, and the window stays showing a drawn dialog:
+    // nobody knows whether the close provoked it, so it is never told as its question (window_dialog_open, not read open
+    // before), and nothing more is sent.
+    [Test]
+    public async Task ADrawnDialogAfterAnUnreadBeforeIsNotToldAsTheClosesQuestion()
+    {
+        var platform = new OneWindowPlatform(new WindowIdentity(
+            (nint)654, 600, 12_000, "mspaint", DateTimeOffset.UnixEpoch, @"C:\Apps\Editor\editor.exe"))
+        {
+            CloseAnswer = CloseAnswer.Drawn,
+        };
+        var provider = new WindowsWindowControlProvider(
+            platform, new Applications.WindowsInstalledApplicationOpenProvider(), new LaunchProvenance());
+        int reads = 0;
+        provider.ReadInnerDialogsWith((_, _) => ValueTask.FromResult<IReadOnlyList<InnerDialog>?>(
+            reads++ == 0 ? null : platform.Drawing ? [DrawnSaveQuestion] : []));
+
+        WindowCloseResult result = await provider.CloseAsync(await ActiveWindowIdAsync(provider), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.ClosePrompted, Is.False);
+            Assert.That(result.ErrorCode, Is.EqualTo(WindowControlErrorCodes.WindowDialogOpen));
+            Assert.That(result.DialogOpenBefore, Is.False);
+            Assert.That(platform.SystemCloseRequests, Is.Zero);
+            Assert.That(platform.Drawing, Is.True);
+        });
+    }
+    // FIX167B (RVQ1 R1, RVL34 C2 option 1): the same case, and the window is kept for clicks and keys all the same: a drawn
+    // dialog read only after the close (the read before failed) may be the application's own question to save, and a click
+    // on «Guardar» in it waits for the person's yes as with close_prompted (AskedOnCloseDialogs, the fact the click guard
+    // reads). It is still not told as the close's question: window_dialog_open, no Dialog handle, and a second close that
+    // shows that same dialog says it as what it is too (it was there before that close), sending nothing.
+    [Test]
+    public async Task ADrawnDialogAfterAnUnreadBeforeKeepsTheWindowForClicksWithoutToldAsTheClosesQuestion()
+    {
+        var platform = new OneWindowPlatform(new WindowIdentity(
+            (nint)654, 600, 12_000, "mspaint", DateTimeOffset.UnixEpoch, @"C:\Apps\Editor\editor.exe"))
+        {
+            CloseAnswer = CloseAnswer.Drawn,
+        };
+        var provider = new WindowsWindowControlProvider(
+            platform, new Applications.WindowsInstalledApplicationOpenProvider(), new LaunchProvenance());
+        int reads = 0;
+        provider.ReadInnerDialogsWith((_, _) => ValueTask.FromResult<IReadOnlyList<InnerDialog>?>(
+            reads++ == 0 ? null : platform.Drawing ? [DrawnSaveQuestion] : []));
+        try
+        {
+            WindowCloseResult first = await provider.CloseAsync(await ActiveWindowIdAsync(provider), CancellationToken.None);
+            int closesAfterFirst = platform.CloseRequests;
+            bool keptForClicks = External.AskedOnCloseDialogs.Holds((nint)654, _ => true, _ => 600, _ => 0);
+
+            WindowCloseResult second = await provider.CloseAsync(await ActiveWindowIdAsync(provider), CancellationToken.None);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(first.ClosePrompted, Is.False);
+                Assert.That(first.ErrorCode, Is.EqualTo(WindowControlErrorCodes.WindowDialogOpen));
+                Assert.That(first.DialogOpenBefore, Is.False);
+                Assert.That(first.Dialog, Is.EqualTo((nint)0), "not told as the close's dialog");
+                Assert.That(External.AskedOnCloseDialogs.InsideDialog((nint)654), Is.EqualTo("42.7.4.228"));
+                Assert.That(keptForClicks, Is.True, "a click or a key into the window waits for the person's yes");
+                Assert.That(second.ClosePrompted, Is.False, "kept for the yes, but never the close's question");
+                Assert.That(second.ErrorCode, Is.EqualTo(WindowControlErrorCodes.WindowDialogOpen));
+                Assert.That(second.DialogOpenBefore, Is.True);
+                Assert.That(platform.CloseRequests, Is.EqualTo(closesAfterFirst), "nothing sent again");
+                Assert.That(platform.SystemCloseRequests, Is.Zero);
+            });
+        }
+        finally
+        {
+            External.AskedOnCloseDialogs.Forget((nint)654);
+        }
+    }
+
+    // SEG16 (RVS8 A-1): the same case, and then BAXY reads the dialog anew by another id (the application built it again,
+    // APPC3): at the reread before an input (StillAskingAsync) or at the read after an act in the window
+    // (WithProvokedDialogAsync). Neither read proves the close provoked it; kept again by that id, the window lost its
+    // mark, and a second close showing it said it as the close's question (close_prompted). It stays window_dialog_open.
+    // The adapter keeps by the window's process: here a window of this test's own, off the screen and never activated.
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task AnUnprovenDrawnDialogReadAnewIsStillNeverTheClosesQuestion(bool afterAnAct)
+    {
+        nint handle = CreateWindowEx(0x08000080, "STATIC", "BAXY SEG16 unproven", 0x90000000u, -31000, -31000, 400, 300,
+            0, 0, 0, 0);
+        Assert.That(handle, Is.Not.EqualTo((nint)0));
+        try
+        {
+            var platform = new OneWindowPlatform(new WindowIdentity(
+                handle, Environment.ProcessId, 12_000, "mspaint", DateTimeOffset.UnixEpoch, @"C:\Apps\Editor\editor.exe"))
+            {
+                CloseAnswer = CloseAnswer.Drawn,
+            };
+            var provider = new WindowsWindowControlProvider(
+                platform, new Applications.WindowsInstalledApplicationOpenProvider(), new LaunchProvenance());
+            InnerDialog shown = DrawnSaveQuestion;
+            int reads = 0;
+            provider.ReadInnerDialogsWith((_, _) => ValueTask.FromResult<IReadOnlyList<InnerDialog>?>(
+                reads++ == 0 ? null : platform.Drawing ? [shown] : []));
+            WindowCloseResult first = await provider.CloseAsync(await ActiveWindowIdAsync(provider), CancellationToken.None);
+
+            shown = DrawnSaveQuestion with { Id = "42.7.4.229" };
+            var visible = new External.WindowsVisibleControlAdapter(new AnewWorker(
+                "{\"ok\":true,\"dialogs\":[{\"id\":\"42.7.4.229\",\"title\":\"¿Quieres guardar tu trabajo?\",\"buttons\":"
+                + "[\"Guardar\",\"No guardar\",\"Cancelar\"],\"kinds\":[\"Text\",\"Button\"]}]}"), null, null)
+            {
+                ModalOver = window => window,
+            };
+            if (afterAnAct)
+                _ = ComputerUseSpeedTests.Pumped(() => visible.WithProvokedDialogAsync(
+                    External.ExternalJson.Success("input.visible.click",
+                        JsonDocument.Parse("""{"version":1,"label":"Guardar","surfaceChanged":true}""").RootElement.Clone(), true),
+                    handle, Environment.TickCount64 + External.WindowsVisibleControlAdapter.ProvokedDialogWaitMs).AsTask());
+            else
+                _ = ComputerUseSpeedTests.Pumped(() => visible.StillAskingAsync(handle, CancellationToken.None).AsTask());
+            string? keptAnew = External.AskedOnCloseDialogs.InsideDialog(handle);
+
+            WindowCloseResult second = await provider.CloseAsync(await ActiveWindowIdAsync(provider), CancellationToken.None);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(first.ErrorCode, Is.EqualTo(WindowControlErrorCodes.WindowDialogOpen));
+                Assert.That(keptAnew, Is.EqualTo("42.7.4.229"), "kept by the id read anew");
+                Assert.That(External.AskedOnCloseDialogs.InsideIsUnproven(handle), Is.True, "still never proven");
+                Assert.That(second.ClosePrompted, Is.False, "read anew, but never the close's question");
+                Assert.That(second.ErrorCode, Is.EqualTo(WindowControlErrorCodes.WindowDialogOpen));
+                Assert.That(platform.SystemCloseRequests, Is.Zero);
+            });
+        }
+        finally
+        {
+            External.AskedOnCloseDialogs.Forget(handle);
+            _ = DestroyWindow(handle);
+        }
+    }
+
+    // «innerdialogs» answers the one dialog a case says; anything else reads nothing.
+    private sealed class AnewWorker(string inner) : External.IUiaWorker
+    {
+        public ValueTask PrewarmAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+
+        public ValueTask<JsonDocument?> SendAsync(string commandJson, TimeSpan timeout, CancellationToken cancellationToken) =>
+            ValueTask.FromResult<JsonDocument?>(JsonDocument.Parse(
+                commandJson.Contains("\"cmd\":\"innerdialogs\"", StringComparison.Ordinal) ? inner : "{\"ok\":false}"));
+    }
+
+    [DllImport("user32.dll", EntryPoint = "CreateWindowExW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern nint CreateWindowEx(uint extendedStyle, string className, string title, uint style, int x, int y,
+        int width, int height, nint parent, nint menu, nint instance, nint parameter);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DestroyWindow(nint window);
+
+    // APPC3 (RVA1 A2-4): a second close of a window still showing the dialog it drew for BAXY's first close sends nothing
+    // (another WM_CLOSE and its system-menu fallback would dismiss the application's question) and tells that dialog again.
+    [Test]
+    public async Task ASecondCloseWithTheDrawnDialogStillShownSendsNothingAndTellsItAgain()
+    {
+        (OneWindowPlatform platform, WindowsWindowControlProvider provider, _) = DrawnDialogCase();
+        WindowCloseResult first = await provider.CloseAsync(await ActiveWindowIdAsync(provider), CancellationToken.None);
+        int closesAfterFirst = platform.CloseRequests;
+
+        WindowCloseResult second = await provider.CloseAsync(await ActiveWindowIdAsync(provider), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first.ClosePrompted, Is.True);
+            Assert.That(second.ClosePrompted, Is.True);
+            Assert.That(second.DialogButtons, Is.EqualTo(new[] { "Guardar", "No guardar", "Cancelar" }));
+            Assert.That(platform.CloseRequests, Is.EqualTo(closesAfterFirst), "no second WM_CLOSE");
+            Assert.That(platform.SystemCloseRequests, Is.Zero);
+            Assert.That(platform.Drawing, Is.True);
+        });
+        External.AskedOnCloseDialogs.Forget((nint)654);
+    }
+
+    // FIX167 (RVL34 A2): the window kept for the dialog it drew for BAXY's close is told as that close's question again only
+    // while it shows that same dialog (its id). The person answered it herself and later opened another modal of her own
+    // (properties, a resize): that one is no question of BAXY's close; it is said as the dialog it is (window_dialog_open,
+    // already open before), nothing is sent, and the window stays kept as before (a click into it still waits for the yes).
+    [Test]
+    public async Task ASecondCloseShowingAnotherDrawnDialogThanTheOneKeptIsNotToldAsTheClosesQuestion()
+    {
+        var platform = new OneWindowPlatform(new WindowIdentity(
+            (nint)654, 600, 12_000, "mspaint", DateTimeOffset.UnixEpoch, @"C:\Apps\Editor\editor.exe"))
+        {
+            CloseAnswer = CloseAnswer.Drawn,
+        };
+        var provider = new WindowsWindowControlProvider(
+            platform, new Applications.WindowsInstalledApplicationOpenProvider(), new LaunchProvenance());
+        var theirs = new InnerDialog("42.9.1", "Propiedades de imagen", ["Aceptar", "Cancelar"], "Cancelar");
+        bool otherAsks = false;
+        provider.ReadInnerDialogsWith((_, _) => ValueTask.FromResult<IReadOnlyList<InnerDialog>?>(
+            otherAsks ? [theirs] : platform.Drawing ? [DrawnSaveQuestion] : []));
+        WindowCloseResult first = await provider.CloseAsync(await ActiveWindowIdAsync(provider), CancellationToken.None);
+        int closesAfterFirst = platform.CloseRequests;
+        otherAsks = true;
+
+        WindowCloseResult second = await provider.CloseAsync(await ActiveWindowIdAsync(provider), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first.ClosePrompted, Is.True);
+            Assert.That(second.ClosePrompted, Is.False);
+            Assert.That(second.ErrorCode, Is.EqualTo(WindowControlErrorCodes.WindowDialogOpen));
+            Assert.That(second.DialogTitle, Is.EqualTo("Propiedades de imagen"));
+            Assert.That(second.DialogOpenBefore, Is.True);
+            Assert.That(second.Dialog, Is.EqualTo((nint)0));
+            Assert.That(External.AskedOnCloseDialogs.InsideDialog((nint)654), Is.EqualTo("42.7.4.228"),
+                "the window stays kept as before: a click into it still waits for the yes");
+            Assert.That(platform.CloseRequests, Is.EqualTo(closesAfterFirst), "nothing sent");
+            Assert.That(platform.SystemCloseRequests, Is.Zero);
+        });
+        External.AskedOnCloseDialogs.Forget((nint)654);
+    }
+
+    // APPC3 (RVA1 C1), APPC4 (N1): a close that ends at the first WM_CLOSE reads the drawn dialogs once, before it (7-14 ms
+    // at four levels with none), and never after.
+    [Test]
+    public async Task ACloseThatEndsAtOnceReadsOnlyOnceBeforeIt()
+    {
+        var platform = new OneWindowPlatform(new WindowIdentity(
+            (nint)654, 600, 12_000, "mspaint", DateTimeOffset.UnixEpoch, @"C:\Apps\Editor\editor.exe"));
+        var provider = new WindowsWindowControlProvider(
+            platform, new Applications.WindowsInstalledApplicationOpenProvider(), new LaunchProvenance());
+        int reads = 0;
+        provider.ReadInnerDialogsWith((_, _) => { reads++; return ValueTask.FromResult<IReadOnlyList<InnerDialog>?>([]); });
+
+        WindowCloseResult result = await provider.CloseAsync(await ActiveWindowIdAsync(provider), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Succeeded, Is.True);
+            Assert.That(reads, Is.EqualTo(1));
+        });
+    }
+    [Test]
+    public void TheWorkersDrawnDialogsAreReadByForm()
+    {
+        using JsonDocument read = JsonDocument.Parse("""
+            [{"id":"42.1","title":"¿Guardar?","buttons":["Guardar","No guardar","Cancelar"],"cancel":"Cancelar","focused":"Guardar"},
+             {"id":"42.2","title":"Sin botones","buttons":[]},
+             {"title":"Sin id","buttons":["Aceptar"]},
+             {"id":"42.3","title":"","buttons":["Aceptar"," "],"cancel":"Otro","focused":"Otro"}]
+            """);
+
+        IReadOnlyList<InnerDialog> dialogs = InnerDialog.Parse(read.RootElement);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(dialogs.Select(dialog => dialog.Id), Is.EqualTo(new[] { "42.1", "42.3" }));
+            Assert.That(dialogs[0].Cancel, Is.EqualTo("Cancelar"));
+            Assert.That(dialogs[1].Buttons, Is.EqualTo(new[] { "Aceptar" }));
+            Assert.That(dialogs[1].Cancel, Is.Null, "a cancel that is none of its buttons is none");
+            // SEG14 (RVS7 A-4): the focused button likewise.
+            Assert.That(dialogs[0].Focused, Is.EqualTo("Guardar"));
+            Assert.That(dialogs[1].Focused, Is.Null, "a focused one that is none of its buttons is none");
         });
     }
 
@@ -651,6 +1129,9 @@ public sealed class CloseWithoutAskingProvenanceTests
         Close,
         Dialog,
         Ignore,
+        // APPC2: the application asks in a dialog it draws inside its window (no window of its own), which the
+        // system-menu close dismisses (measured on Paint, 1 of 1).
+        Drawn,
     }
 
     private sealed class OneWindowPlatform(WindowIdentity window) : IWindowControlPlatform
@@ -675,8 +1156,11 @@ public sealed class CloseWithoutAskingProvenanceTests
         public bool Execute(WindowIdentity identity, WindowControlAction action) => false;
         public bool SetBounds(WindowIdentity identity, WindowBounds bounds) => false;
 
+        public int CloseRequests { get; private set; }
+
         public bool RequestClose(WindowIdentity identity)
         {
+            CloseRequests++;
             switch (CloseAnswer)
             {
                 case CloseAnswer.Close:
@@ -684,6 +1168,9 @@ public sealed class CloseWithoutAskingProvenanceTests
                     break;
                 case CloseAnswer.Dialog:
                     _asking = true;
+                    break;
+                case CloseAnswer.Drawn:
+                    Drawing = true;
                     break;
             }
 
@@ -693,8 +1180,12 @@ public sealed class CloseWithoutAskingProvenanceTests
         public bool RequestSystemClose(WindowIdentity identity)
         {
             SystemCloseRequests++;
+            Drawing = false;
             return true;
         }
+
+        // APPC2: whether the window draws its own dialog inside itself now.
+        public bool Drawing { get; set; }
 
         public bool CapturesMicrophone(WindowIdentity identity) => CapturingMicrophone;
 
@@ -709,6 +1200,22 @@ public sealed class CloseWithoutAskingProvenanceTests
 
         public IReadOnlyList<nint> OwnedDialogs(WindowIdentity identity) =>
             _asking ? [(nint)4_040] : [];
+
+        public string[] Buttons { get; init; } = [];
+        public nint ButtonsReadOf { get; private set; }
+
+        public IReadOnlyList<string> DialogButtons(nint dialog)
+        {
+            ButtonsReadOf = dialog;
+            return Buttons;
+        }
+
+        public string? CancelButton { get; init; }
+
+        public string? DialogCancel(nint dialog, IReadOnlyList<string> buttons) =>
+            buttons.FirstOrDefault(button => button == CancelButton);
+
+        public string? DialogTitle(nint dialog) => dialog == (nint)4_040 ? "Bloc de notas" : null;
 
         public ValueTask DelayAsync(TimeSpan delay, CancellationToken cancellationToken) => ValueTask.CompletedTask;
 

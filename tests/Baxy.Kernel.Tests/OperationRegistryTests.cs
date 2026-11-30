@@ -103,6 +103,9 @@ public sealed class OperationRegistryTests
     [TestCase("game.install.cancel", PolicyDecision.RequireConfirmation)]
     [TestCase("game.install.cancel.active", PolicyDecision.RequireConfirmation)]
     [TestCase("memory.forget", PolicyDecision.RequireConfirmation)]
+    // GUAM2 (MEM1, banco: «quita la memoria» → memory.session.clear borró lo recordado sin «sí» y dejó la memoria
+    // encendida, 4-5 de 15): erasing what BAXY remembers is the person's to confirm, whichever memory call erases it.
+    [TestCase("memory.session.clear", PolicyDecision.RequireConfirmation)]
     [TestCase("system.process.terminate.named", PolicyDecision.RequireConfirmation)]
     [TestCase("system.recyclebin.empty", PolicyDecision.RequireConfirmation)]
     [TestCase("window.close.all", PolicyDecision.RequireConfirmation)]

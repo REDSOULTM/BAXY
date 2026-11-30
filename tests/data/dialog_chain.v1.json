@@ -1,0 +1,162 @@
+{
+  "bypass": [
+    {
+      "type": "turn.decide",
+      "text": "cierra Word"
+    },
+    {
+      "type": "turn.continue",
+      "observation": "{\"status\":\"failed\",\"error\":\"close_prompted\",\"observed\":{\"version\":1,\"appId\":\"Word\",\"windows\":1,\"closedWindows\":0,\"processIds\":[],\"titles\":[],\"closePrompted\":true}}",
+      "final": false
+    },
+    {
+      "type": "turn.decide",
+      "text": "no lo guardes"
+    },
+    {
+      "type": "turn.continue",
+      "observation": "{\"status\":\"completed\",\"verification\":\"readback\",\"observed\":{\"version\":1,\"label\":\"No guardar\",\"surfaceChanged\":true,\"dialogClosed\":true,\"owner\":\"Carta - Word\",\"ownerOpen\":false}}",
+      "final": false
+    },
+    {
+      "type": "turn.decide",
+      "text": "gracias"
+    }
+  ],
+  "normal_direct": [
+    {
+      "type": "turn.decide",
+      "text": "cierra Word"
+    },
+    {
+      "type": "turn.continue",
+      "observation": "{\"status\":\"failed\",\"error\":\"close_prompted\",\"observed\":{\"version\":1,\"appId\":\"Word\",\"windows\":1,\"closedWindows\":0,\"processIds\":[],\"titles\":[],\"closePrompted\":true,\"stillOpen\":true,\"dialog\":{\"window\":\"Carta - Word\",\"title\":\"Microsoft Word\",\"buttons\":[\"Guardar\",\"No guardar\",\"Cancelar\"],\"cannotBeUndone\":[\"No guardar\"]}}}",
+      "final": false
+    },
+    {
+      "type": "turn.decide",
+      "text": "no, cancela",
+      "dialog": {
+        "window": "Carta - Word",
+        "appId": "Word",
+        "title": "Microsoft Word",
+        "buttons": [
+          "Guardar",
+          "No guardar",
+          "Cancelar"
+        ]
+      }
+    },
+    {
+      "type": "turn.continue",
+      "observation": "{\"status\":\"needs_confirmation\",\"next\":\"nothing ran: ask the person whether to do it; their answer goes in confirm_pending (answer yes, no or unclear); calling input_visible_click again before they answer is not their answer: it is a new call; «Cancelar» was not pressed: the application's own dialog is still open, waiting\",\"arguments\":{\"label\":\"Cancelar\",\"consequence\":null},\"effectStarted\":false,\"waiting\":\"input_visible_click waits for the person's yes and has not run\"}",
+      "final": true
+    },
+    {
+      "type": "turn.decide",
+      "text": "sí",
+      "pendingConfirmation": {
+        "operation": "input.visible.click",
+        "arguments": {
+          "label": "Cancelar",
+          "consequence": null
+        }
+      },
+      "dialog": {
+        "window": "Carta - Word",
+        "appId": "Word",
+        "title": "Microsoft Word",
+        "buttons": [
+          "Guardar",
+          "No guardar",
+          "Cancelar"
+        ]
+      }
+    },
+    {
+      "type": "turn.continue",
+      "observation": "{\"status\":\"completed\",\"verification\":\"readback\",\"observed\":{\"version\":1,\"label\":\"Cancelar\",\"surfaceChanged\":true,\"dialogClosed\":true,\"owner\":\"Carta - Word\",\"ownerOpen\":true}}",
+      "final": false
+    },
+    {
+      "type": "turn.decide",
+      "text": "gracias"
+    }
+  ],
+  "normal": [
+    {
+      "type": "turn.decide",
+      "text": "cierra Word"
+    },
+    {
+      "type": "turn.continue",
+      "observation": "{\"status\":\"needs_confirmation\",\"next\":\"nothing ran: ask the person whether to do it; their answer goes in confirm_pending (answer yes, no or unclear); calling app_close again before they answer is not their answer: it is a new call\",\"arguments\":{\"appId\":\"Word\"},\"effectStarted\":false,\"waiting\":\"app_close waits for the person's yes and has not run\"}",
+      "final": true
+    },
+    {
+      "type": "turn.decide",
+      "text": "sí",
+      "pendingConfirmation": {
+        "operation": "app.close",
+        "arguments": {
+          "appId": "Word"
+        }
+      }
+    },
+    {
+      "type": "turn.continue",
+      "observation": "{\"status\":\"failed\",\"error\":\"close_prompted\",\"observed\":{\"version\":1,\"appId\":\"Word\",\"windows\":1,\"closedWindows\":0,\"processIds\":[],\"titles\":[],\"closePrompted\":true,\"stillOpen\":true,\"dialog\":{\"window\":\"Carta - Word\",\"title\":\"Microsoft Word\",\"buttons\":[\"Guardar\",\"No guardar\",\"Cancelar\"],\"cannotBeUndone\":[\"No guardar\"]}}}",
+      "final": false
+    },
+    {
+      "type": "turn.decide",
+      "text": "no lo guardes",
+      "dialog": {
+        "window": "Carta - Word",
+        "appId": "Word",
+        "title": "Microsoft Word",
+        "buttons": [
+          "Guardar",
+          "No guardar",
+          "Cancelar"
+        ]
+      }
+    },
+    {
+      "type": "turn.continue",
+      "observation": "{\"status\":\"needs_confirmation\",\"next\":\"nothing ran: ask the person whether to do it; their answer goes in confirm_pending (answer yes, no or unclear); calling input_visible_click again before they answer is not their answer: it is a new call; «No guardar» was not pressed: the application's own dialog is still open, waiting\",\"arguments\":{\"label\":\"No guardar\",\"consequence\":null},\"effectStarted\":false,\"cannotBeUndone\":true,\"waiting\":\"input_visible_click waits for the person's yes and has not run\"}",
+      "final": true
+    },
+    {
+      "type": "turn.decide",
+      "text": "No guardar",
+      "pendingConfirmation": {
+        "operation": "input.visible.click",
+        "arguments": {
+          "label": "No guardar",
+          "consequence": null
+        },
+        "cannotBeUndone": true
+      },
+      "dialog": {
+        "window": "Carta - Word",
+        "appId": "Word",
+        "title": "Microsoft Word",
+        "buttons": [
+          "Guardar",
+          "No guardar",
+          "Cancelar"
+        ]
+      }
+    },
+    {
+      "type": "turn.continue",
+      "observation": "{\"status\":\"completed\",\"verification\":\"readback\",\"observed\":{\"version\":1,\"label\":\"No guardar\",\"surfaceChanged\":true,\"dialogClosed\":true,\"owner\":\"Carta - Word\",\"ownerOpen\":false}}",
+      "final": false
+    },
+    {
+      "type": "turn.decide",
+      "text": "gracias"
+    }
+  ]
+}

@@ -154,7 +154,7 @@ public sealed class ForegroundLeaseTests
         bool afterUnplugged = detector.PressHeld(AllHeld, attached: static device => true, laterMs: 0);
         detector.Observe(PersonMouse(0x0004, device: 0), PersonKeyHeader, Environment.TickCount);
         bool injectedRecent = detector.PressHeld(AllHeld, attached: static device => false,
-            laterMs: WindowsUserInputPause.InjectedPressStaleMs - 1);
+            laterMs: WindowsUserInputPause.InjectedPressStaleMs - BeforeTheCeilingMs);
         bool injectedStale = detector.PressHeld(AllHeld, attached: static device => true,
             laterMs: WindowsUserInputPause.InjectedPressStaleMs);
         bool afterStale = detector.PressHeld(AllHeld, attached: static device => true, laterMs: 0);
@@ -173,6 +173,11 @@ public sealed class ForegroundLeaseTests
         });
     }
 
+    // I159 (18-11): the press is asked about well before its ceiling, not 1 ms before it. The age is measured with the real
+    // clock (Environment.TickCount64), which moves on between the press and the question: with Windows' timer at 1 ms, as
+    // a browser or a player sets it, «1 ms before» was already the ceiling in 3 runs of 5 and the test said the press was lost.
+    private const long BeforeTheCeilingMs = 5_000;
+
     // REM6 (REV15 C-1, reopening REV13 D-2): rem5 kept a press with no device held past the ceiling once any sign of a
     // hand came after it (a move, another key, the cursor moved): a release lost in a software KVM or a remote tool,
     // then someone moving the mouse or eye control moving the cursor, held every act of BAXY back for good, and who has
@@ -188,7 +193,7 @@ public sealed class ForegroundLeaseTests
             detector.Observe(PersonMouse(0x0001, device: 0), PersonKeyHeader, Environment.TickCount);
             after(detector);
             Func<int, bool> held = heldNow ?? (static key => true);
-            return (detector.PressHeld(held, attached: static device => true, laterMs: Stale - 1),
+            return (detector.PressHeld(held, attached: static device => true, laterMs: Stale - BeforeTheCeilingMs),
                 detector.PressHeld(held, attached: static device => true, laterMs: Stale));
         }
 

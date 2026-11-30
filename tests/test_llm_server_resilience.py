@@ -91,6 +91,23 @@ def test_a_spent_budget_ends_the_request_instead_of_the_retry(monkeypatch) -> No
     assert len(calls) == 1
 
 
+def test_a_question_apart_that_spent_the_window_leaves_the_next_decision_a_new_one(monkeypatch) -> None:
+    # APP13 (VIVO16): the save of the slot took the request's whole window, the question found the budget spent
+    # (TimeoutError) and the decision that reads the held call would have found none. new_window gives it back, within the
+    # request's ceiling.
+    calls: list = []
+    server = _server(monkeypatch, [REPLY], calls, [])
+    monkeypatch.setattr(server, "wait_ready", lambda timeout: None)
+    server.deadline = time.monotonic() - 1
+    with pytest.raises(TimeoutError):
+        server.ask_apart({"messages": []})
+    assert calls == []
+    server.new_window()
+    assert server.deadline - time.monotonic() > server.REQUEST_SECONDS - 1
+    server.chat({"messages": []})
+    assert len(calls) == 1
+
+
 class _Process:
     def __init__(self, *args, **kwargs) -> None:
         kwargs["stdout"].write("run 2\n")

@@ -41,11 +41,16 @@
    "SET_FOR_LATER",
    "COMPLETED_OUTCOMES",
    "ALREADY_OPEN",
+   "OPENED_COVERED",
+   "HELD_TITLE",
    "SAME_WINDOW",
    "AFTER_VIEW",
    "REREAD",
    "OTHER_TEXT",
    "WINDOW_NOT_FOUND",
+   "SOUND_WITHOUT_CONTROLS",
+   "MIXER_NOT_READ",
+   "MIXER_NOTHING",
    "PART_TAIL",
    "EMPTY",
    "EMPTY_TEXT",
@@ -61,6 +66,7 @@
    "NOT_SEARCHED_ELSEWHERE",
    "SEARCH_CUT",
    "LEFT_NAME_REFUSED",
+   "RECALLED_SENT_REFUSED",
    "EXIT_UNNAMED_REFUSED",
    "POWER_UNNAMED_REFUSED",
    "ENTITY_LOOKUP",
@@ -104,6 +110,7 @@
    "SAME_CALL_REFUSED",
    "FLIP_REFUSED",
    "UNCHANGED_REFUSED",
+   "EFFECT_DONE_REFUSED",
    "LOOK_CLICK_REFUSED",
    "CLOSE_REFUSED",
    "UNOPENED_REFUSED",
@@ -111,6 +118,10 @@
    "FILE_UNSAID_REFUSED",
    "PLACE_UNSAID_REFUSED",
    "APP_UNSAID_REFUSED",
+   "APP_LONGER_REFUSED",
+   "APP_UNCHECKED_REFUSED",
+   "APP_NAME_SYSTEM",
+   "APP_NAME_NOTE",
    "APP_UNCLOSED_REFUSED",
    "PROCESS_UNSAID_REFUSED",
    "POWER_AGAIN_SYSTEM",
@@ -143,11 +154,18 @@
    "REREAD_NOTE",
    "CHECK_NOTE",
    "CHECK_FACT",
+   "NUMBER_NOTE",
+   "NUMBER_LEVEL_NOTE",
+   "PLACE_NOTE",
    "SERVER_ERROR_NOTE",
    "DATE_NOTE",
    "RATE_NOTE",
    "OPEN_PAGE_NOTE",
+   "SOURCE_NOTE",
    "UNDONE_NOTE",
+   "ACT_NOTE",
+   "ACT_ASK_NOTE",
+   "ACT_NONE_NOTE",
    "STATE_NOTE",
    "MEMORY_READ_NOTE",
    "DENIAL_NOTE",
@@ -176,7 +194,25 @@
    "ROUTINE_THERE_WORDS",
    "ROUTINE_THERE_TOOL",
    "MODEL_IN_USE_FACT",
-   "MODEL_IN_USE_WHERE"
+   "MODEL_IN_USE_WHERE",
+   "DIALOG_NOTE",
+   "DIALOG_WINDOW_WAITING",
+   "DIALOG_WINDOW_CLOSED",
+   "DIALOG_PRESS",
+   "DIALOG_UNDONE",
+   "DIALOG_CANCEL",
+   "DIALOG_PRESSED_NOTE",
+   "DIALOG_CANCELLED_NOTE",
+   "DIALOG_OWNER_OPEN",
+   "DIALOG_OWNER_GONE",
+   "DIALOG_CLOSE_AGAIN_REFUSED",
+   "UNNAMED_YES_NOTE",
+   "UNNAMED_YES_WHAT_ES",
+   "UNNAMED_YES_HOW_ES",
+   "UNNAMED_YES_ES",
+   "NOT_NAMED_YES_REFUSED",
+   "NOT_LABEL_SAID_REFUSED",
+   "DIALOG_BUTTONS_UNREAD"
   ],
   "answer_check": [
    "UNCHECKED_UPDATE",
@@ -371,6 +407,14 @@
    "; it was already open before this call, which did not open it"
   ],
   [
+   "; la abrió esta llamada (no estaba abierta antes), pero la tapa otra ventana{held}: no está al frente",
+   "; this call opened it (it was not open before), but it is covered by another window{held}: it is not in front"
+  ],
+  [
+   ", «{title}»",
+   ", “{title}”"
+  ],
+  [
    "; la ventana no cambió",
    "; the window did not change"
   ],
@@ -393,6 +437,18 @@
   [
    "; la ventana pedida no existe: no se buscó ningún campo en ella",
    "; the window asked for does not exist: no field was looked for in it"
+  ],
+  [
+   "suena en {apps}, que no publica controles de medios: esta llamada no puede pausarlo, reanudarlo ni pasarlo; no se pulsó nada",
+   "sound plays in {apps}, which publishes no media controls: this call cannot pause, resume or skip it; nothing was pressed"
+  ],
+  [
+   "; no se leyó qué suena",
+   "; what sounds was not read"
+  ],
+  [
+   "; se leyó qué suena en la salida predeterminada: no suena nada",
+   "; what sounds on the default output was read: nothing sounds"
   ],
   [
    "; lo demás no se leyó: un «no está» vale sólo para lo leído",
@@ -465,6 +521,10 @@
   [
    "no se ejecutó: la búsqueda dejaba fuera el nombre que dijo la persona",
    "not run: the search left out the name the person said"
+  ],
+  [
+   "no se ejecutó: llevaba un nombre que dio la memoria de la persona",
+   "not run: it carried a name from the person's memory"
   ],
   [
    " What something with a name of its own is (an app, brand, company, game, person, work or place), who made or founded it, or where its name comes from, is not a definition you know for sure: look it up and answer from the results (examples: «¿qué es Twitch?», «¿quién creó Pokémon?»).",
@@ -605,6 +665,10 @@
   [
    "no se ejecutó: la misma llamada ya había vuelto sin cambios en este turno",
    "not run: the same call had already come back without changes in this turn"
+  ],
+  [
+   "no se ejecutó: BAXY no repite en el mismo turno la misma llamada con los mismos argumentos; la anterior acabó «{ended}» y lo que hay es lo que hizo ella (veces en este turno: {n})",
+   "not run: BAXY does not repeat in the same turn the same call with the same arguments; the earlier one ended «{ended}» and what there is is what it did (times in this turn: {n})"
   ],
   [
    "no se ejecutó: la misma mirada y el mismo clic ya iban 2 veces",
@@ -751,6 +815,14 @@
    "[Internal note, not written by the person: your answer has not been said yet and does not match the results. {facts} Write your answer to the person again telling only what the results show.]"
   ],
   [
+   "[Nota interna, no la escribió la persona: tu respuesta todavía no se dijo y da cifras que no están en lo que leíste. {facts} Una cifra que no leíste no se da como un dato: quítala, o di que no la leíste. Escribe de nuevo tu respuesta a la persona con lo demás tal como lo muestran los resultados.]",
+   "[Internal note, not written by the person: your answer has not been said yet and gives figures that are not in what you read. {facts} A figure you did not read is not given as a fact: take it out, or say you did not read it. Write your answer to the person again with the rest as the results show it.]"
+  ],
+  [
+   "[Nota interna, no la escribió la persona: tu respuesta todavía no se dijo y da cifras que no están en lo que leíste. {facts} Una cifra que no leíste no se da como un dato: quítala, o di que no la leíste. Escribe de nuevo tu respuesta a la persona contando sólo lo que muestran los resultados.]",
+   "[Internal note, not written by the person: your answer has not been said yet and gives figures that are not in what you read. {facts} A figure you did not read is not given as a fact: take it out, or say you did not read it. Write your answer to the person again telling only what the results show.]"
+  ],
+  [
    "Dice «{said}», pero {fact}.",
    "It says «{said}», but {fact}."
   ],
@@ -769,6 +841,10 @@
   [
    "[Nota interna, no la escribió la persona: tu respuesta todavía no se dijo. La persona dijo: «{request}». {facts} Haz lo que la persona dijo, ni más ni menos: si dijo que la abrieras, {how}; si no lo dijo, responde igual.]",
    "[Internal note, not written by the person: your answer has not been said yet. The person said: «{request}». {facts} Do what the person said, no more and no less: if they said to open it, {how}; if they did not say it, answer the same.]"
+  ],
+  [
+   "[Nota interna, no la escribió la persona: tu respuesta todavía no se dijo. En este turno no se ha consultado ninguna fuente: no corrió ninguna herramienta, y lo que dice sale sólo de lo que ya sabías. Haz lo que la persona dijo, ni más ni menos: si te pidió buscar algo, o un dato del mundo que no sabes de cierto, búscalo con {search} y responde con lo que diga; si no, responde igual.]",
+   "[Internal note, not written by the person: your answer has not been said yet. No source has been consulted in this turn: no tool ran, and what it says comes only from what you already knew. Do what the person said, no more and no less: if they asked you to look something up, or for a fact of the world you do not know for sure, look it up with {search} and answer with what it says; if not, answer the same.]"
   ],
   [
    "[Nota interna, no la escribió la persona: tu respuesta todavía no se dijo y cuenta como hecho algo que ninguna llamada hizo. {facts} Si la persona lo pidió, hazlo ahora con su herramienta y cuenta lo que diga su resultado; si no, responde de nuevo contando sólo lo que se hizo.]",
@@ -987,8 +1063,16 @@
    "none"
   ],
   [
-   "{0} {1}; los campos que terminan en Utc van en UTC; turno nuevo: aún no se ejecutó ninguna herramienta en este turno{2}; llamadas a herramientas en esta sesión: {3}]",
-   "{0} {1}; fields ending in Utc are in UTC; new turn: no tool has been run in this turn yet{2}; tool calls in this session: {3}]"
+   "{0} {1}; los campos que terminan en Utc van en UTC; turno nuevo: aún no se ejecutó ninguna herramienta en este turno{2}; llamadas a herramientas en esta sesión: {3}{4}]",
+   "{0} {1}; fields ending in Utc are in UTC; new turn: no tool has been run in this turn yet{2}; tool calls in this session: {3}{4}]"
+  ],
+  [
+   "; perfil de herramientas que corre en este arranque: {profile}; la persona eligió {factory} y este arranque ya lo intentó, pero no cupo en la tarjeta gráfica; cada arranque nuevo del modelo lo vuelve a intentar, y en este arranque nada más lo intenta si no se elige otra vez en Ajustes → Herramientas",
+   "; tool profile running at this start: {profile}; the person chose {factory} and this start already tried it, but it did not fit in the graphics card; each new start of the model tries it again, and at this start nothing more tries it unless it is chosen again in Settings → Tools"
+  ],
+  [
+   "; perfil de herramientas que corre en este arranque: {profile}; la persona eligió {factory} y este arranque ya lo intentó, pero no cupo en la tarjeta gráfica; cada arranque nuevo del modelo lo vuelve a intentar, y en este arranque nada más lo intenta si no se llama otra vez a {call} o se elige en Ajustes → Herramientas",
+   "; tool profile running at this start: {profile}; the person chose {factory} and this start already tried it, but it did not fit in the graphics card; each new start of the model tries it again, and at this start nothing more tries it unless {call} is called again or it is chosen in Settings → Tools"
   ],
   [
    "la alarma",
@@ -1069,6 +1153,10 @@
   [
    "{0} ×{1} con los mismos argumentos → {2}",
    "{0} ×{1} with the same arguments → {2}"
+  ],
+  [
+   "{0} ×{1} con los mismos argumentos → {2}; fueron {1} llamadas y cada una actuó: {1} veces, no una",
+   "{0} ×{1} with the same arguments → {2}; they were {1} calls and each one acted: {1} times, not once"
   ],
   [
    "la dirección era la que muestra una página de resultados con «›»",
@@ -1263,8 +1351,12 @@
    "; in this turn nothing read it"
   ],
   [
-   "ese número no está en los resultados: ",
-   "that number is not in the results: "
+   "«{0}» no está en los resultados: ",
+   "\"{0}\" is not in the results: "
+  ],
+  [
+   "ninguna llamada de este turno leyó el volumen: la llamada de volumen falló",
+   "no call in this turn read the volume: the volume call failed"
   ],
   [
    "estaba en pausa y ahora suena; en este turno nada se pausó",
@@ -1397,6 +1489,14 @@
   [
    "la persona pregunta si lo hiciste ({0}) y en esta sesión ninguna llamada completada lo hizo",
    "the person asks whether you did it ({0}) and in this session none of the completed calls did it"
+  ],
+  [
+   "[Nota interna, no la escribió la persona: tu respuesta todavía no se dijo. {facts} Que ese lugar muestre, contenga o no devuelva lo pedido no se leyó: no lo digas, ni lo des por visto. Escríbela de nuevo, hablándole de tú a la persona, con lo que sí se leyó (lo que mostró la ventana, lo que devolvieron tus otras herramientas) y di que lo que hay allí de eso no se llegó a ver.]",
+   "[Internal note, not written by the person: your answer has not been said yet. {facts} Whether that place shows, contains or does not return what was asked was not read: do not say it, nor take it as seen. Write it again, speaking to the person as \"you\", with what was read (what the window showed, what your other tools returned) and say that what is there of that was not seen.]"
+  ],
+  [
+   "{0} sólo pidió «{1}» de «{2}», y nada comprobó que se mostrara; la lectura de la ventana que se hizo después no contiene «{2}»: de lo que ese lugar tiene o no tiene con ese nombre, y de si lo muestra, no se leyó nada",
+   "{0} only asked for «{1}» of «{2}», and nothing checked that it was shown; the reading of the window made afterwards does not contain «{2}»: of what that place has or lacks under that name, and whether it shows it, nothing was read"
   ],
   [
    "{0}: pidió ese lugar, pero nada comprobó que se viera",
@@ -1647,8 +1747,24 @@
    "no result of this conversation shows that figure and the person did not say it"
   ],
   [
+   "Lees lo que una persona le pidió a un asistente de voz de Windows. Contesta sólo con el nombre de la aplicación que pide abrir, tal como lo dijo, completo y sin otras palabras.",
+   "You read what a person asked a Windows voice assistant. Answer only with the name of the application they ask to open, as they said it, whole and with no other words."
+  ],
+  [
+   "La persona dijo: «{said}»\n¿Qué aplicación pide abrir? Escribe su nombre completo tal como lo dijo, sin artículos, verbos ni otras palabras de la frase.",
+   "The person said: «{said}»\nWhich application do they ask to open? Write its whole name as they said it, with no articles, verbs or other words of the sentence."
+  ],
+  [
    "no se ejecutó: abría una aplicación que nadie nombró",
    "not run: it would have opened an application nobody named"
+  ],
+  [
+   "no se ejecutó: el nombre que dijo la persona tiene palabras que el de la aplicación no tiene",
+   "not run: the name the person said has words the application's has not"
+  ],
+  [
+   "no se ejecutó: no se pudo comprobar el nombre que dijo la persona",
+   "not run: the name the person said could not be checked"
   ],
   [
    "no se ejecutó: cerraba una aplicación que nadie nombró",
@@ -1707,8 +1823,8 @@
    "not run: it would have rung on other days than the ones said"
   ],
   [
-   "Examples:\n«los sábados y domingos a las seis y cuarto de la tarde avísame diciendo ya es hora de salir a correr» → {\"k\":\"time\",\"h\":\"18\",\"m\":\"15\",\"r\":\"days\",\"d\":\"sat sun\",\"t\":\"ya es hora de salir a correr\",\"x\":\"answer\"}\n«cuando yo diga llegó la visita quiero que pauses la música» → {\"k\":\"word\",\"p\":\"llegó la visita\",\"t\":\"pauses la música\",\"x\":\"answer\"}\nKnown text «arriba dormilón», last words «que digas eso mismo pero a las siete» → {\"h\":\"7\",\"x\":\"answer\"}\nBAXY asked «¿La guardo?», last words «de acuerdo, así me sirve» → {\"x\":\"yes\"}",
-   "Examples:\n«on saturdays and sundays at a quarter past six in the evening remind me by saying it is time to go for a run» → {\"k\":\"time\",\"h\":\"18\",\"m\":\"15\",\"r\":\"days\",\"d\":\"sat sun\",\"t\":\"it is time to go for a run\",\"x\":\"answer\"}\n«when I say the visit is here I want you to pause the music» → {\"k\":\"word\",\"p\":\"the visit is here\",\"t\":\"pause the music\",\"x\":\"answer\"}\nKnown text «rise and shine», last words «say that same thing but at seven» → {\"h\":\"7\",\"x\":\"answer\"}\nBAXY asked «Shall I save it?», last words «all right, that works for me» → {\"x\":\"yes\"}"
+   "Examples:\n«los sábados y domingos a las seis y cuarto de la tarde avísame diciendo ya es hora de salir a correr» → {\"k\":\"time\",\"h\":\"18\",\"m\":\"15\",\"r\":\"days\",\"d\":\"sat sun\",\"t\":\"ya es hora de salir a correr\",\"x\":\"answer\"}\n«cuando yo diga llegó la visita quiero que pauses la música» → {\"k\":\"word\",\"p\":\"llegó la visita\",\"t\":\"pauses la música\",\"x\":\"answer\"}\n«desde el jueves todos los días a las nueve dime buenos días» → {\"k\":\"time\",\"h\":\"9\",\"r\":\"daily\",\"s\":\"thu\",\"t\":\"buenos días\",\"x\":\"answer\"}\nKnown text «arriba dormilón», last words «que digas eso mismo pero a las siete» → {\"h\":\"7\",\"x\":\"answer\"}\nBAXY asked «¿La guardo?», last words «de acuerdo, así me sirve» → {\"x\":\"yes\"}",
+   "Examples:\n«on saturdays and sundays at a quarter past six in the evening remind me by saying it is time to go for a run» → {\"k\":\"time\",\"h\":\"18\",\"m\":\"15\",\"r\":\"days\",\"d\":\"sat sun\",\"t\":\"it is time to go for a run\",\"x\":\"answer\"}\n«when I say the visit is here I want you to pause the music» → {\"k\":\"word\",\"p\":\"the visit is here\",\"t\":\"pause the music\",\"x\":\"answer\"}\n«from Thursday every day at nine tell me good morning» → {\"k\":\"time\",\"h\":\"9\",\"r\":\"daily\",\"s\":\"thu\",\"t\":\"good morning\",\"x\":\"answer\"}\nKnown text «rise and shine», last words «say that same thing but at seven» → {\"h\":\"7\",\"x\":\"answer\"}\nBAXY asked «Shall I save it?», last words «all right, that works for me» → {\"x\":\"yes\"}"
   ],
   [
    "; cuando suene dará un timbre y BAXY dirá «{words}»; se repite {every}",
@@ -1789,6 +1905,110 @@
   [
    " Lo último que corrió: {call} ({states}).",
    " The last thing that ran: {call} ({states})."
+  ],
+  [
+   "[Nota interna, no la escribió la persona: {window} sigue abierta con su propio cuadro esperando respuesta. Botones: {buttons}{press}{undone}{cancel}.]",
+   "[Internal note, not written by the person: {window} is still open with its own dialog waiting for an answer. Buttons: {buttons}{press}{undone}{cancel}.]"
+  ],
+  [
+   "la ventana de dialogWaiting.window",
+   "the window in dialogWaiting.window"
+  ],
+  [
+   "la ventana de «{app}»",
+   "the window of «{app}»"
+  ],
+  [
+   "; cada uno se pulsa con {click} y su label",
+   "; each one is pressed with {click} and its label"
+  ],
+  [
+   "; «{undone}» sigue con el cierre y no se puede deshacer",
+   "; «{undone}» goes on with the close and cannot be undone"
+  ],
+  [
+   "; «{cancel}» cancela el cierre",
+   "; «{cancel}» cancels the close"
+  ],
+  [
+   "[Nota interna, no la escribió la persona: se pulsó «{label}»; el cuadro ya no está; la ventana de owner {fate}.]",
+   "[Internal note, not written by the person: «{label}» was pressed; the dialog is gone; the window in owner {fate}.]"
+  ],
+  [
+   "[Nota interna, no la escribió la persona: se pulsó «{label}» en el cuadro del cierre: el cierre de la ventana de owner quedó cancelado; esa ventana sigue abierta. El cuadro, que el resultado anterior daba esperando respuesta, ya no está.]",
+   "[Internal note, not written by the person: «{label}» was pressed in the dialog of the close: the close of the window in owner was cancelled; that window is still open. The dialog, which the previous result gave as waiting for an answer, is gone.]"
+  ],
+  [
+   "sigue abierta",
+   "is still open"
+  ],
+  [
+   "ya no está abierta",
+   "is no longer open"
+  ],
+  [
+   "no se envió: ese cierre ya espera en el cuadro de la aplicación",
+   "not sent: that close is already waiting at the application's dialog"
+  ],
+  [
+   "[Espera el sí de la persona: {wire} {shown}. Lo que acaba de decir no vale como sí a esa pulsación: {what} y {why}. No se pulsó nada y sigue esperando; {how}.]",
+   "[Waits for the person's yes: {wire} {shown}. What they just said does not count as a yes to that press: {what} and {why}. Nothing was pressed and it is still waiting; {how}.]"
+  ],
+  [
+   "no se puede deshacer",
+   "it cannot be undone"
+  ],
+  [
+   "contesta al propio cuadro de la aplicación",
+   "it answers the application's own dialog"
+  ],
+  [
+   "«{label}» no se pulsó y el cuadro de la aplicación sigue abierto, esperando",
+   "«{label}» was not pressed and the application's dialog is still open, waiting"
+  ],
+  [
+   "tu pregunta no nombró «{label}» tal cual",
+   "your question did not name «{label}» as written"
+  ],
+  [
+   "tu pregunta nombró también «{other}», otro botón del mismo cuadro",
+   "your question also named «{other}», another button of the same dialog"
+  ],
+  [
+   "su respuesta no fue «{label}» tal cual",
+   "their answer was not «{label}» itself"
+  ],
+  [
+   "su respuesta es «{other}», otro botón del mismo cuadro",
+   "their answer is «{other}», another button of the same dialog"
+  ],
+  [
+   "no se ejecutó: el sí no fue a una pregunta que nombrara «{label}»",
+   "not run: the yes was not to a question that named «{label}»"
+  ],
+  [
+   "no se ejecutó: la persona no dijo «{label}»",
+   "not run: the person did not say «{label}»"
+  ],
+  [
+   "no leídos",
+   "not read"
+  ],
+  [
+   "[Nota interna, no la escribió la persona: tu respuesta todavía no se dijo. Dice: «{said}», como algo que haces ahora. Operaciones de este turno: ninguna; nada de eso se hizo (lo haría {tool}, y no se llamó). Ahora no puedes usar herramientas: no lo des por hecho, ni con otras palabras. Pregúntale a la persona en una frase corta si quiere que lo hagas.]",
+   "[Internal note, not written by the person: your answer has not been said yet. It says: «{said}», as something you do now. Operations of this turn: none; nothing of that was done (it would be done by {tool}, and it was not called). Now you cannot use tools: do not give it as done, not in other words either. Ask the person in one short sentence whether they want you to do it.]"
+  ],
+  [
+   "[Nota interna, no la escribió la persona: tu respuesta todavía no se dijo y vuelve a contar como hecho ahora algo que no se hizo: «{said}». En este turno no corrió ninguna operación. No hagas nada todavía: pregúntale en una frase corta qué quiere exactamente.]",
+   "[Internal note, not written by the person: your answer has not been said yet and again tells as done now something that was not done: «{said}». In this turn no operation ran. Do nothing yet: ask them in one short sentence what exactly they want.]"
+  ],
+  [
+   "una llamada como {0}",
+   "a call such as {0}"
+  ],
+  [
+   "[Nota interna, no la escribió la persona: tu respuesta todavía no se dijo. Dice: «{said}», como algo que haces ahora. Operaciones de este turno: ninguna; nada de eso se hizo. Ahora no puedes usar herramientas: no lo des por hecho, ni con otras palabras. Pregúntale a la persona en una frase corta qué quiere.]",
+   "[Internal note, not written by the person: your answer has not been said yet. It says: «{said}», as something you do now. Operations of this turn: none; nothing of that was done. Now you cannot use tools: do not give it as done, not in other words either. Ask the person in one short sentence what they want.]"
   ]
  ]
 }

@@ -19,7 +19,7 @@ internal sealed class CoreProcessClient : IAsyncDisposable
     private static readonly TimeSpan ExitCodeWait = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan DefaultResponseReconciliationTimeout =
         TimeSpan.FromSeconds(70);
-    private static readonly OperationDescriptor[] RequiredInteractiveOperations =
+    internal static readonly OperationDescriptor[] RequiredInteractiveOperations =
         ProductCatalog.ToolDescriptors
             .Select(static descriptor =>
                 ProductCatalog.CreateToolDescriptor(new OperationDefinition(descriptor)))
@@ -59,10 +59,26 @@ internal sealed class CoreProcessClient : IAsyncDisposable
 
     public GameCatalogSnapshot? GameCatalog => _gameCatalog;
 
-    public async Task StartAsync(TimeSpan handshakeTimeout, CancellationToken cancellationToken)
+    // ARR3C: another executable (with its arguments) in place of baxy-core.exe, so a test starts a core that is slow or ends.
+    internal string? ExecutableForTests { get; init; }
+
+    internal IReadOnlyList<string>? ArgumentsForTests { get; init; }
+
+    /// <summary>
+    /// Starts the core and waits for its hello. ARR3C: a core still alive is waited for up to
+    /// <paramref name="handshakeTimeout"/>; once <paramref name="lateAfter"/> passes without its hello,
+    /// <paramref name="late"/> is told (once) that it takes longer than usual. A core that ends before its hello fails
+    /// the start when it ends (its exit and the channel's end fail the hello), whatever the budget left.
+    /// </summary>
+    public async Task StartAsync(
+        TimeSpan lateAfter,
+        TimeSpan handshakeTimeout,
+        Action? late,
+        CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(handshakeTimeout, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(lateAfter, TimeSpan.Zero);
 
         await _lifecycleLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -72,37 +88,33 @@ internal sealed class CoreProcessClient : IAsyncDisposable
                 throw new InvalidOperationException("El cliente del core ya fue iniciado.");
             }
 
-            var executable = ResolveCoreExecutable();
+            var executable = ExecutableForTests ?? ResolveCoreExecutable();
             var sidecar = LocalJsonlSidecarProcess.Start(new LocalJsonlSidecarDefinition(
                 "core",
                 executable,
                 Path.GetDirectoryName(executable)!,
+                ArgumentsForTests,
                 drainStandardError: false,
                 childrenOutside: true));
             Process process = sidecar.Process;
             _process = process;
             _sidecar = sidecar;
-            process.Exited += OnProcessExited;
             _pumpCancellation = new CancellationTokenSource();
             _helloCompletion = new TaskCompletionSource<ProtocolHello>(TaskCreationOptions.RunContinuationsAsynchronously);
             _started = true;
+            // ARR3D (R1): what OnProcessExited reads is set before it can run; a core that ended before this line is seen too.
+            process.Exited += OnProcessExited;
+            if (process.HasExited)
+            {
+                OnProcessExited(process, EventArgs.Empty);
+            }
+
             _stdoutPump = PumpStandardOutputAsync(process, _pumpCancellation.Token);
             _stderrPump = PumpStandardErrorAsync(process, _pumpCancellation.Token);
 
-            using var timeoutCancellation = new CancellationTokenSource(handshakeTimeout);
-            using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(
-                cancellationToken,
-                timeoutCancellation.Token);
-            ProtocolHello hello;
-            try
-            {
-                hello = await _helloCompletion.Task.WaitAsync(linkedCancellation.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (
-                timeoutCancellation.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-            {
-                throw new TimeoutException("El core no emitió el saludo local a tiempo.");
-            }
+            ProtocolHello hello = await AwaitHelloAsync(
+                _helloCompletion.Task, process, lateAfter, handshakeTimeout, late, cancellationToken)
+                .ConfigureAwait(false);
 
             if (hello.Pid != process.Id)
             {
@@ -155,6 +167,51 @@ internal sealed class CoreProcessClient : IAsyncDisposable
         finally
         {
             _lifecycleLock.Release();
+        }
+    }
+
+    // ARR3B (1650, 4 cores, HDD): beside the view and the mind, a healthy hello took up to 8.8 s and one start in three
+    // more than 10 s, with the core alive and waiting; killing it there and relaunching it cost 30-60 s more. A live core
+    // is waited for; the hello task fails at once if it ends (OnProcessExited, the end of its channel).
+    private static async Task<ProtocolHello> AwaitHelloAsync(
+        Task<ProtocolHello> hello,
+        Process process,
+        TimeSpan lateAfter,
+        TimeSpan budget,
+        Action? late,
+        CancellationToken cancellationToken)
+    {
+        long started = Stopwatch.GetTimestamp();
+        if (lateAfter < budget)
+        {
+            try
+            {
+                return await hello.WaitAsync(lateAfter, cancellationToken).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                // A hello that came at the very instant the usual time ended is taken by the wait below.
+                if (!hello.IsCompleted && !process.HasExited)
+                {
+                    late?.Invoke();
+                }
+            }
+        }
+
+        TimeSpan left = budget - Stopwatch.GetElapsedTime(started);
+        try
+        {
+            return await hello.WaitAsync(left > TimeSpan.Zero ? left : TimeSpan.Zero, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            if (hello.IsCompleted)
+            {
+                return await hello.ConfigureAwait(false);
+            }
+
+            throw new TimeoutException("El core no emitió el saludo local a tiempo.");
         }
     }
 

@@ -141,7 +141,10 @@ public sealed class WindowsInstalledApplicationOpenProvider :
                     ? ApplicationOpenErrorCodes.ApplicationAmbiguous
                     : ApplicationOpenErrorCodes.ApplicationNotFound,
                 candidates: resolution.Candidates,
-                nameHolder: resolution.NameHolder);
+                nameHolder: resolution.NameHolder,
+                applicationsSearched: resolution.Ambiguous ? null : catalog.Count,
+                catalogAgeSeconds: resolution.Ambiguous ? null : CatalogAgeSeconds(),
+                withEveryWord: resolution.WithEveryWord);
         }
 
         InstalledApplicationEntry entry = resolution.Entry;
@@ -149,7 +152,8 @@ public sealed class WindowsInstalledApplicationOpenProvider :
         // executable its shortcut launches); without one nothing is launched, since no window could be verified.
         if (!_platform.IdentifiesWindows(entry))
         {
-            return Failure(request, entry.Name, ApplicationOpenErrorCodes.WindowIdentityUnavailable);
+            return Failure(request, entry.Name, ApplicationOpenErrorCodes.WindowIdentityUnavailable,
+                entryAddress: InstalledApplicationResolver.AddressOf(entry));
         }
 
         IReadOnlyList<InstalledApplicationObservation> before;
@@ -405,6 +409,31 @@ public sealed class WindowsInstalledApplicationOpenProvider :
             && OpensSystemTool(entry);
     }
 
+    // APP3 (RVT14 B1): the entry the opening would resolve, when it is the address OpenAsync hands on (no window identity,
+    // an address of its own); a catalog that cannot be read tells nothing.
+    public async ValueTask<InstalledStartAddress?> StartAddressAsync(string applicationId, CancellationToken cancellationToken)
+    {
+        if (!ApplicationIds.IsValidOpening(applicationId))
+        {
+            return null;
+        }
+
+        IReadOnlyList<InstalledApplicationEntry> catalog;
+        try
+        {
+            catalog = await ReadCatalogAsync(cancellationToken, applicationId).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return null;
+        }
+
+        return InstalledApplicationResolver.Resolve(applicationId, catalog, _platform.LocateExecutable).Entry is { } entry
+            && !_platform.IdentifiesWindows(entry) && InstalledApplicationResolver.AddressOf(entry) is { } address
+                ? new InstalledStartAddress(entry.Name, address)
+                : null;
+    }
+
     // Encargo 94: a browser is told by what Windows has registered as one (UserBrowserIdentityResolver), never by its name;
     // registry unread counts as one, since opening a person's session is the worse mistake. Windows unread stay unknown.
     public async ValueTask<InstalledApplicationFacts?> InstalledFactsAsync(string applicationId, CancellationToken cancellationToken)
@@ -546,7 +575,8 @@ public sealed class WindowsInstalledApplicationOpenProvider :
                 true,
                 null,
                 TryReadInstalledVersion(entry.Name))
-            : new(applicationName, null, false, true, null, Candidates: resolution.Candidates);
+            : new(applicationName, null, false, true, null, Candidates: resolution.Candidates,
+                WithEveryWord: resolution.WithEveryWord is { Count: > 0 } every ? every : null);
     }
 
     public async ValueTask<InstalledApplicationCatalogSnapshot> GetCatalogSnapshotAsync(
@@ -885,6 +915,15 @@ public sealed class WindowsInstalledApplicationOpenProvider :
             VisibleWindows: visibleWindows);
     }
 
+    // CND1 (RVL21 D1): how long before now the catalog in force was read (whole seconds, never negative).
+    private int CatalogAgeSeconds()
+    {
+        lock (_catalogLock)
+        {
+            return (int)Math.Max(0, (_time.GetUtcNow() - _catalogLoadedAt).TotalSeconds);
+        }
+    }
+
     // resolving: the application an opening resolves on the catalog (app.open), null for any other read.
     private async ValueTask<IReadOnlyList<InstalledApplicationEntry>> ReadCatalogAsync(
         CancellationToken cancellationToken,
@@ -1104,7 +1143,11 @@ public sealed class WindowsInstalledApplicationOpenProvider :
     /// tab) when its title held still before the command and changed beyond a saved mark (finding 5: a page that ends
     /// loading, a song that changes, a «*» that goes). A dialog the command raised («¿Guardar cambios?») is never
     /// answered nor closed: it stays for the person, and the opening ends
-    /// <see cref="ApplicationOpenErrorCodes.NewDocumentNotCreated"/>, so nothing after it writes anywhere.
+    /// <see cref="ApplicationOpenErrorCodes.NewDocumentNotCreated"/>, so nothing after it writes anywhere. Every outcome
+    /// without a new document is that failure (NDOC1); it carries the launch's verified opening
+    /// (<see cref="ApplicationOpenResult.OpenedWithoutDocument"/>) only while the launch's own window is still shown by
+    /// its process and its title is not a document's (NDOC1B): a window titled as a document may hold the person's
+    /// restored work and is never offered, so nothing writes there either.
     /// </summary>
     private async ValueTask<ApplicationOpenResult> OpenNewDocumentAsync(
         ApplicationOpenRequest request,
@@ -1136,11 +1179,48 @@ public sealed class WindowsInstalledApplicationOpenProvider :
             request with { NewDocument = false },
             launchAnew: true,
             cancellationToken).ConfigureAwait(false);
+        // NDOC1 (VIVO48): the launch's own window, once verified (the settled one after SettleStartAsync).
+        long shownWindow = 0;
         ApplicationOpenResult NotCreated() => Failure(
             request,
             opened.DisplayName,
             ApplicationOpenErrorCodes.NewDocumentNotCreated,
-            launchIssued: true);
+            launchIssued: true) with { OpenedWithoutDocument = OpenedStill() };
+
+        // NDOC1 (VIVO48, newDocument true asked of an application that makes no documents ended a failed opening with the application in
+        // front): what the launch verified, only while its window is still shown by its process (read now).
+        ApplicationOpenResult? OpenedStill()
+        {
+            if (shownWindow == 0 || entry is null || opened is not { Succeeded: true, Verified: true, ProcessId: int launched })
+                return null;
+            try
+            {
+                // NDOC1B (RVNDOC1): a window titled as a document (a note restored with the person's text) is never said
+                // open: it stays the failure. Only the shape of the title against this opening's own names is compared.
+                if (NamesADocument(Bare(_platform.WindowTitle(shownWindow)), [Bare(entry.Name), Bare(opened.DisplayName)]))
+                    return null;
+                if (!_platform.Inventory(entry).Any(item =>
+                        item.WindowHandle == shownWindow && item.ProcessId == launched && item.Visible))
+                    return null;
+            }
+            catch (Exception exception) when (exception is ApplicationInventoryException
+                or InvalidOperationException
+                or System.ComponentModel.Win32Exception)
+            {
+                return null;
+            }
+
+            return opened with
+            {
+                WindowHandle = shownWindow,
+                NewDocument = false,
+                Receipt = opened.Receipt with
+                {
+                    WindowHandle = opened.Receipt.WindowHandle is null ? null : shownWindow,
+                },
+            };
+        }
+
         if (!opened.Succeeded || !opened.Verified
             || opened.WindowHandle is not long window || opened.ProcessId is not int process || entry is null)
         {
@@ -1152,6 +1232,7 @@ public sealed class WindowsInstalledApplicationOpenProvider :
                 : opened;
         }
 
+        shownWindow = window;
         // Renew al máximo (nuevo4): the application's own names, the part after «: » in a document's title.
         string[] names = [Bare(entry.Name), Bare(opened.DisplayName)];
         IReadOnlyList<InstalledApplicationObservation> before;
@@ -1176,6 +1257,7 @@ public sealed class WindowsInstalledApplicationOpenProvider :
             }
 
             window = main;
+            shownWindow = main;
             bareTitles.UnionWith(startTitles.Select(Bare));
             bareTitles.Remove(string.Empty);
             // Finding 5: a title that changes by itself (a page loading, a player's song) tells no new tab; it is read
@@ -1738,10 +1820,13 @@ public sealed class WindowsInstalledApplicationOpenProvider :
         bool shownWithoutFocus = false)
     {
         // M132: a click that follows this opening acts on the application opened (VisibleControlSurface).
-        External.VisibleControlSurface.NoteOpened(observation.ProcessId, launched: !reused, observation.WindowHandle);
+        External.VisibleControlSurface.NoteOpened(
+            observation.ProcessId, launched: !reused, observation.WindowHandle, entry.Name, request.ApplicationId);
         // Banco de uso 03-11 (U45): a protected window this opening showed (Windows Terminal hosting «Command Prompt») is
         // the application's for both names it was asked by, and named; what is typed there still asks as in any terminal.
         External.VisibleControlSurface.NoteOpenedProtected((nint)observation.WindowHandle, entry.Name, request.ApplicationId);
+        // WIN4: the window this opening verified is the one the conversation works with (ConversationWindow).
+        External.ConversationWindow.Shared.Note((nint)observation.WindowHandle);
         // PLAN_GENERAL B1: the executable this verified opening found is the application's, by both names it was asked
         // by, so a later look by name finds its window whatever its title says (a localized «Iniciador de Epic Games»).
         // A window told by the id it declares runs in another program, whose other windows are not the application.
@@ -1786,7 +1871,11 @@ public sealed class WindowsInstalledApplicationOpenProvider :
         bool launchIssued = false,
         bool reusedExisting = false,
         IReadOnlyList<string>? candidates = null,
-        string? nameHolder = null)
+        string? nameHolder = null,
+        string? entryAddress = null,
+        int? applicationsSearched = null,
+        int? catalogAgeSeconds = null,
+        IReadOnlyList<string>? withEveryWord = null)
     {
         var receipt = new ApplicationLaunchReceipt(
             request.InvocationId,
@@ -1810,7 +1899,11 @@ public sealed class WindowsInstalledApplicationOpenProvider :
             errorCode,
             receipt,
             Candidates: candidates,
-            NameHolder: nameHolder);
+            NameHolder: nameHolder,
+            EntryAddress: entryAddress,
+            ApplicationsSearched: applicationsSearched,
+            CatalogAgeSeconds: catalogAgeSeconds,
+            WithEveryWord: withEveryWord is { Count: > 0 } ? withEveryWord : null);
     }
 }
 
@@ -2095,11 +2188,14 @@ internal interface IInstalledApplicationPlatform : IOpeningFront
 // exactly; nothing is opened for them.
 // NameHolder: with no entry of that name, the one installed name that ends with the words asked, or begins with two or
 // more of them (see InstalledApplicationResolver.HolderOf); nothing is opened for it either.
+// WithEveryWord (APP2, grupo 9): with no entry of that name, the installed applications whose names have every word
+// asked as a whole word, wherever it stands (InstalledApplicationResolver.WithEveryWordOf); nothing is opened for them.
 internal sealed record InstalledApplicationResolution(
     InstalledApplicationEntry? Entry,
     bool Ambiguous,
     IReadOnlyList<string>? Candidates = null,
-    string? NameHolder = null);
+    string? NameHolder = null,
+    IReadOnlyList<string>? WithEveryWord = null);
 
 internal static class InstalledApplicationResolver
 {
@@ -2290,6 +2386,24 @@ internal static class InstalledApplicationResolver
             return Resolved(exact, locateExecutable);
         }
 
+        // APPC1 (VIVO8 en el PC: app.close {"appId": "mspaint"} with the Store's Paint open said app_not_running): a bare
+        // program name Windows itself locates (App Paths, the system folders: what its Run box runs by that name) is the
+        // one installed application that launches that program, before any package whose own name is that word (Paint 3D,
+        // Microsoft.MSPaint, is not what Windows runs as «mspaint»). Only when Windows locates the program and one
+        // application launches it; else the steps below, as before.
+        // APPC3 (RVA1 A1-1): only the entries that launch that very file (a shortcut to its resolved path with no arguments of
+        // its own, or the package it lies in); a shortcut to another file of the same name elsewhere, or with arguments, is no
+        // proof of it, and the old step below still says those by their file name. APPC4 (RVA1 N2), a known limit by design:
+        // a shortcut to the very program Windows runs by that name wins over a package whose own name is that word
+        // («powershell» is Windows PowerShell, System32\powershell.exe by App Paths, even with Microsoft.PowerShell installed,
+        // whose program is pwsh.exe): it is what Windows itself runs by «powershell».
+        if (ExecutableFileName(query) is { } programName
+            && locateExecutable?.Invoke(programName) is { } locatedProgram
+            && Applications(LaunchingLocated(locatedProgram, entries), locateExecutable) is { Length: 1 } runByWindows)
+        {
+            return new InstalledApplicationResolution(runByWindows[0], false);
+        }
+
         // BAXY Renew cu (C18): a name that is no catalog name may be a packaged application's own identity, which no
         // language translates («Microsoft.WindowsNotepad» is Notepad, the catalog naming it «Bloc de notas»). Only one
         // entry bearing it resolves, and «Notepad» is still never Notepad++.
@@ -2349,7 +2463,36 @@ internal static class InstalledApplicationResolver
         string? holder = HolderOf(query, entries, locateExecutable);
         return new InstalledApplicationResolution(null, false,
             holder is null ? closest : [holder, .. closest.Where(name => name != holder).Take(CandidateCount - 1)],
-            holder);
+            holder, WithEveryWordOf(query, entries, locateExecutable));
+    }
+
+    /// <summary>
+    /// APP2 (grupo 9: a short name asked, installed with a word of its maker or its kind before or after it, was said
+    /// «not found» and then «not installed», though it came among the closest names, mixed with names only spelled
+    /// alike). The installed applications whose names have every word asked as a whole word, wherever it stands, each
+    /// once: a fact of shape the model chooses from, never one opened by it (auditoría D1). Whole words only, at least
+    /// three letters asked, never a document, an installer or an uninstaller. APP3 (RVT14 A9): closest first (by edit
+    /// distance, as the closest names), not by the alphabet, and one past <see cref="CandidateCount"/> so whoever says
+    /// them can tell there were more than it lists (AppOpenHandler.WriteEveryWord).
+    /// </summary>
+    internal static IReadOnlyList<string> WithEveryWordOf(
+        string query, IReadOnlyList<InstalledApplicationEntry> entries, Func<string, InstalledExecutable?>? locate = null)
+    {
+        string[] asked = Words(query);
+        if (asked.Length == 0 || asked.Sum(static word => word.Length) < MinimumStart)
+        {
+            return [];
+        }
+
+        return [.. Applications(entries
+                .Where(item => IsUsable(item) && !OpensADocument(item) && !SetsUpOrRemoves(item)
+                    && Words(item.Name) is { } words && words.Length > asked.Length && asked.All(words.Contains)),
+                locate)
+            .Select(static item => item.Name.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(name => Levenshtein(Normalize(query), Normalize(name)))
+            .ThenBy(static name => name, StringComparer.OrdinalIgnoreCase)
+            .Take(CandidateCount + 1)];
     }
 
     /// <summary>
@@ -2455,6 +2598,18 @@ internal static class InstalledApplicationResolver
         return false;
     }
 
+    // APP2 (grupo 9): the address a Start entry is when it is no program (an Internet shortcut: a game store writes its
+    // games and its tools as «steam://rungameid/N»): its target, or else its id, as an absolute address with a scheme of
+    // its own; null for a program, a package, a file or a folder.
+    internal static string? AddressOf(InstalledApplicationEntry entry)
+    {
+        string target = (string.IsNullOrWhiteSpace(entry.TargetPath) ? entry.AppUserModelId : entry.TargetPath).Trim();
+        return target.Contains("://", StringComparison.Ordinal)
+            && Uri.TryCreate(target, UriKind.Absolute, out Uri? address) && !address.IsFile
+                ? target
+                : null;
+    }
+
     // A Start entry that installs or removes something and is no program to play: by a word of its name, or by the file
     // its shortcut starts («unins000.exe»). No application's name is in this rule.
     private static bool SetsUpOrRemoves(InstalledApplicationEntry entry) =>
@@ -2544,6 +2699,18 @@ internal static class InstalledApplicationResolver
         string joined = described.Replace(" ", string.Empty, StringComparison.Ordinal);
         return [.. entries.Where(item => Normalize(item.Name) == described
             || (PackageSegment(item.AppUserModelId) is { } segment && Normalize(segment) == joined))];
+    }
+
+    // APPC3 (RVA1 A1-1): the entries that launch the very file Windows located: a shortcut whose program is that path, as
+    // written (no arguments of its own), or the package that file lies in.
+    private static InstalledApplicationEntry[] LaunchingLocated(InstalledExecutable located, InstalledApplicationEntry[] entries)
+    {
+        string path = FullPath(located.Path);
+        string? family = PackageFamily(located.Path);
+        return [.. entries.Where(item =>
+            (item.TargetPath is { Length: > 0 } target && string.IsNullOrWhiteSpace(item.TargetArguments)
+                && string.Equals(FullPath(target), path, StringComparison.OrdinalIgnoreCase))
+            || (family is not null && item.AppUserModelId.StartsWith(family + "!", StringComparison.OrdinalIgnoreCase)))];
     }
 
     // The package a file of a WindowsApps folder lies in («…\WindowsApps\Microsoft.Paint_11.2605.81.0_x64__8wekyb3d8bbwe\

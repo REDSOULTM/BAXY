@@ -170,6 +170,46 @@ public sealed class CamposUiaTests
             Assert.That(receipt.ErrorCode, Is.EqualTo("input_field_not_focused"));
             Assert.That(receipt.EffectMayHaveOccurred, Is.True);
             Assert.That(keyboard.Texts, Is.Empty);
+            Assert.That(Next(receipt), Does.StartWith("nothing was typed: the field at index 0 of window 4660 did not take"));
+        });
+    }
+
+    // OFI2 (uso real 18-11, grupo 11 de las sesiones: 11 refusals of fields in 7 turns, each one a bare code): a refusal of a
+    // field says what was and was not typed and why, so the next call is not one more guess.
+    private static string Next(ExternalCapabilityReceipt receipt) =>
+        receipt.Result is { } result && result.TryGetProperty("next", out JsonElement next) ? next.GetString() ?? string.Empty
+            : string.Empty;
+
+    // An index of a look at another window (or of no look since the window changed) names no field of this one.
+    [Test]
+    public async Task AnIndexOfAnotherWindowsLookSaysToLookAgain()
+    {
+        var keyboard = new FakeDesktopKeyboard();
+        keyboard.Holding.Add(4660);
+        var fields = new FakeViewedFields(RichEmpty) { ViewWindow = 9999 };
+        ExternalCapabilityReceipt receipt = await Adapter(keyboard, new FakeFieldMessages(), fields).InvokeAsync(
+            "input.text.type", Json("""{"text":"hola","window":4660,"index":3}"""), CancellationToken.None);
+        Assert.Multiple(() =>
+        {
+            Assert.That(receipt.ErrorCode, Is.EqualTo("visible_control_identity_stale"));
+            Assert.That(keyboard.Texts, Is.Empty);
+            Assert.That(Next(receipt), Does.StartWith("nothing was typed: index 3 is not a control of the last look at window 4660"));
+            Assert.That(Next(receipt), Does.Contain("input_visible_controls"));
+        });
+    }
+
+    // A whole value replaced needs the field it replaces: without an index the text would go to the caret.
+    [Test]
+    public async Task AReplaceWithNoFieldSaysItNeedsTheFieldsIndex()
+    {
+        var keyboard = new FakeDesktopKeyboard();
+        keyboard.Holding.Add(4660);
+        ExternalCapabilityReceipt receipt = await Adapter(keyboard, new FakeFieldMessages(), new FakeViewedFields(RichEmpty))
+            .InvokeAsync("input.text.type", Json("""{"text":"hola","window":4660,"replace":true}"""), CancellationToken.None);
+        Assert.Multiple(() =>
+        {
+            Assert.That(receipt.ErrorCode, Is.EqualTo("input_field_not_replaceable"));
+            Assert.That(Next(receipt), Does.StartWith("nothing was typed: replace changes a field's whole value"));
         });
     }
 
@@ -190,6 +230,28 @@ public sealed class CamposUiaTests
         {
             Assert.That(receipt.ErrorCode, Is.EqualTo(code));
             Assert.That(keyboard.Texts, Is.Empty);
+            if (code == "input_field_not_replaceable")
+                Assert.That(Next(receipt), Does.StartWith("nothing was typed: "));
+        });
+    }
+
+    // OFI3 (revisión de ofi2, A4): a document its application draws itself, with text in it, asked to be replaced whole: the
+    // refusal sent the model to replacing, which cannot read that document either, and replacing sent it back here. The
+    // refusal says neither changes it, and offers no call that would not.
+    [Test]
+    public async Task ADocumentWithNoEditControlIsNotSentToReplacing()
+    {
+        var keyboard = new FakeDesktopKeyboard();
+        keyboard.Holding.Add(4660);
+        var fields = new FakeViewedFields("""{"ok":true,"error":"","kind":"Document","className":"","nativeHwnd":0,"focused":true,"enabled":true,"valueLength":27,"method":"","delivered":false}""");
+        ExternalCapabilityReceipt receipt = await Adapter(keyboard, new FakeFieldMessages(), fields).InvokeAsync(
+            "input.text.type", Json("""{"text":"hola","window":4660,"index":0,"replace":true}"""), CancellationToken.None);
+        Assert.Multiple(() =>
+        {
+            Assert.That(receipt.ErrorCode, Is.EqualTo("input_field_not_replaceable"));
+            Assert.That(keyboard.Texts, Is.Empty);
+            Assert.That(Next(receipt), Does.StartWith("nothing was typed: this is a document with no edit control"));
+            Assert.That(Next(receipt), Does.Not.Contain("replacing = the part to change"));
         });
     }
 
@@ -251,6 +313,7 @@ public sealed class CamposUiaTests
             Assert.That(receipt.ErrorCode, Is.EqualTo(code));
             Assert.That(receipt.EffectMayHaveOccurred, Is.True);
             Assert.That(keyboard.Texts, Is.Empty);
+            Assert.That(Next(receipt), Does.StartWith("nothing was typed: "));
         });
     }
 

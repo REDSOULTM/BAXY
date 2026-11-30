@@ -269,8 +269,9 @@ def test_words_after_an_open_question_are_attended_as_a_request(tmp_path: Path) 
 
 @pytest.mark.parametrize("result, told", [
     # H-020 (DIAX12 F3, DIAX14): «pon <canción> en YouTube» → the video plays and BAXY asks «¿Te gustaría que busque otra
-    # canción?» → «para la canción»: with the note alone the model played the video again 15 of 30 (6 bodies × 5 seeds,
-    # Qwen3.5-4B); with what had last run beside it, 0 of 30, every one a media_control pause or stop.
+    # canción?» → a short «para …» asking to stop it (here a generic one, LIMP2): with the note alone the model played
+    # the video again 15 of 30 (6 bodies × 5 seeds, Qwen3.5-4B); with what had last run beside it, 0 of 30, every one a
+    # media_control pause or stop.
     ({"status": "completed", "observed": {"version": 1, "title": "Marta Vega - CHEMTRAILS", "playbackStatus": "playing"}},
      ' Lo último que corrió: media_play_youtube ({"playbackStatus": "playing"}).'),
     # A result with no state field of its own, or a call that did not complete: the note is the one it always was (with
@@ -284,7 +285,7 @@ def test_the_note_after_a_question_that_followed_a_call_says_what_ran_last(tmp_p
                                     _say("El que suena es otro. ¿Te gustaría que busque otra canción?"), _say("Listo.")])
     assert mind.decide(1, "pon Luz de Invierno en YouTube")["kind"] == "action"
     assert mind.continue_turn(2, json.dumps(result))["kind"] == "conversation"
-    mind.decide(3, "para la canción")
+    mind.decide(3, "para el vídeo")
     note = server.bodies[-1]["messages"][-2]["content"]
     head = "tu último mensaje terminó en una pregunta."
     assert note == OFFERED_NOTE.replace(head, head + told)
@@ -299,5 +300,5 @@ def test_the_note_after_a_question_with_no_call_before_it_is_unchanged(tmp_path:
     assert mind.decide(1, "pon Luz de Invierno en YouTube")["kind"] == "action"
     mind.continue_turn(2, json.dumps({"status": "completed", "observed": {"version": 1, "playbackStatus": "playing"}}))
     mind.decide(3, "hola")
-    mind.decide(4, "para la canción")
+    mind.decide(4, "para el vídeo")
     assert server.bodies[-1]["messages"][-2]["content"] == OFFERED_NOTE

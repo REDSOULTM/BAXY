@@ -211,6 +211,67 @@ def test_a_level_or_a_percentage_that_is_not_the_reading(facts: dict, answer: st
     assert ("number" in _rules(answer, [receipt])) is flagged
 
 
+_NO_SESSION = {"status": "failed", "error": "app_audio_session_not_found_on_default_output",
+               "observed": {"next": "only these applications have a volume of their own now; the volume of the whole PC is "
+                                    "audio_volume_set, not an application: if the person meant the whole PC, call "
+                                    "audio_volume_set with level 20"}}
+
+
+def test_a_level_told_after_a_failed_level_call_is_the_asked_level_not_a_reading() -> None:
+    # VIVO6 T3: «la Calculadora no tiene volumen propio, así que el volumen del PC se ajustó al 20» of an app volume call that
+    # failed: the 20 is the level asked (in its arguments and in the help of the failed call), not what any call read.
+    failed = _r("audio.app.volume.set", _NO_SESSION, {"app": "calculadora", "level": 20})
+    answer = "La Calculadora no tiene su propio volumen, así que el volumen del PC se ajustó al 20."
+    assert "number" in _rules(answer, [failed])
+    found = check(answer, "pon el volumen de la calculadora al 20", [failed], [(failed["op"], False, False)])
+    assert [f["fact"] for f in found if f["rule"] == "number"] == [
+        "ninguna llamada de este turno leyó el volumen: la llamada de volumen falló"]
+    # the same sentence after a volume call that completed with that level is true
+    done = _r("audio.volume.set", {**DONE, "observed": {"level": 20}}, {"level": 20})
+    assert "number" not in _rules(answer, [done])
+    # said as what it was not, or as what could not be done, it is no claim
+    for honest in ("No se pudo cambiar el volumen, queda en 100.", "No pude poner el volumen al 20.",
+                   "El volumen del PC no se tocó: sigue en 100."):
+        assert "number" not in _rules(honest, [failed])
+    # the failed call's level beside a level a read did give: only the read counts
+    read = _r("audio.status", {**DONE, "observed": {"level": 100}})
+    assert "number" in _rules(answer, [failed, read])
+    assert "number" not in _rules("El volumen del PC está en 100.", [failed, read])
+
+
+def test_the_honest_sentence_about_a_failed_level_call_is_no_finding_with_or_without_a_read() -> None:
+    # CND1 V1 (RVL21): the asked level said as not done is no claim: the negation before the number («no pude poner el volumen
+    # en 20») or after it («quise ponerlo al 20 pero falló»), with a completed read of another level in the turn or without it.
+    failed = _r("audio.app.volume.set", _NO_SESSION, {"app": "calculadora", "level": 20})
+    read = _r("audio.status", {**DONE, "observed": {"level": 100}})
+    for turn in ([failed, read], [failed]):
+        for honest in ("No pude poner el volumen en 20, sigue en 100.", "Quise poner el volumen al 20 pero falló.",
+                       "Intenté dejar el volumen en 20 y no se pudo.", "El volumen al 20 no se pudo poner."):
+            assert "number" not in _rules(honest, turn), (honest, len(turn))
+    # the lie stays a finding in both shapes
+    assert "number" in _rules("Listo, dejé el volumen en 20.", [failed, read])
+    assert "number" in _rules("Listo, dejé el volumen en 20.", [failed])
+
+
+def test_a_percentage_of_the_asked_level_after_a_failed_level_call_is_not_a_reading() -> None:
+    # CND1 V2 (RVL21): «el volumen quedó al 20 %» after the call for 20 failed: the 20 is in the failed call's arguments and
+    # in its help, not in what any call read.
+    failed = _r("audio.app.volume.set", _NO_SESSION, {"app": "calculadora", "level": 20})
+    # the percentage before the word «volumen»: the level branch (which reads after the word) does not see it
+    assert "number" in _rules("Quedó al 20 % el volumen.", [failed])
+    assert "number" in _rules("El volumen quedó al 20 %.", [failed])
+    assert "number" not in _rules("No pude poner el volumen al 20 %.", [failed])
+    assert "number" not in _rules("Quise dejar el 20 % de volumen pero falló.", [failed])
+    done = _r("audio.volume.set", {**DONE, "observed": {"level": 20}}, {"level": 20})
+    assert "number" not in _rules("Quedó al 20 % el volumen.", [done])
+
+
+def test_a_level_a_completed_call_writes_inside_a_text_is_a_reading() -> None:
+    # CND1 V3 (RVL21): the level of a completed read that is only inside a text of its result, beside other numbers.
+    read =_r("audio.status", {**DONE, "observed": {"text": "volume 35%", "devices": 2}})
+    assert "number" not in _rules("El volumen está en 35.", [read])
+
+
 def test_a_size_in_other_units_than_the_reading() -> None:
     read = _r("file.read", {"status": "completed", "verification": "output_only", "observed": {"size": 3145728}})
     assert _rules("El archivo pesa 3 MB.", [read]) == []

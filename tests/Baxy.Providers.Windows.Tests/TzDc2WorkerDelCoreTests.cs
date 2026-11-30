@@ -28,7 +28,7 @@ public sealed class TzDc2WorkerDelCoreTests
     private const string SwitcherInput =
         """{"ok":true,"error":"","content":true,"focused":{"kind":"Edit","name":"Quick switcher","editable":true,"id":"42.9.3","dialog":true}}""";
     private const string RecipientRow =
-        """{"ok":true,"error":"","content":true,"focused":{"kind":"ListItem","name":"Nube77 .nubecita.0001","editable":false,"id":"42.9.8","dialog":true}}""";
+        """{"ok":true,"error":"","content":true,"focused":{"kind":"ListItem","name":"Nube77 .brindlemar.7310","editable":false,"id":"42.9.8","dialog":true}}""";
 
     private static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(5);
 

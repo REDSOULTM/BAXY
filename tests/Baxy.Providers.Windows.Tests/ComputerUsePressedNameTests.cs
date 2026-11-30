@@ -328,14 +328,190 @@ public sealed class ComputerUsePressedNameTests
         });
     }
 
+    // GUA7 (RVT1 G2): in the dialog an application answered BAXY's own close with (AskedOnCloseDialogs, kept by the
+    // window provider when the close stopped at it), any button waits for the person's yes, tied to that click; the same
+    // dialog no close of BAXY provoked is as before: its discard asks by the kernel's reading of the label
+    // (RiskPolicy.CannotBeUndone), saving goes straight.
+    [TestCase("No guardar", true, true)]
+    [TestCase("Guardar", true, true)]
+    [TestCase("Cancelar", true, true)]
+    [TestCase("No guardar", false, true)]
+    [TestCase("Guardar", false, false)]
+    public void TheDiscardOfTheDialogBaxysCloseProvokedAsks(string label, bool askedOnClose, bool asks)
+    {
+        (OperationResponse response, int acted, _) = ClickInDialog(
+            "Bloc de notas",
+            [("Text", "¿Quieres guardar los cambios en Sin título?"), ("Button", "Guardar"), ("Button", "No guardar"),
+                ("Button", "Cancelar")],
+            label, askedOnClose: askedOnClose);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(response.ErrorCode == "confirmation_required", Is.EqualTo(asks));
+            Assert.That(acted, Is.EqualTo(asks ? 0 : 1), asks ? "nothing goes before the yes" : "it goes");
+        });
+    }
+
+    // GUA9 (RVT5 A1 b): a click with a search typed after it skipped the read before the yes, so «Guardar» or «Cancelar»
+    // of that dialog went with no yes (only «No guardar» asked, by the kernel's reading of its label).
+    [TestCase("Guardar")]
+    [TestCase("Cancelar")]
+    public void AClickWithASearchOnTheDialogBaxysCloseProvokedAsksToo(string label)
+    {
+        (OperationResponse response, int acted, _) = ClickInDialog(
+            "Bloc de notas",
+            [("Text", "¿Quieres guardar los cambios en Sin título?"), ("Button", "Guardar"), ("Button", "No guardar"),
+                ("Button", "Cancelar")],
+            label, askedOnClose: true, search: "carta");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(response.ErrorCode, Is.EqualTo("confirmation_required"));
+            Assert.That(acted, Is.Zero, "nothing goes before the yes");
+        });
+    }
+
+    // GUAR4 (GUAR1-GUAR3: the Cancel of this dialog went with no yes and the 4B pressed it unasked, 2 of 30 with «no lo
+    // guardes, ciérralo así» and 2 of 10 with «no», the base 0): as in GUA8, in the dialog BAXY's close provoked «Cancelar»
+    // waits for the person's yes like every button of it, whatever its control id (IDCANCEL included) and with or without a
+    // search typed after it.
+    [TestCase("Cancelar", 2, null, true)]
+    [TestCase("Cancelar", 1001, null, true)]
+    [TestCase("Cancelar", 2, "carta", true)]
+    [TestCase("Guardar", 2, null, true)]
+    [TestCase("No guardar", 2, null, true)]
+    public void TheCancelOfTheDialogBaxysCloseProvokedWaitsForAYesLikeTheRest(string label, int cancelId, string? search, bool asks)
+    {
+        (OperationResponse response, int acted, _) = ClickInDialog(
+            "Bloc de notas",
+            [("Text", "¿Quieres guardar los cambios en Sin título?"), ("Button", "Guardar"), ("Button", "No guardar"),
+                ("Button", "Cancelar")],
+            label, askedOnClose: true, search: search,
+            buttonWindows: [("&Guardar", 6), ("&No guardar", 7), ("Cancelar", cancelId)]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(response.ErrorCode == "confirmation_required", Is.EqualTo(asks));
+            Assert.That(acted, Is.EqualTo(asks ? 0 : 1), asks ? "nothing goes before the yes" : "it goes");
+        });
+    }
+
+    [Test]
+    public void ADialogsCancelIsReadFromItsControlIdNotFromItsWords()
+    {
+        nint dialog = CreateWindowEx(0x08000080, "STATIC", "BAXY cancel fixture", 0x90000000u, -31000, -31000, 300, 120, 0, 0, 0, 0);
+        Assert.That(dialog, Is.Not.EqualTo((nint)0), $"CreateWindowEx failed: {Marshal.GetLastPInvokeError()}");
+        try
+        {
+            _ = CreateWindowEx(0, "BUTTON", "&Annuler", 0x50000000u, 10, 10, 80, 24, dialog, 2, 0, 0);
+            _ = CreateWindowEx(0, "BUTTON", "Cancelar", 0x50000000u, 10, 40, 80, 24, dialog, 7, 0, 0);
+            Assert.Multiple(() =>
+            {
+                Assert.That(Windows.Win32WindowControlPlatform.IsCancelOf(dialog, "Annuler"), Is.True, "IDCANCEL, any words");
+                Assert.That(Windows.Win32WindowControlPlatform.IsCancelOf(dialog, " annuler "), Is.True, "as a person reads it");
+                Assert.That(Windows.Win32WindowControlPlatform.IsCancelOf(dialog, "Cancelar"), Is.False, "the word, not the id");
+                Assert.That(Windows.Win32WindowControlPlatform.IsCancelOf(dialog, "Cancel"), Is.False);
+                Assert.That(Windows.Win32WindowControlPlatform.IsCancelOf(0, "Annuler"), Is.False);
+            });
+        }
+        finally
+        {
+            _ = DestroyWindow(dialog);
+        }
+    }
+
+    // GUAR2: of the buttons a dialog tells, the platform names the one whose control id is IDCANCEL, whatever its words.
+    [Test]
+    public void ADialogCancelIsToldAmongItsButtonsByItsControlId()
+    {
+        nint dialog = CreateWindowEx(0x08000080, "STATIC", "BAXY cancel told fixture", 0x90000000u, -31000, -31000, 300, 150, 0, 0, 0, 0);
+        Assert.That(dialog, Is.Not.EqualTo((nint)0), $"CreateWindowEx failed: {Marshal.GetLastPInvokeError()}");
+        try
+        {
+            _ = CreateWindowEx(0, "BUTTON", "&Guardar", 0x50000000u, 10, 10, 80, 24, dialog, 6, 0, 0);
+            _ = CreateWindowEx(0, "BUTTON", "&No guardar", 0x50000000u, 10, 40, 80, 24, dialog, 7, 0, 0);
+            _ = CreateWindowEx(0, "BUTTON", "Annuler", 0x50000000u, 10, 70, 80, 24, dialog, 2, 0, 0);
+            var platform = new Windows.Win32WindowControlPlatform();
+            IReadOnlyList<string> buttons = platform.DialogButtons(dialog);
+            Assert.Multiple(() =>
+            {
+                Assert.That(buttons, Is.EqualTo(new[] { "Guardar", "No guardar", "Annuler" }));
+                Assert.That(platform.DialogCancel(dialog, buttons), Is.EqualTo("Annuler"));
+                Assert.That(platform.DialogCancel(dialog, ["Guardar", "No guardar"]), Is.Null, "none of those is it");
+            });
+        }
+        finally
+        {
+            _ = DestroyWindow(dialog);
+        }
+    }
+
+    // SEG14 (RVS7 A-4): the button Enter presses in a dialog whose buttons are windows of their own, read from a real one:
+    // the one push button with the default style (BS_DEFPUSHBUTTON, as MB_DEFBUTTON2 gives «No»), whatever its words or
+    // place; with none, or with two, nothing; and only when it is one of the buttons told.
+    [Test]
+    public void TheButtonEnterPressesIsTheOnePushButtonWithTheDefaultStyle()
+    {
+        nint second = Fixture("BAXY default fixture", ("&Sí", 6, 0u), ("&No", 7, 1u), ("Cancelar", 2, 0u));
+        nint none = Fixture("BAXY no default fixture", ("&Sí", 6, 0u), ("&No", 7, 0u));
+        nint two = Fixture("BAXY two defaults fixture", ("&Sí", 6, 1u), ("&No", 7, 1u));
+        try
+        {
+            var platform = new Windows.Win32WindowControlPlatform();
+            Assert.Multiple(() =>
+            {
+                Assert.That(platform.DialogDefault(second, platform.DialogButtons(second)), Is.EqualTo("No"));
+                Assert.That(platform.DialogDefault(second, ["Sí", "Cancelar"]), Is.Null, "not one of those told");
+                Assert.That(platform.DialogDefault(none, platform.DialogButtons(none)), Is.Null);
+                Assert.That(platform.DialogDefault(two, platform.DialogButtons(two)), Is.Null);
+                Assert.That(platform.DialogCancel(second, platform.DialogButtons(second)), Is.EqualTo("Cancelar"),
+                    "the same filter tells its Cancel");
+            });
+        }
+        finally
+        {
+            _ = DestroyWindow(second);
+            _ = DestroyWindow(none);
+            _ = DestroyWindow(two);
+        }
+
+        static nint Fixture(string title, params (string Text, int Id, uint Type)[] buttons)
+        {
+            nint dialog = CreateWindowEx(0x08000080, "STATIC", title, 0x90000000u, -31000, -31000, 300, 150, 0, 0, 0, 0);
+            Assert.That(dialog, Is.Not.EqualTo((nint)0), $"CreateWindowEx failed: {Marshal.GetLastPInvokeError()}");
+            int y = 10;
+            foreach ((string text, int id, uint type) in buttons)
+            {
+                _ = CreateWindowEx(0, "BUTTON", text, 0x50000000u | type, 10, y, 80, 24, dialog, id, 0, 0);
+                y += 30;
+            }
+
+            return dialog;
+        }
+    }
+
     // The view of a dialog owned by another window, taken by the adapter as a look takes it, then the click through the
     // engine. Synchronous: the windows are made and destroyed by this thread, which answers their messages meanwhile.
+    // askedOnClose: the dialog is kept as one an application answered BAXY's close with (as the window provider keeps it).
+    // buttonWindows: GUAR1, push buttons that are windows of the dialog's own (their text and control id), as a Win32
+    // dialog's are; none, its buttons are only the view's (a task dialog, one the application draws).
     private static (OperationResponse Response, int Acted, IReadOnlyList<string> Commands) ClickInDialog(
-        string title, (string Kind, string Name)[] shown, string label, bool confirm = false)
+        string title, (string Kind, string Name)[] shown, string label, bool confirm = false, bool askedOnClose = false,
+        string? search = null, (string Text, int Id)[]? buttonWindows = null)
     {
         nint owner = CreateWindowEx(0x08000080, "STATIC", "BAXY dialog fixture owner", 0x90000000u, -31000, -31000, 400, 300, 0, 0, 0, 0);
         nint dialog = CreateWindowEx(0x08000080, "STATIC", title, 0x90000000u, -31000, -31000, 300, 120, owner, 0, 0, 0);
         Assert.That(owner != 0 && dialog != 0, Is.True, $"CreateWindowEx failed: {Marshal.GetLastPInvokeError()}");
+        int made = 0;
+        foreach ((string text, int id) in buttonWindows ?? [])
+        {
+            // WS_CHILD | WS_VISIBLE, BS_PUSHBUTTON; a child's «menu» is its control id. Destroyed with the dialog.
+            nint button = CreateWindowEx(0, "BUTTON", text, 0x50000000u, 10, 10 + 30 * made++, 80, 24, dialog, id, 0, 0);
+            Assert.That(button, Is.Not.EqualTo((nint)0), $"CreateWindowEx failed: {Marshal.GetLastPInvokeError()}");
+        }
+
+        if (askedOnClose)
+            AskedOnCloseDialogs.Add(dialog, Environment.ProcessId);
         try
         {
             string controls = string.Join(",", shown.Select((control, k) =>
@@ -352,17 +528,19 @@ public sealed class ComputerUsePressedNameTests
             using var provider = new WindowsExternalCapabilityProvider(
                 [adapter], actRefused: (_, _) => { acted++; return true; });
             var handler = new ExternalCapabilityHandler("input.visible.click", provider);
-            OperationResponse response = ComputerUseSpeedTests.Pumped(() => ClickThroughEngine(handler, label, confirm));
+            OperationResponse response = ComputerUseSpeedTests.Pumped(() => ClickThroughEngine(handler, label, confirm, search));
             return (response, acted, worker.Commands);
         }
         finally
         {
+            AskedOnCloseDialogs.Forget(dialog);
             _ = DestroyWindow(dialog);
             _ = DestroyWindow(owner);
         }
     }
 
-    private static async Task<OperationResponse> ClickThroughEngine(IOperationHandler handler, string label, bool confirm)
+    private static async Task<OperationResponse> ClickThroughEngine(
+        IOperationHandler handler, string label, bool confirm, string? search = null)
     {
         string root = Path.Combine(Path.GetTempPath(), "baxy-dialog-yes-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -378,7 +556,9 @@ public sealed class ComputerUsePressedNameTests
                 Guid.NewGuid().ToString("D"),
                 Guid.NewGuid().ToString("D"),
                 "input.visible.click",
-                JsonSerializer.SerializeToElement(new { consequence = (string?)null, label }));
+                search is null
+                    ? JsonSerializer.SerializeToElement(new { consequence = (string?)null, label })
+                    : JsonSerializer.SerializeToElement(new { consequence = (string?)null, label, search }));
             OperationResponse response = await engine.ExecuteAsync(request, CancellationToken.None);
             return confirm && response.ErrorCode == "confirmation_required"
                 ? await engine.ExecuteAsync(

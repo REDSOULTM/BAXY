@@ -181,12 +181,12 @@ public sealed class OcrReadsWhatIsDrawnTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(WindowsVisibleControlAdapter.OnlyWindowTitled("Visor de Prueba", desktop), Is.EqualTo("VisorPrueba"));
+            Assert.That(WindowsVisibleControlAdapter.OnlyWindowTitled("Visor de Prueba", desktop)?.Process, Is.EqualTo("VisorPrueba"));
             Assert.That(WindowsVisibleControlAdapter.OnlyWindowTitled("Prueba de Visor", desktop), Is.Null);
             Assert.That(WindowsVisibleControlAdapter.OnlyWindowTitled(
                 "Visor", [new("VisorPrueba", "Visor uno"), new("OtroVisor", "Visor dos")]), Is.Null, "Two windows hold it.");
             Assert.That(WindowsVisibleControlAdapter.OnlyWindowTitled("Visor", [new("cmd", "Visor de Prueba - consola")]),
-                Is.Null, "A protected window is never named here.");
+                Is.Null, "A protected window is never named by part of its title.");
         });
     }
 

@@ -27,6 +27,8 @@ blob as that repository, unchanged.
 repository at revision `a1fe7427`, with the metadata sherpa-onnx needs from tpmaerk's at revision `b86784a3`; the weights
 were not meant to change. It is 470 bytes larger than Olicorne's file at that revision, and its hash matches neither.
 
+What BAXY ships is therefore Parakeet TDT 0.6B "Ultra": a further training, by a third party (moondream), of NVIDIA's Parakeet TDT 0.6B v3, under CC-BY-4.0. "Based on parakeet-tdt-0.6b-v3 by NVIDIA." The int8 package is BAXY's own export. **moondream does not declare the data used for that further training.**
+
 ## Voice (`voice/`): BigScience Open RAIL-M
 
 Supertonic 3, Copyright (c) 2026 Supertone Inc.: <https://huggingface.co/Supertone/supertonic-3>. Licensed under the BigScience Open

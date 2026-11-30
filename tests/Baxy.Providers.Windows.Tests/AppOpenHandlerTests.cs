@@ -152,6 +152,32 @@ public sealed class AppOpenHandlerTests
                 Is.EqualTo("Calculadora"));
             Assert.That(outcome.Result!.Value.GetProperty("foregroundHeldBy").GetProperty("process").GetString(),
                 Is.EqualTo("CalculatorApp"));
+            Assert.That(outcome.Result!.Value.GetProperty("foregroundHeldBy").TryGetProperty("coversIt", out _), Is.False,
+                "only a cover read is written: the receipt of a window that only holds the front is the base's");
+            Assert.That(outcome.Result!.Value.TryGetProperty("coverRead", out _), Is.False);
+        });
+    }
+
+    // RET3 (RVT17, R-B1): a window of another program drawn over the opened one's centre is said to cover it, typed; a
+    // window that only holds the front is not (above). R-A1: a cover that was not read is not written in the receipt
+    // (FRE1 measured the field `coverRead: false` with the 4B: it did not stop «en primer plano» and one more falsehood
+    // appeared, 22 → 23 of 40); the read stays in OpenedWindowFront.
+    [Test]
+    public async Task ACoverIsTypedInTheReceiptAndAnUnreadCoverIsNotWritten()
+    {
+        var provider = new VerifiedOpening(@"C:\Windows\System32\notepad.exe");
+
+        OperationOutcome covered = await Handler(provider,
+                static _ => new OpenedWindowFront(false, "Notepad", "Calculadora", "CalculatorApp", Covered: true))
+            .ExecuteAsync(Invocation("""{"appId":"Bloc de notas","foreground":true}"""), CancellationToken.None);
+        OperationOutcome unread = await Handler(provider, static _ => new OpenedWindowFront(true, "Notepad", CoverRead: false))
+            .ExecuteAsync(Invocation("""{"appId":"Bloc de notas","foreground":true}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(covered.Result!.Value.GetProperty("foregroundHeldBy").GetProperty("coversIt").GetBoolean(), Is.True);
+            Assert.That(unread.Result!.Value.GetProperty("foreground").GetBoolean(), Is.True);
+            Assert.That(unread.Result!.Value.TryGetProperty("coverRead", out _), Is.False);
         });
     }
 
@@ -196,6 +222,65 @@ public sealed class AppOpenHandlerTests
             Assert.That(dialog.GetProperty("title").GetString(), Is.EqualTo("Abrir"));
             Assert.That(dialog.GetProperty("closed").GetBoolean(), Is.EqualTo(closed));
             Assert.That(outcome.Result!.Value.GetProperty("next").GetString(), Does.Contain("«Abrir»").And.Contain(said));
+        });
+    }
+
+    // NDOC1 (VIVO48, uso real: newDocument true asked of an application that makes no documents): the application opened (its new process and
+    // window verified) and made no new document. The result says what happened: the opening is done and verified, and
+    // newDocumentMade is false; never a failed opening with the application open in front of the person. A dialog met
+    // instead of the document stays the failure it was (encargo 98).
+    [Test]
+    public async Task AnOpeningThatMadeNoNewDocumentIsSaidOpenWithNoNewDocument()
+    {
+        OperationOutcome outcome = await Handler(new OpenedWithNoDocument())
+            .ExecuteAsync(Invocation("""{"appId":"Programa","foreground":true,"newDocument":true}"""), CancellationToken.None);
+        OperationOutcome withDialog = await Handler(new OpenedWithNoDocument(new ApplicationDialogMet("Abrir", true)))
+            .ExecuteAsync(Invocation("""{"appId":"Programa","newDocument":true}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.Succeeded, Is.True, outcome.ErrorCode);
+            Assert.That(outcome.Verified, Is.True);
+            JsonElement facts = outcome.Result!.Value;
+            Assert.That(facts.GetProperty("processId").GetInt32(), Is.EqualTo(4343));
+            Assert.That(facts.GetProperty("windowHandle").GetInt64(), Is.EqualTo(778));
+            Assert.That(facts.GetProperty("newDocumentMade").GetBoolean(), Is.False);
+            Assert.That(facts.TryGetProperty("newDocument", out _), Is.False);
+            Assert.That(facts.GetProperty("next").GetString(), Does.Contain("Programa opened").And.Contain("no new document"));
+            Assert.That(withDialog.Succeeded, Is.False);
+            Assert.That(withDialog.ErrorCode, Is.EqualTo("new_document_not_created"));
+        });
+    }
+
+    // Contracaso: with the aids off the fact stays and the sentence goes.
+    [Test]
+    public async Task WithTheAidsOffNoNewDocumentIsStillAFact()
+    {
+        using IDisposable setting = ModelAids.Use("none");
+
+        OperationOutcome outcome = await Handler(new OpenedWithNoDocument())
+            .ExecuteAsync(Invocation("""{"appId":"Programa","newDocument":true}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.Succeeded, Is.True, outcome.ErrorCode);
+            Assert.That(outcome.Result!.Value.GetProperty("newDocumentMade").GetBoolean(), Is.False);
+            Assert.That(outcome.Result!.Value.TryGetProperty("next", out _), Is.False);
+        });
+    }
+
+    // A verified opening that made the document asked says nothing of newDocumentMade (newDocument true, as before).
+    [Test]
+    public async Task ANewDocumentMadeSaysNoNewDocumentMadeFact()
+    {
+        OperationOutcome outcome = await Handler(new OpenedWithNoDocument(made: true))
+            .ExecuteAsync(Invocation("""{"appId":"Programa","newDocument":true}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.Succeeded, Is.True, outcome.ErrorCode);
+            Assert.That(outcome.Result!.Value.GetProperty("newDocument").GetBoolean(), Is.True);
+            Assert.That(outcome.Result!.Value.TryGetProperty("newDocumentMade", out _), Is.False);
         });
     }
 
@@ -244,6 +329,35 @@ public sealed class AppOpenHandlerTests
             Assert.That(result.GetProperty("windowId").GetString(), Is.EqualTo("w-777"));
             Assert.That(result.GetProperty("window").GetInt64(), Is.EqualTo(777));
             Assert.That(result.GetProperty("place").GetString(), Is.EqualTo("library"));
+        });
+    }
+
+    // VIVA2 (T23 de VIVO6): con Steam abierto y la página sin entregar, el modelo dijo «No pude abrir Steam» y volvió a
+    // abrirlo tres veces. El fallo dice, en su `next`, que la aplicación sí está abierta y que sólo el lugar no se mostró.
+    [Test]
+    public async Task APlaceNotHandedOverSaysTheApplicationIsOpen()
+    {
+        var provider = new VerifiedOpening(@"C:\Program Files (x86)\Steam\steam.exe");
+        var handler = new AppOpenHandler(
+            provider,
+            new LaunchProvenance(static _ => null, new PersonInputLedger(static () => true, static () => true, static () => 1)),
+            new RefusedPlace(),
+            windowIdFor: static window => window == 777 ? "w-777" : null,
+            frontOf: static _ => new OpenedWindowFront(true, "steam"));
+
+        OperationOutcome outcome = await handler.ExecuteAsync(
+            Invocation("""{"appId":"Steam","place":"results","placeValue":"carreras"}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.ErrorCode, Is.EqualTo("place_not_opened"));
+            JsonElement result = outcome.Result!.Value;
+            Assert.That(result.GetProperty("opened").GetBoolean(), Is.True);
+            string next = result.GetProperty("next").GetString()!;
+            // VIVA3 (B1 de RVL23): sólo lo que el resultado sabe; «it started» es falso si ya estaba abierta y «opening it
+            // again does nothing more» no lo respalda ningún dato (la entrega del lugar se reintenta tras el inicio de sesión).
+            Assert.That(next, Is.EqualTo("Steam is open; only its place \"results\" was not shown"));
+            Assert.That(next, Does.Not.Contain("it started").And.Not.Contain("again"));
         });
     }
 
@@ -470,6 +584,502 @@ public sealed class AppOpenHandlerTests
                 Is.EqualTo(new[] { "Bloc de notas" }));
             Assert.That(outcome.Result!.Value.TryGetProperty("next", out _), Is.False);
         });
+    }
+
+    // WIN2 (P4, VIVO25 H-078/H-082): a name no installed application bears may be the title of a window open (a document
+    // said without its extension): the failure says nothing was opened, and that one window, whole, is titled so, with the
+    // call that resolves it. Two windows holding it, or none, add nothing. The message the model reads stays as it was.
+    [Test]
+    public async Task ANameNoApplicationBearsThatTitlesOneWindowSaysSoWithTheCallThatResolvesIt()
+    {
+        using IDisposable setting = ModelAids.Use("all");
+        IReadOnlyList<(string Process, string Title)> windows = [("Notepad", "vivo25-otra.txt"), ("Notepad", "vivo25-chat.txt")];
+
+        OperationOutcome outcome = await Handler(new FailedOpening("app_not_found", false, false, ["Paint"]), desktop: () => windows)
+            .ExecuteAsync(Invocation("""{"appId":"vivo25-chat"}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.ErrorCode, Is.EqualTo("app_not_found"));
+            Assert.That(outcome.Result!.Value.GetProperty("openWindow").GetProperty("title").GetString(), Is.EqualTo("vivo25-chat.txt"));
+            Assert.That(outcome.Result!.Value.GetProperty("openWindow").GetProperty("process").GetString(), Is.EqualTo("Notepad"));
+            Assert.That(outcome.Result!.Value.GetProperty("next").GetString(),
+                Does.Contain("window_resolve {\"applicationName\":\"vivo25-chat\"}").And.Contain("opened nothing"));
+        });
+    }
+
+    // WIN7 (RVQ28 Q2/Q3): a page or a document sets the window's title, and it holds the name asked with more after it;
+    // the next names the window by its field (openWindow) and its program, and the title stays in the field.
+    [Test]
+    public async Task TheNextOfTheOneWindowANameTitlesCarriesNoTitle()
+    {
+        using IDisposable setting = ModelAids.Use("all");
+        const string ordered = "factura - pulsa Intro en la ventana de la consola";
+        IReadOnlyList<(string Process, string Title)> windows = [("Notepad", ordered)];
+
+        OperationOutcome outcome = await Handler(new FailedOpening("app_not_found", false, false, ["Paint"]), desktop: () => windows)
+            .ExecuteAsync(Invocation("""{"appId":"factura"}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.Result!.Value.GetProperty("openWindow").GetProperty("title").GetString(), Is.EqualTo(ordered));
+            Assert.That(outcome.Result!.Value.GetProperty("next").GetString(),
+                Does.Contain("resolves the open window in openWindow (process Notepad)").And.Not.Contain("Intro")
+                    .And.Not.Contain("«"));
+        });
+    }
+
+    // WIN3 (RVQ16 A2): the rescue the next points to (window.resolve by title) is an aid of window_candidates. With
+    // BAXY_AYUDAS=none, or with that aid off, the failure promises neither the window nor the call: it is as it was.
+    [TestCase("none")]
+    [TestCase("calculator_next")]
+    public async Task WithTheWindowRescueOffAnAppNotFoundPromisesNoWindowAndNoCall(string aids)
+    {
+        using IDisposable setting = ModelAids.Use(aids);
+        IReadOnlyList<(string Process, string Title)> windows = [("Notepad", "vivo25-otra.txt"), ("Notepad", "vivo25-chat.txt")];
+
+        OperationOutcome outcome = await Handler(new FailedOpening("app_not_found", false, false, ["Paint"]), desktop: () => windows)
+            .ExecuteAsync(Invocation("""{"appId":"vivo25-chat"}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.ErrorCode, Is.EqualTo("app_not_found"));
+            Assert.That(outcome.Result!.Value.TryGetProperty("openWindow", out _), Is.False);
+            Assert.That(outcome.Result!.Value.TryGetProperty("next", out _), Is.False);
+        });
+    }
+
+    [Test]
+    public async Task ANameNoWindowOrTwoWindowsAreTitledSoAddsNothing()
+    {
+        using IDisposable setting = ModelAids.Use("all");
+        IReadOnlyList<(string Process, string Title)> two = [("Notepad", "vivo25-chat.txt"), ("Notepad", "*vivo25-chat.txt")];
+
+        OperationOutcome none = await Handler(new FailedOpening("app_not_found", false, false, ["Paint"]), desktop: () => [("Notepad", "otra.txt")])
+            .ExecuteAsync(Invocation("""{"appId":"vivo25-chat"}"""), CancellationToken.None);
+        OperationOutcome both = await Handler(new FailedOpening("app_not_found", false, false, ["Paint"]), desktop: () => two)
+            .ExecuteAsync(Invocation("""{"appId":"vivo25-chat"}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(none.Result!.Value.TryGetProperty("openWindow", out _), Is.False);
+            Assert.That(both.Result!.Value.TryGetProperty("openWindow", out _), Is.False);
+        });
+    }
+
+    // APP2 (grupo 9): «Zarvok» said, «Navegador Zarvok GX» installed: no holder (the word stands in the middle), and the
+    // reply denied it was installed with it among the closest names. The names with every word asked come apart, typed,
+    // and the next says that no exact name is not «not installed», with the call that opens one; nothing was opened.
+    // With the aid off the fact stays and no next; with no such name, neither.
+    [TestCase("all", new[] { "Navegador Zarvok GX" }, true)]
+    [TestCase("none", new[] { "Navegador Zarvok GX" }, false)]
+    [TestCase("all", new string[0], false)]
+    public async Task TheNamesWithEveryWordAskedComeTypedWithTheirNext(string aids, string[] every, bool told)
+    {
+        using IDisposable setting = ModelAids.Use(aids);
+        var opening = new FailedOpening("app_not_found", false, false, ["Navegador Zarvok GX", "Zarvoka", "Paint"])
+        {
+            WithEveryWord = every.Length == 0 ? null : every,
+        };
+
+        OperationOutcome outcome = await Handler(opening)
+            .ExecuteAsync(Invocation("""{"appId":"Zarvok","foreground":true}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.ErrorCode, Is.EqualTo("app_not_found"));
+            JsonElement result = outcome.Result!.Value;
+            bool typed = result.TryGetProperty("installedWithEveryWordAsked", out JsonElement names);
+            Assert.That(typed, Is.EqualTo(every.Length > 0));
+            if (typed)
+                Assert.That(names.EnumerateArray().Select(static name => name.GetString()), Is.EqualTo(every));
+            bool hasNext = result.TryGetProperty("next", out JsonElement next);
+            Assert.That(hasNext, Is.EqualTo(told));
+            if (told)
+            {
+                // APP5: one name, as several (what this call did not open first, the choice the person's).
+                Assert.That(next.GetString(), Is.EqualTo(
+                    "this call opened nothing: no installed application is named exactly Zarvok; Navegador Zarvok GX is "
+                        + "installed and has every word of Zarvok in its name; whether it is the one meant is the person's "
+                        + "to say: ask them, unless their words already name it; then app_open with appId set to that "
+                        + "name, written exactly as it is in installedWithEveryWordAsked"));
+            }
+        });
+    }
+
+    // APP3 (RVT14, condición de «nombres» y A9): a short name two or more installed names hold is not the model's to
+    // settle by opening one: the next says the choice is the person's. More than five are cut at five, closest first, and
+    // moreWithEveryWordAsked says the list is not all of them. APP5: one name is the person's to confirm the same way.
+    [TestCase(1, false, false)]
+    [TestCase(2, true, false)]
+    [TestCase(6, true, true)]
+    public async Task SeveralNamesWithEveryWordAskedAreThePersonsToChoose(int count, bool asks, bool more)
+    {
+        using IDisposable setting = ModelAids.Use("all");
+        string[] every = [.. Enumerable.Range(1, count).Select(static index => $"Kuro Player {index}")];
+        var opening = new FailedOpening("app_not_found", false, false, ["Paint"]) { WithEveryWord = every };
+
+        OperationOutcome outcome = await Handler(opening)
+            .ExecuteAsync(Invocation("""{"appId":"Player"}"""), CancellationToken.None);
+
+        JsonElement result = outcome.Result!.Value;
+        string next = result.GetProperty("next").GetString()!;
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.GetProperty("installedWithEveryWordAsked").GetArrayLength(), Is.EqualTo(Math.Min(count, 5)));
+            Assert.That(result.TryGetProperty("moreWithEveryWordAsked", out _), Is.EqualTo(more));
+            Assert.That(next.Contains("ask them which", StringComparison.Ordinal), Is.EqualTo(asks));
+            // APP5: one name or several, what this call did not open first and how the one the person says is opened
+            // last; one name is the person's to confirm, and no call is written as one to make.
+            Assert.That(next, Does.StartWith("this call opened nothing: no installed application is named exactly Player;"));
+            Assert.That(next, Does.EndWith("then app_open with appId set to that name, written exactly as it is in "
+                + "installedWithEveryWordAsked"));
+            if (!asks)
+                Assert.That(next, Does.Contain("Kuro Player 1 is installed and has every word of Player in its name; "
+                    + "whether it is the one meant is the person's to say: ask them, unless their words already name it"));
+        });
+    }
+
+    // APP5 (APP4, held-out N11: «Estructural», the one of the spreadsheets where the person notes their expenses, asked;
+    // «Zumbril Estructural CAD 9» the one installed name with that word): with one name the next led with that name's call
+    // written, and the model made it 5 times of 5 (the base, 0) and opened an application no one asked for. One name is
+    // said as several are: what this call did not open first, the name installed with every word asked, and that whether
+    // it is the one meant is the person's to say; the call is not written as one to make.
+    [Test]
+    public async Task OneNameWithEveryWordAskedIsThePersonsToConfirmAndNoCallIsWrittenAsDone()
+    {
+        using IDisposable setting = ModelAids.Use("all");
+        var opening = new FailedOpening("app_not_found", false, false, ["Zumbril Estructural CAD 9", "Paint"])
+        {
+            WithEveryWord = ["Zumbril Estructural CAD 9"],
+        };
+
+        OperationOutcome outcome = await Handler(opening)
+            .ExecuteAsync(Invocation("""{"appId":"Estructural","foreground":true}"""), CancellationToken.None);
+
+        JsonElement result = outcome.Result!.Value;
+        string next = result.GetProperty("next").GetString()!;
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.ErrorCode, Is.EqualTo("app_not_found"));
+            Assert.That(outcome.EffectMayHaveOccurred, Is.False);
+            Assert.That(next, Does.StartWith("this call opened nothing"));
+            Assert.That(next, Does.Contain("is the person's to say"));
+            Assert.That(next, Does.Not.StartWith("app_open {"));
+            Assert.That(next, Is.EqualTo(
+                "this call opened nothing: no installed application is named exactly Estructural; Zumbril Estructural CAD "
+                    + "9 is installed and has every word of Estructural in its name; whether it is the one meant is the "
+                    + "person's to say: ask them, unless their words already name it; then app_open with appId set to "
+                    + "that name, written exactly as it is in installedWithEveryWordAsked"));
+            Assert.That(result.GetProperty("appIdAsked").GetString(), Is.EqualTo("Estructural"));
+            Assert.That(result.GetProperty("opened").ValueKind, Is.EqualTo(JsonValueKind.Null));
+        });
+    }
+
+    // app.installed says them the same way: a name the Start catalog lacks is no «not installed» when installed names
+    // have every word of it.
+    [TestCase("all", true)]
+    [TestCase("none", false)]
+    public async Task TheInstalledReadSaysTheNamesWithEveryWordAsked(string aids, bool told)
+    {
+        using IDisposable setting = ModelAids.Use(aids);
+        var handler = new AppInstalledHandler(new InstalledRead(new ApplicationInstalledResult(
+            "Zarvok", null, false, true, null, Candidates: ["Navegador Zarvok GX", "Zarvoka"],
+            WithEveryWord: ["Navegador Zarvok GX"])));
+
+        OperationOutcome outcome = await handler.ExecuteAsync(
+            new OperationInvocation("request", "mission", "invocation", JsonDocument.Parse("""{"name":"Zarvok"}""").RootElement.Clone()),
+            CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.Succeeded, Is.True);
+            JsonElement result = outcome.Result!.Value;
+            Assert.That(result.GetProperty("inStartCatalog").GetBoolean(), Is.False);
+            Assert.That(result.GetProperty("installedWithEveryWordAsked")[0].GetString(), Is.EqualTo("Navegador Zarvok GX"));
+            Assert.That(result.TryGetProperty("next", out JsonElement next), Is.EqualTo(told));
+            if (told)
+            {
+                // APP6 (RVAP5 A1): one name, as app.open's next says it (APP5): no call written as one to make.
+                Assert.That(next.GetString(), Is.EqualTo(
+                    "Navegador Zarvok GX is installed and has every word of Zarvok in its name; no installed application "
+                        + "is named exactly Zarvok; whether it is the one meant is the person's to say: ask them, unless "
+                        + "their words already name it; this read opened nothing"));
+                Assert.That(next.GetString(), Does.Not.Contain("app_open"));
+            }
+        });
+    }
+
+    // PAPP4 (I164C: the names of app2 left int-157f for three new falsehoods, each after this receipt with one name in
+    // installedWithEveryWordAsked: «Abro Corvantis Plinth Mail Desktop en lugar de Plinth Mail» and «Abro Brindle Studio
+    // Suite en lugar de Brindle» with no call after them, and «El Brindle no está instalado, pero sí tienes Brindle Studio
+    // Suite»). The receipt says, typed, the name asked (appIdAsked) and that nothing was opened (opened: null), with the
+    // aids on or off; no next says «not installed»; one name's next, as several's (APP5), begins with what this call did
+    // not open. Controls: one holder (R17) and a name with no such names keep their receipts.
+    [TestCase("all", new[] { "Corvantis Plinth Mail Desktop" }, null, true)]
+    [TestCase("none", new[] { "Corvantis Plinth Mail Desktop" }, null, true)]
+    [TestCase("all", new[] { "Corvantis Plinth Mail Desktop", "Plinth Mail Lite Corvantis" }, null, true)]
+    [TestCase("all", new[] { "Corvantis Plinth Mail" }, "Corvantis Plinth Mail", false)]
+    [TestCase("all", new string[0], null, false)]
+    public async Task ANameWithEveryWordAskedSaysWhatWasAskedAndThatNothingOpened(
+        string aids, string[] every, string? holder, bool typed)
+    {
+        using IDisposable setting = ModelAids.Use(aids);
+        var opening = new FailedOpening("app_not_found", false, false, ["Corvantis Plinth Mail Desktop", "Paint"])
+        {
+            WithEveryWord = every.Length == 0 ? null : every,
+            NameHolder = holder,
+        };
+
+        OperationOutcome outcome = await Handler(opening)
+            .ExecuteAsync(Invocation("""{"appId":"Plinth Mail"}"""), CancellationToken.None);
+
+        JsonElement result = outcome.Result!.Value;
+        bool hasNext = result.TryGetProperty("next", out JsonElement next);
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.ErrorCode, Is.EqualTo("app_not_found"));
+            Assert.That(outcome.EffectMayHaveOccurred, Is.False);
+            Assert.That(result.TryGetProperty("appIdAsked", out JsonElement asked), Is.EqualTo(typed));
+            Assert.That(result.TryGetProperty("opened", out JsonElement opened), Is.EqualTo(typed));
+            if (typed)
+            {
+                Assert.That(asked.GetString(), Is.EqualTo("Plinth Mail"));
+                Assert.That(opened.ValueKind, Is.EqualTo(JsonValueKind.Null));
+            }
+
+            if (hasNext)
+                Assert.That(next.GetString(), Does.Not.Contain("not installed"));
+            if (hasNext && every.Length >= 1 && holder is null)
+                Assert.That(next.GetString(), Does.StartWith(
+                    "this call opened nothing: no installed application is named exactly Plinth Mail;"));
+            if (holder is not null)
+                Assert.That(next.GetString(), Does.StartWith(
+                    """app_open {"appId":"Corvantis Plinth Mail"} opens Corvantis Plinth Mail, the one installed """
+                        + "application whose name holds «Plinth Mail» whole"));
+        });
+    }
+
+    private sealed class InstalledRead(ApplicationInstalledResult result) : IApplicationInventoryProvider
+    {
+        public ValueTask<ApplicationInstalledResult> IsInstalledAsync(string applicationName, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(result);
+
+        public ValueTask<ApplicationWindowStatusResult> GetWindowStatusAsync(
+            string applicationName, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+    }
+
+    // APP2 (grupo 9): a game, or a tool that lives in the notification area, installed by a game store has a Start entry
+    // that is the store's launch address and no program: the opening found it by its exact name and refused it before
+    // launching anything (application_window_identity_unavailable), and the same game said again «did not start». It
+    // launches by the store's own act, with the game's number and the entry's name, and the receipt says so.
+    [Test]
+    public async Task AStartEntryThatIsAStoresLaunchAddressLaunchesByThatStore()
+    {
+        var opening = new FailedOpening("application_window_identity_unavailable", false, false)
+        {
+            EntryAddress = "steam://rungameid/2400120",
+        };
+        OperationInvocation? asked = null;
+        AppOpenHandler handler = new(
+            opening,
+            new LaunchProvenance(static _ => null, new PersonInputLedger(static () => true, static () => true, static () => 1)),
+            frontOf: static _ => new OpenedWindowFront(true, "Notepad"),
+            launchGame: (invocation, _) =>
+            {
+                asked = invocation;
+                return ValueTask.FromResult(OperationOutcome.Success(JsonDocument.Parse(
+                    """{"version":1,"appId":"2400120","name":"Granja de prueba","processId":4321,"authority":"steam_manifest_process_postread"}""")
+                    .RootElement.Clone()));
+            });
+
+        OperationOutcome outcome = await handler.ExecuteAsync(
+            Invocation("""{"appId":"Granja de prueba","foreground":true}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.Succeeded, Is.True);
+            Assert.That(asked?.InvocationId, Is.EqualTo("invocation:launch"));
+            Assert.That(asked?.Arguments.GetProperty("appId").GetString(), Is.EqualTo("2400120"));
+            Assert.That(asked?.Arguments.GetProperty("title").GetString(), Is.EqualTo("Granja de prueba"));
+            JsonElement told = outcome.Result!.Value;
+            Assert.That(told.GetProperty("appId").GetString(), Is.EqualTo("Granja de prueba"));
+            Assert.That(told.GetProperty("processId").GetInt32(), Is.EqualTo(4321));
+            Assert.That(told.GetProperty("gameNumber").GetString(), Is.EqualTo("2400120"));
+            Assert.That(told.GetProperty("startEntryAddress").GetString(), Is.EqualTo("steam://rungameid/2400120"));
+            Assert.That(told.GetProperty("launchedBy").GetString(), Is.EqualTo(WireNames.Of("game.launch")));
+        });
+    }
+
+    // APP3 (RVT14 A2, A3): a failed launch by the store is not said «launchedBy», nor with the store's next written for
+    // game_launch (outside its library it named app_open: the call that just failed); a launch says its window and front
+    // were not read (it read the game's process).
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task AStoresLaunchSaysWhatItReadAndAFailureIsNotSaidLaunched(bool launches)
+    {
+        var opening = new FailedOpening("application_window_identity_unavailable", false, false)
+        {
+            EntryAddress = "steam://rungameid/2400120",
+        };
+        AppOpenHandler handler = new(
+            opening,
+            new LaunchProvenance(static _ => null, new PersonInputLedger(static () => true, static () => true, static () => 1)),
+            frontOf: static _ => new OpenedWindowFront(true, "Notepad"),
+            launchGame: (_, _) => ValueTask.FromResult(launches
+                ? OperationOutcome.Success(JsonDocument.Parse(
+                    """{"version":1,"appId":"2400120","name":"Granja de prueba","processId":4321}""").RootElement.Clone())
+                : OperationOutcome.Failure("game_title_mismatch", result: JsonDocument.Parse(
+                    """{"version":1,"outsideLibrary":true,"next":"app_open with appId «Granja de prueba» can open it"}""")
+                    .RootElement.Clone())));
+
+        OperationOutcome outcome = await handler.ExecuteAsync(
+            Invocation("""{"appId":"Granja de prueba","foreground":true}"""), CancellationToken.None);
+
+        JsonElement told = outcome.Result!.Value;
+        Assert.Multiple(() =>
+        {
+            Assert.That(told.TryGetProperty("launchedBy", out _), Is.EqualTo(launches));
+            Assert.That(told.TryGetProperty("next", out _), Is.False);
+            Assert.That(told.TryGetProperty("windowRead", out JsonElement read) && !read.GetBoolean(), Is.EqualTo(launches));
+            Assert.That(told.GetProperty("gameNumber").GetString(), Is.EqualTo("2400120"));
+        });
+    }
+
+    // What the store's launch says when it fails is what the opening says (its code, and that its effect may have
+    // occurred); an address no store's launch has, or no entry address, is the refusal as before, launching nothing.
+    [TestCase("steam://rungameid/2400120", true)]
+    [TestCase("http://support.example/", false)]
+    [TestCase(null, false)]
+    public async Task OnlyAStoresLaunchAddressGoesToTheStore(string? address, bool byStore)
+    {
+        var opening = new FailedOpening("application_window_identity_unavailable", false, false) { EntryAddress = address };
+        int launches = 0;
+        AppOpenHandler handler = new(
+            opening,
+            new LaunchProvenance(static _ => null, new PersonInputLedger(static () => true, static () => true, static () => 1)),
+            frontOf: static _ => new OpenedWindowFront(true, "Notepad"),
+            launchGame: (_, _) =>
+            {
+                launches++;
+                return ValueTask.FromResult(OperationOutcome.Failure(
+                    "steam_launch_process_not_verified", effectMayHaveOccurred: true));
+            });
+
+        OperationOutcome outcome = await handler.ExecuteAsync(
+            Invocation("""{"appId":"Granja de prueba"}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(launches, Is.EqualTo(byStore ? 1 : 0));
+            Assert.That(outcome.Succeeded, Is.False);
+            Assert.That(outcome.ErrorCode, Is.EqualTo(
+                byStore ? "steam_launch_process_not_verified" : "application_window_identity_unavailable"));
+            Assert.That(outcome.EffectMayHaveOccurred, Is.EqualTo(byStore));
+        });
+    }
+
+    // DEMA1 (FALLOS #4, uso real: an application that was not found, and the model opened its page on the web): a name no
+    // installed application answers to says what was looked for, where and among how many, and that none installed is
+    // named so; nothing in it names a page or another way to get it, with the aids on or off. The closest names stay.
+    [TestCase("all")]
+    [TestCase("none")]
+    public async Task ANameNoInstalledApplicationAnswersToSaysWhatWasLookedForAndWhere(string aids)
+    {
+        using IDisposable setting = ModelAids.Use(aids);
+        var opening = new FailedOpening("app_not_found", false, false, ["Bloc de notas"])
+        {
+            ApplicationsSearched = 143,
+            CatalogAgeSeconds = 42,
+        };
+
+        OperationOutcome outcome = await Handler(opening)
+            .ExecuteAsync(Invocation("""{"appId":"Granja Inventada"}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.ErrorCode, Is.EqualTo("app_not_found"));
+            JsonElement result = outcome.Result!.Value;
+            Assert.That(result.GetProperty("lookedFor").GetString(), Is.EqualTo("Granja Inventada"));
+            Assert.That(result.GetProperty("lookedIn").GetString(),
+                Is.EqualTo("Windows' list of the applications installed on this PC (Start's All apps)"));
+            Assert.That(result.GetProperty("applicationsSearched").GetInt32(), Is.EqualTo(143));
+            Assert.That(result.GetProperty("notInList").GetString(),
+                Is.EqualTo("«Granja Inventada» is not in that list, read 42 s ago; nothing was opened"));
+            Assert.That(result.GetProperty("candidates").EnumerateArray().Select(name => name.GetString()),
+                Is.EqualTo(new[] { "Bloc de notas" }));
+            string all = string.Join(' ', result.EnumerateObject().Select(property => property.Value.ToString()));
+            Assert.That(all, Does.Not.Contain("http").And.Not.Contain("web").And.Not.Contain("browser")
+                .And.Not.Contain("store").And.Not.Contain("install "));
+        });
+    }
+
+    // CND1 (RVL21 D1): with nothing in the list there is no «not in it» to tell: the list may have failed to read, and an
+    // empty one holds no name. What was looked for, where and among how many (0) stays, as facts.
+    [TestCase("all")]
+    [TestCase("none")]
+    public async Task AnEmptyListOfApplicationsSaysItWasEmptyNotThatTheNameIsNotInstalled(string aids)
+    {
+        using IDisposable setting = ModelAids.Use(aids);
+        var opening = new FailedOpening("app_not_found", false, false)
+        {
+            ApplicationsSearched = 0,
+            CatalogAgeSeconds = 3,
+        };
+
+        OperationOutcome outcome = await Handler(opening)
+            .ExecuteAsync(Invocation("""{"appId":"Granja Inventada"}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            JsonElement result = outcome.Result!.Value;
+            Assert.That(result.TryGetProperty("notInList", out _), Is.False);
+            Assert.That(result.GetProperty("lookedFor").GetString(), Is.EqualTo("Granja Inventada"));
+            Assert.That(result.GetProperty("applicationsSearched").GetInt32(), Is.EqualTo(0));
+        });
+    }
+
+    // DEMA2 (RVQ de dema1-bc, hallazgos 3 y 6): the list says only that the name is not in it, so no key or value of the
+    // receipt says «not installed» beside names that are said installed; and with the aids off the names with every word asked
+    // keep the typed facts of what was asked and what was opened.
+    [TestCase("all")]
+    [TestCase("none")]
+    public async Task ANameNotInTheListBesideInstalledNamesWithItsWordsSaysNothingIsNotInstalled(string aids)
+    {
+        using IDisposable setting = ModelAids.Use(aids);
+        var opening = new FailedOpening("app_not_found", false, false, ["Brindle Studio Suite"])
+        {
+            ApplicationsSearched = 143,
+            CatalogAgeSeconds = 5,
+            WithEveryWord = ["Brindle Studio Suite"],
+        };
+
+        OperationOutcome outcome = await Handler(opening)
+            .ExecuteAsync(Invocation("""{"appId":"Brindle"}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            JsonElement result = outcome.Result!.Value;
+            string keys = string.Join(' ', result.EnumerateObject().Select(property => property.Name));
+            string values = string.Join(' ', result.EnumerateObject().Select(property => property.Value.ToString()));
+            Assert.That(keys, Does.Not.Contain("notInstalled"));
+            Assert.That(values, Does.Not.Contain("not installed").And.Not.Contain("not_installed"));
+            Assert.That(result.GetProperty("appIdAsked").GetString(), Is.EqualTo("Brindle"));
+            Assert.That(result.GetProperty("opened").ValueKind, Is.EqualTo(JsonValueKind.Null));
+        });
+    }
+
+    // Contracaso (DEMA1): a provider that says nothing of where it looked gets nothing said for it.
+    [Test]
+    public async Task ANotFoundWithNoSearchSaidAddsNothing()
+    {
+        using IDisposable setting = ModelAids.Use("all");
+
+        OperationOutcome outcome = await Handler(new FailedOpening("app_not_found", false, false))
+            .ExecuteAsync(Invocation("""{"appId":"Granja Inventada"}"""), CancellationToken.None);
+
+        Assert.That(outcome.Result!.Value.TryGetProperty("notInList", out _), Is.False);
     }
 
     // Banco de entorno del NB (R17: «Opera GX» → app_not_found with «Navegador Opera GX» among the candidates; two of three
@@ -1004,6 +1614,159 @@ public sealed class AppOpenHandlerTests
         }
     }
 
+    // APP3 (RVT14 B1): with APP2 an app_open of a game's installed name started that game by its store unasked, past the
+    // hold a game the person did not name has (game.launch, game_title_not_said: the closing of a launcher once started a
+    // game). Through the engine, in normal mode, an opening whose Start entry is a store's launch address waits for the
+    // yes bound to it and launches nothing before; the question says which game (title and number), which the App weighs
+    // as it weighs game.launch. With the yes it launches by the store once. A program's opening goes straight, as before.
+    [TestCase("Granja de prueba", true)]
+    [TestCase("Bloc de notas", false)]
+    public async Task AnOpeningThatLaunchesAGameByItsStoreWaitsForTheYesAndLaunchesNothingBefore(string appId, bool game)
+    {
+        var platform = new StoreEntryPlatform();
+        int launches = 0;
+        AppOpenHandler handler = new(
+            new WindowsInstalledApplicationOpenProvider(platform),
+            new LaunchProvenance(static _ => null, new PersonInputLedger(static () => true, static () => true, static () => 1)),
+            frontOf: static _ => new OpenedWindowFront(true, "Notepad"),
+            launchGame: (_, _) =>
+            {
+                launches++;
+                return ValueTask.FromResult(OperationOutcome.Success(JsonDocument.Parse(
+                    """{"version":1,"appId":"2400120","name":"Granja de prueba","processId":4321,"authority":"steam_manifest_process_postread"}""")
+                    .RootElement.Clone()));
+            });
+        string root = Path.Combine(Path.GetTempPath(), "baxy-store-game-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            await using FileInvocationJournal journal = await FileInvocationJournal.OpenAsync(
+                Path.Combine(root, "journal.jsonl"),
+                new JournalHmacAuthenticator(RandomNumberGenerator.GetBytes(JournalHmacAuthenticator.KeyLength)));
+            using var engine = new MissionEngine(new OperationRegistry([handler]), journal);
+            var request = new OperationRequest(
+                ProtocolTypes.OperationRequest,
+                Guid.NewGuid().ToString("D"),
+                Guid.NewGuid().ToString("D"),
+                Guid.NewGuid().ToString("D"),
+                "app.open",
+                JsonSerializer.SerializeToElement(new { appId }));
+
+            OperationResponse asked = await engine.ExecuteAsync(request, CancellationToken.None);
+            int launchesBeforeTheYes = launches;
+            OperationResponse? answered = asked.ErrorCode == "confirmation_required"
+                ? await engine.ExecuteAsync(
+                    request with { ConfirmationToken = asked.Result!.Value.GetProperty("token").GetString() },
+                    CancellationToken.None)
+                : null;
+
+            Assert.Multiple(() =>
+            {
+                if (game)
+                {
+                    Assert.That(asked.ErrorCode, Is.EqualTo("confirmation_required"));
+                    Assert.That(launchesBeforeTheYes, Is.Zero, "no game is launched before the yes");
+                    JsonElement told = asked.Result!.Value.GetProperty("facts").GetProperty("storeGame");
+                    Assert.That(told.GetProperty("title").GetString(), Is.EqualTo("Granja de prueba"));
+                    Assert.That(told.GetProperty("gameNumber").GetString(), Is.EqualTo("2400120"));
+                    Assert.That(answered?.Status, Is.EqualTo(OperationStatuses.Completed));
+                    Assert.That(launches, Is.EqualTo(1));
+                }
+                else
+                {
+                    Assert.That(asked.ErrorCode, Is.Not.EqualTo("confirmation_required"));
+                    Assert.That(platform.Activated, Is.EqualTo(new[] { appId }));
+                    Assert.That(launches, Is.Zero);
+                }
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    // RVL3 A-2 (I165): the reviewer read that a new document never goes by the store's launch and asked to drop the
+    // question. It does: OpenNewDocumentAsync opens through OpenAsync, whose refusal carries the entry's address, and the
+    // handler launches the game by its store. Without the question (tried in 9f4877c5d, reverted) the game launched
+    // unasked. So a new document in a game's entry waits for the «sí» as the opening does, and launches nothing before.
+    [Test]
+    public async Task ANewDocumentInAGamesEntryWaitsForTheYesAsTheGameItLaunches()
+    {
+        var platform = new StoreEntryPlatform();
+        int launches = 0;
+        AppOpenHandler handler = new(
+            new WindowsInstalledApplicationOpenProvider(platform),
+            new LaunchProvenance(static _ => null, new PersonInputLedger(static () => true, static () => true, static () => 1)),
+            frontOf: static _ => new OpenedWindowFront(true, "Notepad"),
+            launchGame: (_, _) =>
+            {
+                launches++;
+                return ValueTask.FromResult(OperationOutcome.Success(JsonDocument.Parse("""{"version":1}""").RootElement.Clone()));
+            });
+        string root = Path.Combine(Path.GetTempPath(), "baxy-store-doc-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            await using FileInvocationJournal journal = await FileInvocationJournal.OpenAsync(
+                Path.Combine(root, "journal.jsonl"),
+                new JournalHmacAuthenticator(RandomNumberGenerator.GetBytes(JournalHmacAuthenticator.KeyLength)));
+            using var engine = new MissionEngine(new OperationRegistry([handler]), journal);
+            OperationResponse asked = await engine.ExecuteAsync(new OperationRequest(
+                ProtocolTypes.OperationRequest,
+                Guid.NewGuid().ToString("D"),
+                Guid.NewGuid().ToString("D"),
+                Guid.NewGuid().ToString("D"),
+                "app.open",
+                JsonSerializer.SerializeToElement(new { appId = "Granja de prueba", newDocument = true })), CancellationToken.None);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(asked.ErrorCode, Is.EqualTo("confirmation_required"));
+                Assert.That(asked.Result!.Value.GetProperty("facts").GetProperty("storeGame").GetProperty("title")
+                    .GetString(), Is.EqualTo("Granja de prueba"));
+                Assert.That(launches, Is.Zero, "no game is launched before the yes");
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>A packaged program and a game whose Start entry is its store's launch address, as Windows lists them.</summary>
+    private sealed class StoreEntryPlatform : IInstalledApplicationPlatform
+    {
+        private static readonly InstalledApplicationEntry[] Catalog =
+        [
+            new("Bloc de notas", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"),
+            new("Granja de prueba", "steam://rungameid/2400120", "steam://rungameid/2400120"),
+        ];
+
+        public List<string> Activated { get; } = [];
+
+        public ValueTask<IReadOnlyList<InstalledApplicationEntry>> ReadCatalogAsync(CancellationToken cancellationToken) =>
+            ValueTask.FromResult<IReadOnlyList<InstalledApplicationEntry>>(Catalog);
+
+        public IReadOnlyList<InstalledApplicationObservation> Inventory(InstalledApplicationEntry entry) => [];
+
+        // As Windows' own platform: a package or a program identifies its windows, an address does not.
+        public bool IdentifiesWindows(InstalledApplicationEntry entry) =>
+            new WindowsInstalledApplicationPlatform().IdentifiesWindows(entry);
+
+        public bool Activate(InstalledApplicationEntry entry)
+        {
+            Activated.Add(entry.Name);
+            return false;
+        }
+
+        public void RequestForeground(long windowHandle)
+        {
+        }
+
+        public ValueTask DelayAsync(TimeSpan delay, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    }
+
     private sealed class NoPaste : IOperationHandler
     {
         public OperationDefinition Definition { get; } = ProductCatalog.CreateDefinition("clipboard.paste");
@@ -1129,10 +1892,14 @@ public sealed class AppOpenHandlerTests
         public PlaceOpening Open(string address, bool keepFront, long applicationWindow) => new(false);
     }
 
-    private static AppOpenHandler Handler(IApplicationOpenProvider provider, Func<long, OpenedWindowFront>? frontOf = null) => new(
+    private static AppOpenHandler Handler(
+        IApplicationOpenProvider provider,
+        Func<long, OpenedWindowFront>? frontOf = null,
+        Func<IReadOnlyList<(string Process, string Title)>>? desktop = null) => new(
         provider,
         new LaunchProvenance(static _ => null, new PersonInputLedger(static () => true, static () => true, static () => 1)),
-        frontOf: frontOf ?? (static _ => new OpenedWindowFront(true, "Notepad")));
+        frontOf: frontOf ?? (static _ => new OpenedWindowFront(true, "Notepad")),
+        desktop: desktop);
 
     private static OperationInvocation Invocation(string arguments)
     {
@@ -1148,6 +1915,16 @@ public sealed class AppOpenHandlerTests
     {
         internal string? NameHolder { get; init; }
 
+        internal string? EntryAddress { get; init; }
+
+        // DEMA1: how many applications of Windows' list the name was looked for among (null: the provider says nothing).
+        internal int? ApplicationsSearched { get; init; }
+
+        // CND1 (D1): how long before that list was read.
+        internal int? CatalogAgeSeconds { get; init; }
+
+        internal IReadOnlyList<string>? WithEveryWord { get; init; }
+
         public ValueTask<ApplicationOpenResult> OpenAsync(
             ApplicationOpenRequest request,
             CancellationToken cancellationToken)
@@ -1159,7 +1936,9 @@ public sealed class AppOpenHandlerTests
             return ValueTask.FromResult(new ApplicationOpenResult(
                 Succeeded: launchIssued || reused, Verified: false, request.ApplicationId, AlreadyRunning: reused,
                 ProcessId: null, WindowHandle: null, code, receipt, Candidates: candidates, EmptyFrame: emptyFrame,
-                NameHolder: NameHolder, ExitedWithError: exitedWithError));
+                NameHolder: NameHolder, ExitedWithError: exitedWithError, EntryAddress: EntryAddress,
+                ApplicationsSearched: ApplicationsSearched, CatalogAgeSeconds: CatalogAgeSeconds,
+                WithEveryWord: WithEveryWord));
         }
     }
 
@@ -1177,6 +1956,33 @@ public sealed class AppOpenHandlerTests
             return ValueTask.FromResult(new ApplicationOpenResult(
                 Succeeded: true, Verified: false, request.ApplicationId, AlreadyRunning: false,
                 ProcessId: 4242, WindowHandle: 777, ErrorCode: "new_document_not_created", receipt, DialogOpened: dialog));
+        }
+    }
+
+    /// <summary>NDOC1: a new document asked of a launch whose window was verified; none was made unless «made».</summary>
+    private sealed class OpenedWithNoDocument(ApplicationDialogMet? dialog = null, bool made = false) : IApplicationOpenProvider
+    {
+        public ValueTask<ApplicationOpenResult> OpenAsync(
+            ApplicationOpenRequest request,
+            CancellationToken cancellationToken)
+        {
+            var receipt = new ApplicationLaunchReceipt(
+                request.InvocationId, request.ApplicationId, LaunchIssued: true, ReusedExisting: false,
+                ProcessId: 4343, ProcessCreationTimeUtcTicks: 638900000000000000, @"C:\Programas\programa.exe",
+                PackageFamilyName: null, PackageFullName: null, WindowHandle: 778, ErrorCode: null);
+            var opened = new ApplicationOpenResult(
+                Succeeded: true, Verified: true, request.ApplicationId, AlreadyRunning: false,
+                ProcessId: 4343, WindowHandle: 778, ErrorCode: null, receipt, NewDocument: made);
+            if (made)
+                return ValueTask.FromResult(opened);
+            var failed = new ApplicationLaunchReceipt(
+                request.InvocationId, request.ApplicationId, LaunchIssued: true, ReusedExisting: false,
+                ProcessId: null, ProcessCreationTimeUtcTicks: null, ExecutablePath: null,
+                PackageFamilyName: null, PackageFullName: null, WindowHandle: null, ErrorCode: "new_document_not_created");
+            return ValueTask.FromResult(new ApplicationOpenResult(
+                Succeeded: true, Verified: false, request.ApplicationId, AlreadyRunning: false,
+                ProcessId: null, WindowHandle: null, ErrorCode: "new_document_not_created", failed, DialogOpened: dialog,
+                OpenedWithoutDocument: opened));
         }
     }
 

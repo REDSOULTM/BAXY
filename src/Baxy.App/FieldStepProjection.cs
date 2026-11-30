@@ -61,6 +61,27 @@ internal static class FieldStepProjection
                 $"operation-labels.v1.json lacks a tool profile level 0-{ToolProfile.Highest} (p): {string.Join(", ", unleveled)}.");
         }
 
+        // VISTA1: the titles of an argument's values are one per value of that argument's enum in the catalog, no more.
+        foreach ((string name, JsonNode? entry) in operations)
+        {
+            if (entry?["by"] is not JsonObject by)
+            {
+                continue;
+            }
+
+            string? argument = (string?)by["arg"];
+            string[] allowed = [.. ProductCatalog.ToolDescriptors.Single(d => d.Name == name).ArgumentsSchema.Properties
+                .Where(p => p.Name == argument).SelectMany(static p => p.AllowedValues)];
+            JsonObject titles = by["titles"] as JsonObject ?? [];
+            if (allowed.Length == 0 || !titles.Select(static p => p.Key).Order(StringComparer.Ordinal)
+                    .SequenceEqual(allowed.Order(StringComparer.Ordinal), StringComparer.Ordinal)
+                || titles.Any(static p => !Named(p.Value?["t"]) || !Named(p.Value?["en"])))
+            {
+                throw new InvalidDataException(
+                    $"operation-labels.v1.json: «by» of {name} does not give a title in both languages to each value of {argument}.");
+            }
+        }
+
         return (groups, groupsEn, operations);
     });
 
@@ -95,10 +116,12 @@ internal static class FieldStepProjection
         [OperationVisibleFacts.VerificationOutputOnly] = ("read", "Leído", "Read"),
     };
 
+    // BAXY's code for a call the person said «no» to on its card (NativeTurnLoop's answers to it).
+    private const string DeclinedByPerson = "declined_by_person";
+
     // The codes BAXY itself writes when a call did not reach its provider, said in one line.
     private static readonly Dictionary<string, (string Es, string En)> Reasons = new(StringComparer.Ordinal)
     {
-        ["declined_by_person"] = ("No se ejecutó: dijiste que no", "Not run: you said no"),
         ["confirmation_expired"] = ("No se ejecutó: la confirmación venció", "Not run: the confirmation expired"),
         ["engine_unavailable"] = ("No se ejecutó: el motor local no estaba listo", "Not run: the local engine was not ready"),
         ["engine_no_answer"] = ("El motor no respondió a tiempo: puede haber corrido", "The engine did not answer in time: it may have run"),
@@ -139,11 +162,33 @@ internal static class FieldStepProjection
         ["process_not_running"] = ("skip", "No se cerró nada: no había ningún proceso llamado así", "Nothing closed: no process by that name was running"),
     };
 
+    /// <summary>The values of the argument that names the operation's step, one title each (operation-labels «by»).</summary>
+    internal static IReadOnlyCollection<string> ActionTitleValues(string operation) =>
+        Labels.Value.Operations[operation]?["by"]?["titles"] is JsonObject titles ? [.. titles.Select(static p => p.Key)] : [];
+
     /// <summary>The operation's short title in the interface's language (<see cref="UiLanguage"/>).</summary>
     internal static string Title(string operation) => Title(operation, UiLanguage.IsEnglish);
 
     internal static string Title(string operation, bool english) =>
         (string?)Labels.Value.Operations[operation]?[english ? "en" : "t"] ?? operation;
+
+    /// <summary>VISTA1 (VIVO7 H-081: «pasa a la siguiente canción» with nothing playing showed the step «Pausar o seguir»):
+    /// the title of what this call does. An operation whose typed argument says it (media.control's action; operation-labels
+    /// «by») is titled by that argument's value, as the call carried it, whether it ran or failed; any other call, and a value
+    /// the table has none for, keeps the operation's own title.</summary>
+    internal static string Title(string operation, JsonObject arguments, bool english)
+    {
+        if (ClosesAWindow(operation, arguments))
+        {
+            return UiLanguage.Say(english, "Cerrar ventana", "Close window");
+        }
+
+        JsonNode? by = Labels.Value.Operations[operation]?["by"];
+        return by?["arg"] is JsonValue key && key.TryGetValue(out string? name) && name is not null
+            && arguments[name] is JsonValue chosen && chosen.TryGetValue(out string? value) && value is not null
+            && by["titles"]?[value]?[english ? "en" : "t"] is JsonValue title && title.TryGetValue(out string? shown)
+            ? shown : Title(operation, english);
+    }
 
     /// <summary>Settings → Tools: the themes a profile still offers as what BAXY can do (mind.py CAN_DO_AREAS): those
     /// that keep at least half of their tools, BAXY's own (level 0) not counted. VIVO1 F8, 2.ª vuelta (09-11): Esencial
@@ -220,9 +265,32 @@ internal static class FieldStepProjection
 
     internal static string Label(string operation, JsonObject arguments, bool english)
     {
-        string target = OwnBrakes.Shown(operation, arguments, english) ?? Target(arguments);
-        return target.Length == 0 ? Title(operation, english) : Title(operation, english) + " · " + target;
+        string target = Subject(operation, arguments, english) ?? Target(arguments);
+        string title = Title(operation, arguments, english);
+        return target.Length == 0 ? title : title + " · " + target;
     }
+
+    // CONS1: what a call is about when its arguments do not say it themselves: one of BAXY's own settings (OwnBrakes), or
+    // the window a close by windowId closes, by the title its result listed (WindowTitles).
+    private static string? Subject(string operation, JsonObject arguments, bool english) =>
+        OwnBrakes.Shown(operation, arguments, english)
+        ?? (ClosesAWindow(operation, arguments) && arguments["windowId"] is JsonValue id && id.TryGetValue(out string? windowId)
+            && WindowTitles.Of(windowId) is { } title ? Clip(title, MaximumTargetCharacters) : null);
+
+    /// <summary>CONS6: the card's subject of an app.close held for an application nobody named: its name and how many
+    /// windows and processes of it the close reaches («Símbolo del sistema: cierra 0 ventanas y 1 proceso»).</summary>
+    internal static string CloseReach(string target, int windows, int processes, bool english)
+    {
+        string Count(int n, string one, string many) => n.ToString(CultureInfo.InvariantCulture) + " " + (n == 1 ? one : many);
+        string reach = english
+            ? "closes " + Count(windows, "window", "windows") + " and " + Count(processes, "process", "processes")
+            : "cierra " + Count(windows, "ventana", "ventanas") + " y " + Count(processes, "proceso", "procesos");
+        return target.Length == 0 ? reach : target + ": " + reach;
+    }
+
+    // CONS1: a close by windowId is of that window, never of the application: «Cerrar ventana», not «Cerrar app».
+    private static bool ClosesAWindow(string operation, JsonObject arguments) =>
+        operation == "app.close" && arguments["appId"] is null && arguments["windowId"] is JsonValue;
 
     internal static JsonObject Started(string id, string operation, JsonObject arguments) => new()
     {
@@ -233,15 +301,15 @@ internal static class FieldStepProjection
     };
 
     /// <summary>The step as the view shows it, or null for a call that is not a step of its own: a call held for the
-    /// person's «sí» (the card shows it) and the person's answer itself. Its words are all in one language,
-    /// <paramref name="english"/> or Spanish, as the caller read it once.</summary>
+    /// person's «sí» (the card shows it), the person's answer itself, and a call they said «no» to (the card says nothing
+    /// was done). Its words are all in one language, <paramref name="english"/> or Spanish, as the caller read it once.</summary>
     internal static JsonObject? Finished(string id, NativeTurnStep step, string? net, bool english)
     {
         JsonObject? facts = Parse(step.Observation);
         string raw = step.Status;
         // A call the kernel challenged (or a heartbeat held) did not run: its card stands for it, never a chip.
         if (raw == "needs_confirmation" || (string?)facts?["status"] == "needs_confirmation"
-            || step.Operation == MindStep.ConfirmationAnswer)
+            || step.Operation == MindStep.ConfirmationAnswer || (string?)facts?["error"] == DeclinedByPerson)
         {
             return null;
         }
@@ -272,7 +340,7 @@ internal static class FieldStepProjection
             && Verifications.TryGetValue(verification ?? string.Empty, out (string Status, string Said, string SaidEn) shown))
         {
             view["status"] = shown.Status;
-            string observed = Facts(facts, english);
+            string observed = Facts(facts, english, step.Operation);
             string first = UiLanguage.Say(english, shown.Said, shown.SaidEn);
             view["obs"] = observed.Length == 0 ? first : first + " · " + observed;
         }
@@ -331,7 +399,7 @@ internal static class FieldStepProjection
     /// caller's <paramref name="context"/>, are in the one language the caller read (<paramref name="english"/>).</summary>
     internal static JsonObject Card(string id, string kind, string operation, JsonObject arguments, string risk,
         DateTimeOffset expiresUtc, string? context, bool english, bool effectStarted = false, string? cause = null,
-        string? shown = null) => new()
+        string? shown = null, string? said = null) => new()
     {
         ["who"] = "card",
         ["id"] = id,
@@ -339,11 +407,11 @@ internal static class FieldStepProjection
         ["kind"] = kind,
         // Uso real 02-11: a page held for a host nobody gave said «llega a otra persona» too, which a page does not; a
         // held call says why it was held, and only an unheld one its risk.
-        ["risk"] = cause is not null ? CauseLabel(cause, english) : RiskLabel(operation, risk, arguments, english),
-        ["title"] = Title(operation, english),
+        ["risk"] = cause is not null ? HeldLabel(operation, arguments, cause, english, said) : RiskLabel(operation, risk, arguments, english),
+        ["title"] = Title(operation, arguments, english),
         // COR1: a change of one of BAXY's own settings says which one and to what («Búsqueda web: activar»).
         // REM7 (REV15 D-2): a held memory call's datum, opened for the person's card only (NativeTurnConfirmation.Shown).
-        ["target"] = shown ?? OwnBrakes.Shown(operation, arguments, english) ?? Target(arguments),
+        ["target"] = shown ?? Subject(operation, arguments, english) ?? Target(arguments),
         ["context"] = context,
         ["expires"] = expiresUtc.ToUnixTimeMilliseconds(),
         ["effectStarted"] = effectStarted,
@@ -476,14 +544,48 @@ internal static class FieldStepProjection
 
     // Auditoría de la App (2026-10-23): a call the person's turn held (a read of a page, a game) has no risk of its own
     // to show, and its card said nothing of why it asked; the cause NetworkEgress gave the model is said.
+    // APPB7C (lista, fila 13; VIVO40 3 de 3, VIVOPC3 6 de 6, VIVOPC4 2 de 2): turning «Sin frenos» on waits for the «sí»
+    // whether or not the person asked for it (OwnBrakes.AlwaysAsks), and its card said «cambia un ajuste que no pediste»
+    // when they had. Its card says only that fact, true in every case; any other cause, as CauseLabel says it.
+    private static string? HeldLabel(string operation, JsonObject arguments, string cause, bool english, string? said) =>
+        cause == OwnBrakes.Cause && OwnBrakes.Relaxed(operation, arguments) is { } brake && OwnBrakes.AlwaysAsks(brake)
+            ? UiLanguage.Say(english, "activar «Sin frenos» siempre espera tu «sí»",
+                "turning on «No brakes» always waits for your «yes»")
+            // APPB12: an app.open of an installed name that lacks a word of the one the person said (NativeTurnLoop.NameNotSaidCause).
+            : cause == NativeTurnLoop.NameNotSaidCause && said is { Length: > 0 }
+            ? UiLanguage.Say(english, $"abrir «{Target(arguments)}»; dijiste «{said}»",
+                $"opening «{Target(arguments)}»; you said «{said}»")
+            : cause == NativeTurnLoop.NameNotSaidCause
+            ? CauseLabel(NativeTurnLoop.UnnamedCause, english)
+            // APPB14: a new document whose title is not the person's (NativeTurnLoop.TitleNotSaidCause): the title it writes
+            // inside and where it saves it (the file's name takes the title and a suffix, MicrosoftAccountAdapter).
+            : cause == NativeTurnLoop.TitleNotSaidCause && arguments["title"] is JsonValue titled
+                && titled.TryGetValue(out string? title) && title is { Length: > 0 }
+            ? UiLanguage.Say(english, $"crear «{title}» (.{FormatOf(arguments)}) en Documentos\\BAXY, con un título que no dijiste",
+                $"creating «{title}» (.{FormatOf(arguments)}) in Documents\\BAXY, with a title you did not say")
+            : CauseLabel(cause, english);
+
+    private static string FormatOf(JsonObject arguments) =>
+        arguments["format"] is JsonValue format && format.TryGetValue(out string? value) && value is "xlsx" ? "xlsx" : "docx";
+
     private static string? CauseLabel(string? cause, bool english) => cause switch
     {
         _ when MemoryCauseLabel(cause, english) is { } memory => memory,
         "host_not_from_session" => UiLanguage.Say(english, "va a un sitio que nadie dio", "goes to a site no one mentioned"),
         "game_title_not_said" => UiLanguage.Say(english, "un juego que no nombraste", "a game you did not name"),
+        // APPB2 (VIVOPC1 fila 16), APPB8C (RVAPPB8 C1): a word of its title is among the person's words; only that.
+        NetworkEgress.GameTitlePartlySaid => UiLanguage.Say(english, "su nombre lleva alguna palabra que dijiste",
+            "its name has a word you said"),
+        // APPB2 (VIVOPC1 fila 20): a change of track after this turn's play failed.
+        NetworkEgress.SkipAfterFailedPlay => UiLanguage.Say(english, "pasa de pista tras un fallo al poner algo",
+            "skips a track after a play failed"),
+        // PROC1: a search with none of their words, made again after it went back once (NetworkEgress.Holds).
+        NetworkEgress.QueryNotSaid => UiLanguage.Say(english, "busca algo que no dijiste", "searches for something you did not say"),
         OwnBrakes.Cause => UiLanguage.Say(english, "cambia un ajuste que no pediste", "changes a setting you did not ask for"),
         NativeTurnLoop.OfferedCause => UiLanguage.Say(english, "te lo ofrece BAXY; no lo pediste", "BAXY offers it; you did not ask"),
         NativeTurnLoop.ExitCause => UiLanguage.Say(english, "BAXY no puede volver a abrirse sola", "BAXY cannot open itself again"),
+        // CONS6: an app.open or app.close of an application the person's words did not name (MindStep.Unnamed).
+        NativeTurnLoop.UnnamedCause => UiLanguage.Say(english, "una app que no nombraste", "an app you did not name"),
         ToolProfile.OffCode => UiLanguage.Say(english, "está apagada en tu perfil; con tu sí se enciende sólo esta",
             "it is off in your tool profile; your yes turns on just this one"),
         // MEM8: one of the memory's: their «sí» turns them all on (ToolProfile.KeepOn).
@@ -537,7 +639,12 @@ internal static class FieldStepProjection
         : Reasons.TryGetValue(code, out (string Es, string En) said) ? UiLanguage.Say(english, said.Es, said.En)
         : fallback + " · " + code;
 
-    private static string Facts(JsonObject? facts, bool english)
+    // VIVA1 T13: what the task read back says when a reminder or an alarm rings and how often (inside «observed», where the
+    // provider writes it): «Verificado» was true of what the call asked, and the chip did not say what that was.
+    private const string AlarmsOperation = "schedule.alarms";
+    private static readonly string[] AlarmFacts = ["dueLocal", "recurrence"];
+
+    private static string Facts(JsonObject? facts, bool english, string operation)
     {
         if (facts is null)
         {
@@ -553,6 +660,17 @@ internal static class FieldStepProjection
         {
             shown.Add(UiLanguage.Say(english, "Fuente: ", "Source: ") + Clip(answeredBy, MaximumFactCharacters));
         }
+        if (operation == AlarmsOperation && facts["observed"] is JsonObject taken)
+        {
+            foreach (string key in AlarmFacts)
+            {
+                if (taken[key] is JsonValue { } told && told.TryGetValue(out string? text) && !string.IsNullOrWhiteSpace(text))
+                {
+                    shown.Add(key + ": " + Clip(text.Trim(), MaximumFactCharacters));
+                }
+            }
+        }
+
         foreach ((string key, JsonNode? value) in facts)
         {
             if (shown.Count == 4 || PlumbingFacts.Contains(key) || key == "answeredBy" || value is not JsonValue scalar)

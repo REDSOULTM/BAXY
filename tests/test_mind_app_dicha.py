@@ -45,12 +45,49 @@ def test_a_listed_application_nobody_said_goes_back_with_their_words(tmp_path: P
     assert "app_open → no se ejecutó: abría una aplicación que nadie nombró" in held
 
 
-def test_it_is_told_once_and_the_same_call_runs(tmp_path: Path, monkeypatch) -> None:
+def test_it_is_told_once_and_the_same_call_goes_on_held_for_their_yes(tmp_path: Path, monkeypatch) -> None:
+    # CONS1 (VIVO33 caso 31, E 1 de 2): its next said «call again: it opens», and «abre la aplicación administrator» opened
+    # «Símbolo del sistema». The same call again no longer opens by itself: the step goes to the App marked «unnamed», which
+    # holds it for the person's «sí»; the held result says so.
     monkeypatch.delenv("BAXY_AYUDAS", raising=False)
     other = _call("app_open", {"appId": "Notepad"})
     mind, _ = _with_list(tmp_path, [other, other])
-    assert mind.decide(1, "abre el bloc de notas")["arguments"]["appId"] == "Notepad"
+    step = mind.decide(1, "abre la aplicación administrator")  # APPB18: «el bloc de notas» is Notepad said (app_aliases)
+    assert step["arguments"]["appId"] == "Notepad" and step["unnamed"] is True
+    told = _not_run(mind)
+    assert len(told) == 1
+    assert "BAXY then asks them whether to open «Notepad» and only their yes opens it" in told[0]["next"]
+
+
+def test_another_name_after_the_held_one_opens_by_itself(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("BAXY_AYUDAS", raising=False)
+    mind, _ = _with_list(tmp_path, [_call("app_open", {"appId": "Notepad"}), _call("app_open", {"appId": "WordPad"})])
+    step = mind.decide(1, ASKED)
+    assert step["arguments"]["appId"] == "WordPad" and "unnamed" not in step
+
+
+def test_another_listed_name_nobody_said_after_the_held_one_goes_on_marked_too(tmp_path: Path, monkeypatch) -> None:
+    # CONS1 (banco, «abre administrator»: Command Prompt held, then «Windows PowerShell» opened by itself): the guard speaks
+    # once per turn, and what nobody named that comes after it goes to the App marked, to wait for the person's «sí».
+    monkeypatch.delenv("BAXY_AYUDAS", raising=False)
+    mind, _ = _with_list(tmp_path, [_call("app_open", {"appId": "Notepad"}), _call("app_open", {"appId": "Paint"})])
+    step = mind.decide(1, "abre administrator")
+    assert step["arguments"]["appId"] == "Paint" and step["unnamed"] is True
     assert len(_not_run(mind)) == 1
+
+
+def test_a_name_the_person_said_after_the_held_one_opens_with_no_mark(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("BAXY_AYUDAS", raising=False)
+    mind, _ = _with_list(tmp_path, [_call("app_open", {"appId": "Notepad"}), _call("app_open", {"appId": "Paint"})])
+    step = mind.decide(1, "abre paint, no el bloc")
+    assert step["arguments"]["appId"] == "Paint" and "unnamed" not in step
+
+
+def test_an_application_said_in_the_words_goes_with_no_mark(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("BAXY_AYUDAS", raising=False)
+    mind, _ = _with_list(tmp_path, [_call("app_open", {"appId": "Notepad"})])
+    step = mind.decide(1, "abre notepad")
+    assert step["arguments"]["appId"] == "Notepad" and "unnamed" not in step and _not_run(mind) == []
 
 
 def test_an_application_said_in_the_words_opens(tmp_path: Path, monkeypatch) -> None:
@@ -63,12 +100,23 @@ def test_an_application_said_in_the_words_opens(tmp_path: Path, monkeypatch) -> 
         assert _not_run(mind) == [], said
 
 
-def test_a_name_outside_the_list_opens_as_written(tmp_path: Path, monkeypatch) -> None:
+def test_a_name_outside_the_list_the_person_said_opens_as_written(tmp_path: Path, monkeypatch) -> None:
     # Whether it is installed is the result's to say (app_not_found, app_ambiguous), not this aid's.
     monkeypatch.delenv("BAXY_AYUDAS", raising=False)
     mind, _ = _with_list(tmp_path, [_call("app_open", {"appId": "Bloc de notas"})])
-    assert mind.decide(1, "abre algo para escribir")["arguments"]["appId"] == "Bloc de notas"
+    assert mind.decide(1, "abre el bloc de notas")["arguments"]["appId"] == "Bloc de notas"
     assert _not_run(mind) == []
+
+
+def test_a_name_outside_the_list_nobody_said_is_held_too(tmp_path: Path, monkeypatch) -> None:
+    # APPB18 (VIVOPC10 B3): the core resolves a name outside the list to an installed one («Bloc de notas» is the
+    # Notepad listed here, «Notepad» the Bloc de notas of a Spanish list): «abre algo para escribir» opened it with no
+    # question. It is judged as a listed one is (tests/test_mind_app_fuera_de_lista.py).
+    monkeypatch.delenv("BAXY_AYUDAS", raising=False)
+    mind, _ = _with_list(tmp_path, [_call("app_open", {"appId": "Bloc de notas"}), _say("¿Abro el Bloc de notas?")])
+    mind.decide(1, "abre algo para escribir")
+    told = _not_run(mind)
+    assert len(told) == 1 and told[0]["appId"] == "Bloc de notas"
 
 
 def test_an_application_said_turns_before_or_offered_opens(tmp_path: Path, monkeypatch) -> None:
@@ -111,3 +159,44 @@ def test_in_english_mode_the_line_of_the_turn_has_no_spanish(tmp_path: Path, mon
         harness_language.use("es")
     held = [m["content"] for m in server.bodies[-1]["messages"] if m["role"] == "tool"][-1]
     assert "app_open → not run: it would have opened an application nobody named" in held and "ejecut" not in held
+
+
+# VIVA2 (T23 de VIVO6, 19-11: «ponme un juego para entretenerme» → game_store_search abrió Steam y el modelo llamó
+# app_open Steam tres veces: el nombre «Steam» salía del recibo de la propia acción, y «said_app» lo daba por dicho).
+STEAM_LIST = ("Opens an application. Installed applications (use one of these names as appId): Calculator; Notepad; "
+              "Paint; Steam.")
+
+
+def _steam_mind(tmp_path: Path, replies: list):
+    mind, server = _mind(tmp_path, replies)
+    mind.tools = [{"type": "function", "function": {"name": "app_open", "description": STEAM_LIST, "parameters": {
+        "type": "object", "properties": {"appId": {"type": "string"}}, "required": ["appId"]}}}]
+    mind.risk = {"game_store_search": "low_reversible", "app_installed": "read_only", "app_open": "low_reversible"}
+    return mind, server
+
+
+def test_a_name_only_an_unasked_result_shows_is_not_said(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("BAXY_AYUDAS", raising=False)
+    opened = json.dumps({"status": "failed", "error": "place_not_opened", "observed": {
+        "appId": "Steam", "displayName": "Steam", "opened": True, "place": "results"}})
+    open_steam = _call("app_open", {"appId": "Steam"})
+    open_steam["choices"][0]["message"]["tool_calls"][0]["id"] = "c2"
+    mind, _ = _steam_mind(tmp_path, [_call("game_store_search", {"query": "juego divertido"}), open_steam,
+                                     _say("¿Qué juego quieres?")])
+    assert mind.decide(1, "ponme un juego para entretenerme")["operation"] != "app.open"
+    step = mind.continue_turn(2, opened)
+    assert step["kind"] != "action"
+    told = _not_run(mind)
+    assert len(told) == 1 and told[0]["appId"] == "Steam" and told[0]["error"] == "application_not_named"
+
+
+def test_a_name_a_read_showed_is_still_said(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("BAXY_AYUDAS", raising=False)
+    listed = json.dumps({"status": "completed", "verification": "output_only", "observed": {
+        "applications": [{"displayName": "Steam"}, {"displayName": "Paint"}]}})
+    open_steam = _call("app_open", {"appId": "Steam"})
+    open_steam["choices"][0]["message"]["tool_calls"][0]["id"] = "c2"   # each call of a conversation has its own id
+    mind, _ = _steam_mind(tmp_path, [_call("app_installed", {}), open_steam])
+    assert mind.decide(1, "¿qué tengo para jugar?")["kind"] == "action"
+    assert mind.continue_turn(2, listed)["arguments"]["appId"] == "Steam"
+    assert _not_run(mind) == []

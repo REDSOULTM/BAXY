@@ -2,12 +2,14 @@
 
 ## Cancelación de eco
 
-Esta rueda y PyAudioWPatch no están en el lock desde `22b470dd0`: el paquete funciona con el eco apagado.
+Esta rueda vuelve al lock con DIAX4 (2026-11-16): salió en `22b470dd0` junto con PyAudioWPatch y desde entonces toda BAXY
+instalada oía con el eco apagado. PyAudioWPatch no vuelve (su binario está compilado con mingw-w64): el loopback lo lee
+`src/baxy_mind/voice_loopback.py` con ctypes.
 `pywebrtc_audio-0.2.0+baxy.1-cp312-cp312-win_amd64.whl` expone la última trama
 lineal de AEC3 además de su salida suprimida. El parche cambia el binding; no
 ajusta el algoritmo ni añade otro cancelador. BAXY oye la salida lineal:
 `src/baxy_mind/voice_echo.py` quita del micrófono lo que suena en el PC (la
-referencia llega por loopback WASAPI con PyAudioWPatch) antes de la palabra de activación, el VAD y el reconocedor. Por qué la
+referencia llega por loopback WASAPI, `voice_loopback.py`) antes de la palabra de activación, el VAD y el reconocedor. Por qué la
 lineal y no la suprimida está en el comentario de `EchoCanceller` (`src/baxy_mind/voice_echo.py`).
 
 La receta `scripts/build_webrtc_runtime.py` verifica el tarball oficial 0.2.0,
@@ -30,7 +32,7 @@ El binario final tiene SHA-256
 `a23633725342f1ca3425c81a0927e3d6ef7d050452415e24b6a4cabe540416eb`.
 La reconstrucción no promete identidad binaria entre compiladores o rutas diferentes;
 el consumidor instala el binario fijado mediante `pylock.runtime-win-x64.toml` y
-`scripts/setup_mind_voice.ps1`, sin compilador. Fuera del lock desde `22b470dd0`: quien lo use lo instala a mano. El cancelador ya no requiere un modelo externo ni instalador de activos.
+`scripts/setup_mind_voice.ps1`, sin compilador. El cancelador ya no requiere un modelo externo ni instalador de activos.
 
 Los tramos 255–256 comprobaron igualdad exacta de ambas señales en 13.433 bloques
 de doce grabaciones de desarrollo, incluidas las señales de la prueba física 254.

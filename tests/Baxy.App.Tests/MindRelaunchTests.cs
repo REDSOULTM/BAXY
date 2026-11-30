@@ -180,6 +180,8 @@ public sealed class MindRelaunchTests
             fake.Script(holding);
             Task<(int Status, JsonObject Body)> turn = view.SendAsync("POST", "/turn", new JsonObject { ["text"] = "otra" });
             Assert.That(await fake.WaitSeenAsync("turn.decide", count: 2), Is.True);
+            string saved = Directory.GetFiles(Path.Combine(fake.DataRoot, "sessions"), "*.json").Single();
+            DateTime savedAt = File.GetLastWriteTimeUtc(saved);
             foreach (int pid in fake.LiveProcesses)
             {
                 using Process process = Process.GetProcessById(pid);
@@ -187,9 +189,10 @@ public sealed class MindRelaunchTests
             }
 
             await turn;
-            // Every save of the conversation says so to the view (its surfaces): the lost turn's is the second.
+            // The lost turn's end saves the conversation again. RAIL5 (RVS12 A4): not counted by the view's surfaces any
+            // more, which also tell the lost mind's count leaving the rail.
             Assert.That(await ViewModelHarness.UntilAsync(() =>
-                view.Sink.Events.Count(static e => (string?)e["type"] == "surfaces") == 2 && !viewModel.IsMindReady), Is.True);
+                File.GetLastWriteTimeUtc(saved) != savedAt && !viewModel.IsMindReady), Is.True);
             fake.Script(Exporting());
             await ViewModelHarness.StartMindAsync(viewModel);
 

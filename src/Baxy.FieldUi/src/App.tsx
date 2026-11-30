@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { useBaxy } from './store';
 import { getJson, send, sendTold } from './api';
 import { Rail, type PanelId } from './components/Rail';
@@ -10,9 +10,9 @@ import { Cosmos } from './components/Cosmos';
 import { Face } from './components/face/Face';
 import { AvatarVid } from './components/AvatarVid';
 import { useLipActive } from './lip';
-import { liveText } from './live';
+import { liveParts } from './live';
 import { Globe, Icon } from './components/Icon';
-import { cardProfileText, causeText, localProblemWords, noWakeText, TUNED_PROBLEM, type FailureMemory, type FailureRead } from './causes';
+import { answersOf, answersShort, apiSaid, cardProfileText, causeText, localProblemWords, noWakeText, TUNED_PROBLEM, type Answers, type FailureMemory, type FailureRead } from './causes';
 import { refusalSaid, type Failing } from './externalErrors';
 import { draftKeys, draftTab } from './drafts';
 import { Panel } from './components/Panel';
@@ -22,6 +22,7 @@ import { SessionsPanel } from './components/panels/SessionsPanel';
 import { TriggersPanel } from './components/panels/TriggersPanel';
 import { RoutinesPanel } from './components/panels/RoutinesPanel';
 import { SettingsPanel, type A11y, type SettingsTab } from './components/panels/SettingsPanel';
+import { DEFAULT_MIC, MicFirstRun } from './components/MicFirstRun';
 import type { BaxyState, GeneralSettings, Metrics, MicMode, ProposalSettings } from './types';
 import { CHAT_WIDTH, keepLook, readLook, REPLY_PX, RING_SPEED, YOU_PX, type Look } from './look';
 import { SAVING, stillIn, useCalm, useFocused } from './still';
@@ -54,6 +55,12 @@ function stored<T extends string>(key: string, allowed: readonly T[], fallback: 
 }
 function keep(key: string, value: string) {
   try { localStorage.setItem(key, value); } catch { /* presentation only */ }
+}
+const MIC_MODES = ['off', 'always', 'ptt'] as const;
+/** APPB13 (MICDEF1): whether this profile has a microphone mode of its own. Without one the default («Siempre activo») is
+ *  only what the first-launch card marks: nothing opens the microphone until the person chooses. */
+function micChosenBefore(): boolean {
+  try { return (MIC_MODES as readonly (string | null)[]).includes(localStorage.getItem('baxy.mic')); } catch { return false; }
 }
 
 // uso-116: «El modelo no está disponible» alone left a new user with nothing to do: it goes with why, when it is known.
@@ -120,7 +127,12 @@ export default function App() {
   const [look, setLookState] = useState<Look>(readLook);
   const setLook = useCallback((l: Look) => { setLookState(l); keepLook(l); }, []);
   const CHATW = CHAT_WIDTH[look.chat];
-  const [mic, setMicState] = useState<MicMode>(() => stored('baxy.mic', ['off', 'always', 'ptt'] as const, 'always'));
+  const [mic, setMicState] = useState<MicMode>(() => stored('baxy.mic', MIC_MODES, DEFAULT_MIC));
+  // APPB13 (MICDEF1, VIVO43, VIVOOID): a profile that never chose a mode did not ask: the view opened the real microphone
+  // by itself as «Siempre activo». It is opened only once chosen (the card of the first launch, the microphone's menu or
+  // Settings); the card closed without choosing comes back at the next launch.
+  const [micChosen, setMicChosen] = useState(micChosenBefore);
+  const [micCardClosed, setMicCardClosed] = useState(false);
 
   // ---- the host's settings ----
   const [bypass, setBypassState] = useState(false);
@@ -128,20 +140,24 @@ export default function App() {
   const [cardLife, setCardLife] = useState<{ confirm: number; proposal: number } | null>(null);
   const [general, setGeneral] = useState<GeneralSettings | null>(null);
   // the model behind an API that answers now: «todo local» is not true while it does
-  const [api, setApi] = useState<string | null>(null);
+  // EXT1, RVT6 X2-X3: the other model as the host says it, answering or starting; undefined until its first reading
+  const [answers, setAnswers] = useState<Answers | null | undefined>(undefined);
+  const api = answers?.active && answers.where !== 'local' ? answers.model : null;
   // a model of this PC other than BAXY's own (Ollama) in use: the rail's reading of BAXY's model is not that one's
-  const [otherLocal, setOtherLocal] = useState<string | null>(null);
+  const otherLocal = answers?.active && answers.where === 'local' ? answers.model : null;
   const [apiCapped, setApiCapped] = useState(false);
   // whether the host offers another model at all (ExternalModel.Available): the breakdown's way out to it (API1)
   const [otherOffered, setOtherOffered] = useState(false);
   // the other model's place and name, for its refusal said in English (REV_VISTA V-04)
   const [failing, setFailing] = useState<Failing>({});
   useEffect(() => {
-    const read = () => void getJson<{ available?: boolean; active?: boolean; activeLocal?: boolean; activeModel?: string | null; lastError?: string | null; provider?: string; model?: string }>('/settings/external-model')
+    const read = () => void getJson<Parameters<typeof answersOf>[0] & { available?: boolean; lastError?: string | null }>('/settings/external-model')
       .then((e) => {
-        if (!e) return;
+        // a host that offers no other model answers nothing here: BAXY's own it is
+        if (!e) { setAnswers((a) => a ?? null); return; }
         setOtherOffered(e.available === true);
-        setApi(e.active && !e.activeLocal ? e.activeModel ?? null : null); setOtherLocal(e.active && e.activeLocal ? e.activeModel ?? null : null); setApiCapped(!!e.active && !!e.lastError?.startsWith('TOPE'));
+        const now = answersOf(e);
+        setAnswers((a) => (JSON.stringify(a) === JSON.stringify(now) ? a : now)); setApiCapped(!!e.active && !!e.lastError?.startsWith('TOPE'));
         setFailing((f) => { const now = { provider: e.provider ?? null, model: e.activeModel ?? e.model ?? null }; return f.provider === now.provider && f.model === now.model ? f : now; });
       });
     read();
@@ -178,6 +194,8 @@ export default function App() {
   const narrow = fw > 0 && fw < NARROW;
   const [chatOpen, setChatOpen] = useState(true);
   const [notice, setNotice] = useState<{ b: string; t: string } | null>(null);
+  // I163: a typed request the host left because another turn ran (turn_in_progress), until that turn and its question end
+  const [leftTyped, setLeftTyped] = useState(false);
   // COX-1: how long the box's request is when it is longer than the host takes; 0 when it fits
   const [tooLong, setTooLong] = useState(0);
   const [maximized, setMaximized] = useState(false);
@@ -304,6 +322,9 @@ export default function App() {
   const label = state === 'error' ? (voiceError ? t.w(LABEL.error) : apiCapped ? t('Llegaste al tope de gasto de la API', 'You reached the API spending cap') : failureLabel(s.agent.failure, s.agent.failureCause, s.agent.failureMemory, s.agent.failureRead, t, { why: s.agent.failureWhy, kind: s.agent.failureKind, failing }))
     // uso 95: written while the model starts, the message waits for it (the host answers it once it is up)
     : state === 'booting' && s.agent.waitingForMind ? t('Arrancando · tu mensaje espera', 'Starting · your message is waiting')
+      // ARR3C: a slow local engine is waited for (never killed while alive) and said as such, not as a failure.
+      // ARR3D: also when it is a recovery with the model already up (the host idles then, the engine is relaunching)
+      : (state === 'booting' || state === 'idle') && s.agent.engineLate ? t('El motor local tarda más de lo normal', 'The local engine is taking longer than usual')
       : t.w(LABEL[state]);
 
   // how long the model took this time, kept as this view's note for the next start (never a promise)
@@ -331,8 +352,12 @@ export default function App() {
   // answer to «BAXY», and the microphone showed off with nothing said. Said for as long as that is their choice, once the
   // model is up (a mind starting again has not told its ear yet).
   const noWakeWhy = s.voice.no_wake === true ? noWakeText(s.voice.wake_problem, t) : null;
-  const noWake = noWakeWhy && mic === 'always' && s.agent.built && powered && !!s.boot?.model && !booting
+  const noWake = noWakeWhy && micChosen && mic === 'always' && s.agent.built && powered && !!s.boot?.model && !booting
     ? { b: t('Voz', 'Voice'), t: noWakeWhy } : null;
+  // EXT1 (1.5.6 installed, 2026-11-17): «Ignorar lo que suena en el PC» was on and did not start (its runtime lacked a
+  // module) on every installation; music covered a request and nothing said why. Said while the microphone listens.
+  const echoOff = s.voice.echo_off === true && s.voice.mode !== 'off' && !!s.boot?.model && !booting
+    ? { b: t('Voz', 'Voice'), t: t('no puedo quitar lo que suena en el PC: con música o vídeos sonando puedo oírte mal', 'I can’t take out what the PC plays: with music or videos playing I may mishear you') } : null;
   // QWB2: the person chose the tuned model and this start could not use it (missing or damaged): said once the model is
   // up, for as long as that is so, as BAXY goes on with the stock model.
   const tunedProblem = s.boot?.tunedProblem;
@@ -347,7 +372,19 @@ export default function App() {
   // said once, when the model is up, until the person's first request (Settings → Tools goes on saying it).
   const cardProfile = s.boot?.cardProfile;
   const cardNote = cardProfile && !s.cardSeen && !!s.boot?.model && !booting ? { b: t('Perfil', 'Profile'), t: cardProfileText(cardProfile, t) } : null;
-  const shownNotice = notice ?? long ?? dropped ?? noWake ?? local ?? tuned ?? cardNote;
+  // I163 (RVT15 A1.2, A1.5): a typed request left because another ran stays said while that turn runs (2.6 s ended
+  // before it, with the request still in the box and no reason seen); once it ends with a question waiting for the
+  // person, the box is not an invitation to send it again: what is sent now answers that question
+  // (it ends with that turn and its question: adjusted while rendering, as React does for state that follows props)
+  // VIVA1 T17: «the turn goes on» is the host's state the label shows with the voice put aside: thinking, or speaking
+  // with a quiet thinking (a sentence in the queue in the middle of the turn); only idle, error or listening end it
+  const turnRunning = s.hostState === 'thinking' || (s.hostState === 'speaking' && s.hostQuiet === 'thinking');
+  if (leftTyped && !turnRunning && !pendingCard) setLeftTyped(false);
+  const leftNote = !leftTyped ? null
+    : turnRunning ? { b: 'BAXY', t: t('tu pedido escrito no se envió: BAXY estaba con otro pedido · sigue en la caja, envíalo cuando termine', 'your typed request wasn’t sent: BAXY was on another request · it’s still in the box, send it when it’s done') }
+    : pendingCard ? { b: 'BAXY', t: t('tu pedido escrito sigue en la caja sin enviar · BAXY espera tu respuesta a su pregunta: lo que envíes ahora la contesta', 'your typed request is still in the box, unsent · BAXY is waiting for your answer to its question: what you send now answers it') }
+    : null;
+  const shownNotice = notice ?? long ?? leftNote ?? dropped ?? noWake ?? echoOff ?? local ?? tuned ?? cardNote;
 
   // ---- captions and mood follow each reply: they last as long as reading it takes, plus a pause ----
   useEffect(() => {
@@ -360,7 +397,6 @@ export default function App() {
   const mood = s.sub && done.mood !== s.sub.key ? s.mood : null;
 
   // ---- what left the PC: the banner for 4.2 s; the rail and the antenna for the rest of the turn and 20 s after ----
-  const turnRunning = s.hostState === 'thinking';
   useEffect(() => {
     if (!s.net) return;
     const b = finish('banner', s.net.at, 4200);
@@ -445,7 +481,11 @@ export default function App() {
     // /turn answers when the turn ends: a request that got no answer may have been taken and is not given back to the
     // box (Enter would send it again); only one the host refused is
     const r = await sendTold('POST', '/turn', { text });
-    if (r.value === null) setNotice({ b: 'BAXY', t: t('no pudo recibir el pedido ahora', 'couldn’t take the request right now') });
+    setLeftTyped(r.code === 'turn_in_progress');
+    // VYT1: refused because another request ran (one by voice, heard as it was sent), it says which was left: this one,
+    // back in its box, as a voice request dropped while busy says so
+    if (r.code === 'turn_in_progress') setNotice({ b: 'BAXY', t: t('tu pedido escrito no se envió: BAXY estaba con otro pedido · sigue en la caja, envíalo cuando termine', 'your typed request wasn’t sent: BAXY was on another request · it’s still in the box, send it when it’s done') });
+    else if (r.value === null) setNotice({ b: 'BAXY', t: t('no pudo recibir el pedido ahora', 'couldn’t take the request right now') });
     return !r.refused;
   }, [t]);
   // the answer names the card it answers: a press or a key meant for one that ended never answers the next (the host
@@ -491,7 +531,7 @@ export default function App() {
   // the person's microphone choice is applied once BAXY can take voice commands
   const micApplied = useRef(false);
   const mindUp = !!s.boot?.model;
-  const setMic = useCallback(async (m: MicMode) => {
+  const setMic = useCallback(async (m: MicMode): Promise<boolean> => {
     const said = {
       off: t('micrófono apagado · solo texto', 'microphone off · text only'),
       always: t('siempre activo · di «BAXY» · en pruebas', 'always on · say “BAXY” · in testing'),
@@ -500,28 +540,31 @@ export default function App() {
     // while BAXY starts or rests the host takes no voice command: the choice is kept and applied when it can be
     // (once built, below; on waking, togglePower), instead of being refused and lost
     if (!s.agent.built || !mindUp || !powered) {
-      setMicState(m); keep('baxy.mic', m);
-      if (!s.agent.built || !mindUp) micApplied.current = false;
+      setMicState(m); keep('baxy.mic', m); setMicChosen(true);
+      // built and up but at rest: the mode is applied on waking (below), not now; not built or not up: when it is
+      micApplied.current = s.agent.built && mindUp;
       setNotice({ b: t('Voz', 'Voice'), t: said + (s.agent.built && mindUp ? t(' · al activar a BAXY', ' · when BAXY wakes up') : t(' · cuando termine de arrancar', ' · once it finishes starting')) });
-      return;
+      return true;
     }
     // the first change after a start waits for the voice to load: the mode shows at once and is said when applied
     setMicState(m);
     setNotice({ b: t('Voz', 'Voice'), t: t('cambiando el micrófono…', 'changing the microphone…') });
+    micApplied.current = true; // applied here: the start's own effect (below) does not apply it again
     const ok = await applyMic(m);
-    if (!ok) { setMicState(mic); setNotice({ b: t('Voz', 'Voice'), t: t('no se pudo cambiar el micrófono', 'couldn’t change the microphone') }); return; }
-    setMicState(m); keep('baxy.mic', m);
+    if (!ok) { micApplied.current = false; setMicState(mic); setNotice({ b: t('Voz', 'Voice'), t: t('no se pudo cambiar el micrófono', 'couldn’t change the microphone') }); return false; }
+    setMicState(m); keep('baxy.mic', m); setMicChosen(true);
     setNotice({ b: t('Voz', 'Voice'), t: said });
+    return true;
   }, [applyMic, s.agent.built, mindUp, powered, mic, t]);
   // FT/proveedores goal (review of the App): the core is built while the model still loads, and the voice belongs to
   // the mind: applied then, the saved mode found no mind and was never applied again. It waits for the mind, and a
   // mode that could not be applied is tried again when the mind comes back (a relaunch).
   useEffect(() => { if (!mindUp) micApplied.current = false; }, [mindUp]);
   useEffect(() => {
-    if (micApplied.current || !s.agent.built || !mindUp) return;
+    if (micApplied.current || !s.agent.built || !mindUp || !micChosen) return;
     micApplied.current = true;
     void applyMic(mic).then((ok) => { if (!ok) micApplied.current = false; });
-  }, [s.agent.built, mindUp, mic, applyMic]);
+  }, [s.agent.built, mindUp, micChosen, mic, applyMic]);
   const ptt = useRef(false);
   const pttStart = useCallback(() => {
     if (ptt.current || !['idle', 'speaking', 'standby'].includes(state)) return;
@@ -546,8 +589,12 @@ export default function App() {
   useEffect(() => {
     const woke = powered && !wasPowered.current;
     wasPowered.current = powered;
-    if (woke && s.agent.built && mindUp) void applyMic(mic);
-  }, [powered, s.agent.built, mindUp, applyMic, mic]);
+    if (woke && s.agent.built && mindUp && micChosen) void applyMic(mic);
+  }, [powered, s.agent.built, mindUp, micChosen, applyMic, mic]);
+  // the card of the first launch: seen once the mind is up (what the microphone would open for), until a mode is chosen
+  const askMic = !micChosen && !micCardClosed && s.agent.built && mindUp;
+  // the card goes away at once (a second press is not another start); a mode the host did not take is not chosen: it comes back
+  const chooseMic = useCallback((m: MicMode) => { setMicCardClosed(true); void setMic(m).then((ok) => { if (!ok) setMicCardClosed(false); }); }, [setMic]);
   const onGeneral = useCallback(async (p: Partial<GeneralSettings>) => {
     const r = await edit(() => send<GeneralSettings>('PUT', '/settings/general', p));
     if (r) setGeneral(r); else setNotice({ b: t('Ajustes', 'Settings'), t: t('no se pudo guardar', 'couldn’t save it') });
@@ -617,7 +664,7 @@ export default function App() {
       // Enter on a focused button of a card presses that button: on the card's «No» it is a No, never the card's Sí.
       // Any other focused button (the gear a closed panel gave the focus back to) does not take the card's Enter.
       const control = e.key === 'Enter' && !!a?.closest?.('.bx-card') && !!a.closest('button, a[href], select, [role="button"], [role="switch"]');
-      if (pendingCard && !ringingNow && !panel && !askClose && !typing && !control && (e.key === 'Enter' || e.key === 'Escape')) {
+      if (pendingCard && !ringingNow && !panel && !askClose && !askMic && !typing && !control && (e.key === 'Enter' || e.key === 'Escape')) {
         e.preventDefault();
         // OVL1: Enter is the key of the card's Sí and answers only when that button would take it; Esc is never held
         if (e.key === 'Escape' || enterApproves(pendingCard.id, e)) void answer(e.key === 'Enter', pendingCard.id);
@@ -634,6 +681,7 @@ export default function App() {
         return;
       }
       if (e.key === 'Escape' && askClose) { setAskClose(null); return; }
+      if (e.key === 'Escape' && askMic) { e.preventDefault(); setMicCardClosed(true); return; }
       if (e.key === 'Escape' && panel) setPanel(null);
       if (e.key === ' ' && mic === 'ptt' && !e.repeat && !panel && !(a && a.tagName === 'INPUT' && a.value)) { e.preventDefault(); pttStart(); }
     };
@@ -645,7 +693,7 @@ export default function App() {
     window.addEventListener('keyup', onUp);
     window.addEventListener('blur', onBlur);
     return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('keyup', onUp); window.removeEventListener('blur', onBlur); };
-  }, [pendingCard, ringingNow, panel, askClose, mic, answer, pttStart, pttEnd]);
+  }, [pendingCard, ringingNow, panel, askClose, askMic, mic, answer, pttStart, pttEnd]);
 
   // ---- what the face shows ----
   const expr = state === 'error' ? 'sad'
@@ -684,7 +732,8 @@ export default function App() {
   const canSend = s.agent.built;
   // what the microphone is really doing (the tray menu can switch the ear on or off): the person's push-to-talk choice,
   // else the host's own mode; at rest the ear is off by itself, so the choice it will wake with is shown
-  const shownMic: MicMode = mic === 'ptt' || !powered ? mic : s.voice.mode === 'wake' ? 'always' : s.agent.built && s.voice.mode === 'off' ? 'off' : mic;
+  // (a profile that has not chosen shows what is true: off, unless the tray switched the ear on)
+  const shownMic: MicMode = !micChosen ? (s.voice.mode === 'wake' ? 'always' : 'off') : mic === 'ptt' || !powered ? mic : s.voice.mode === 'wake' ? 'always' : s.agent.built && s.voice.mode === 'off' ? 'off' : mic;
 
   // the request box, under the face
   const input = <VoiceInput mic={shownMic} micAvailable={s.voice.available} micWaiting={s.voice.waiting_memory ?? null} noRecognizer={s.voice.no_recognizer === true} noWake={s.voice.no_wake === true} wakeProblem={s.voice.wake_problem ?? null} onMic={(m) => void setMic(m)} onPttStart={pttStart} onPttEnd={pttEnd}
@@ -717,6 +766,11 @@ export default function App() {
               {/* V5 D4: Sin frenos is chosen in Settings and stays in sight while it is on */}
               {bypass ? <button className="bx-bypass-pill" onClick={() => { setSettingsTab('confirmacion'); setPanel('settings'); }}
                 aria-label={t('Sin frenos: hace todo sin preguntar · abrir el ajuste', 'No brakes: does everything without asking · open the setting')}><Icon name="bolt" size={11} />{t('Sin frenos', 'No brakes')}</button> : null}
+              {/* EXT1 (real session, 17-11: a whole session by API and the view said «Modelo Qwen3.5-4B»): which model answers
+                  and that it is not on this PC, in sight for as long as it is so; it opens Settings › Modelo */}
+              {api && answers ? <button className={'bx-api-pill' + (answers.where === 'here' ? ' here' : '')} onClick={() => { setSettingsTab('modelo'); setPanel('settings'); }}
+                aria-label={apiSaid(answers, t) + t(' · abrir Ajustes › Modelo', ' · open Settings › Model')} title={apiSaid(answers, t)}>
+                <Globe s={11} /><span>{t('Contesta ', 'Answering: ') + api + answersShort(answers, t)}</span></button> : null}
               {/* actualizar-ordenes-app: a newer BAXY is only told here; updating waits for «Actualizar» in Settings › General */}
               {s.update ? <button className="bx-update-pill" onClick={() => { setSettingsTab('general'); setPanel('settings'); }}
                 aria-label={t(`Hay una versión nueva de BAXY, la ${s.update.latest} · ver en Ajustes`, `A new BAXY is out, ${s.update.latest} · see it in Settings`)}>{t(`Versión ${s.update.latest}`, `Version ${s.update.latest}`)}</button> : null}
@@ -737,13 +791,23 @@ export default function App() {
             </div>
             {/* final 4, accesibilidad: the notices, the internet banner and a failure are drawn for a moment and were
                 never read by a screen reader; this region, always there, says them (politely, never over the voice) */}
-            <div className="sr-only" role="status" aria-live="polite">{liveText(banner, shownNotice, state === 'error' ? label : null, t)}</div>
+            {/* FIL21: each thing said is its own node and the region is not atomic, so the banner coming or leaving does not
+                have a notice that stays read again (a removed node is not announced; the separator is not read) */}
+            <div className="sr-only" role="status" aria-live="polite" aria-atomic="false">
+              {liveParts(banner, shownNotice, state === 'error' ? label : null, t).map((part, i) => (
+                <Fragment key={part.k}>{i ? <span aria-hidden="true"> · </span> : null}<span>{part.t}</span></Fragment>
+              ))}
+            </div>
+            {/* RVT6 X4: the badge appears without a word to who does not see it: said once, as it comes */}
+            <div className="sr-only" aria-live="polite">{api && answers ? apiSaid(answers, t) : ''}</div>
             <div className="bx-cbot">
-              {banner ? <div className="bx-netban" key={banner}><Globe s={11} /><b>{t('Salió a internet', 'Went online')}</b><span>· {banner}</span></div>
-                : shownNotice ? <div className="bx-notice" key={shownNotice.t}><b>{shownNotice.b}</b> · {shownNotice.t}</div> : null}
+              {/* FIL21 (T17 en vivo): the banner took a notice's place for its 4.2 s, so a note said while a web search ran
+                  was gone before the turn ended, and a brief notice (2.6 s) that came under it was never seen: both are drawn */}
+              {banner ? <div className="bx-netban" key={banner}><Globe s={11} /><b>{t('Salió a internet', 'Went online')}</b><span>· {banner}</span></div> : null}
+              {shownNotice ? <div className="bx-notice" key={shownNotice.t}><b>{shownNotice.b}</b> · {shownNotice.t}</div> : null}
               {breakdown ? <Breakdown failure={breakdown} cause={s.agent.failureCause ?? null} memory={s.agent.failureMemory ?? null} read={s.agent.failureRead ?? null} card={s.agent.failureCard ?? null} onProcessor={!!s.boot?.onProcessor}
                   onOtherModel={otherOffered ? () => { setSettingsTab('modelo'); setPanel('settings'); } : null} />
-                : booting && s.boot ? <Boot boot={s.boot} card={s.agent.failureCard ?? null} />
+                : booting && s.boot ? <Boot boot={s.boot} card={s.agent.failureCard ?? null} answers={answers} />
                 : <Caption state={state} sub={look.captions ? s.sub : null} subGone={subGone} live={s.live} step={s.running} waiting={waiting} />}
               {input}
             </div>
@@ -777,6 +841,8 @@ export default function App() {
           lang={general?.language ?? 'auto'} onLang={(l) => void onLang(l)} initialTab={settingsTab} look={look} onLook={setLook}
           proposals={proposals} proposalSeconds={cardLife?.proposal ?? null} onProposals={(p) => void onProposals(p)} />
       ) : null}
+      {/* last: over any panel that was open when the mind came up (the panels' veils share a level, the later one wins) */}
+      {askMic ? <MicFirstRun onChoose={chooseMic} onLater={() => setMicCardClosed(true)} /> : null}
     </div>
     </LangContext.Provider>
   );

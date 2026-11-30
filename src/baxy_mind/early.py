@@ -1,7 +1,7 @@
 """BAXY Renew al máximo, palancas 2 y 5 (artifacts/renew/maximo/INVESTIGACION_PALANCAS_2.md): latency only; what BAXY
 decides and says does not change.
 
-2. **Decisión anticipada.** A spoken request ends after END_SILENCE_S (0.9 s) of silence, and only then did the model
+2. **Decisión anticipada.** A spoken request ends after END_SILENCE_S (1.0 s) of silence, and only then did the model
    start deciding (p50 ~1.1 s from the person's words to the first step, practice e2e). The voice tells the mind what
    was said EARLY_SILENCE_S into that silence (Voice.on_early), and the mind decides right then, on its request loop,
    with every effect held: the reply is not sent, the trace rows are held, the voice's look-ahead is only recorded, and
@@ -12,7 +12,7 @@ decides and says does not change.
    as it was: the mind's state (every attribute but the shared ones, deep-copied), no trace row, no look-ahead, and the
    slot holds again the text a read ahead had left in it (LlmServer.resident), so the next request reads what it would
    have read. One fact stays: the slot did read the person's words, so the warm-up no longer saves it (``_turned``).
-   Expected saving per spoken order with a hit: min(decision, END_SILENCE_S − EARLY_SILENCE_S) ≈ 0.7 s.
+   Expected saving per spoken order with a hit: min(decision, END_SILENCE_S − EARLY_SILENCE_S) ≈ 0.8 s.
 5. **Precalentar al oír «Baxy»** (palanca 5). When the wake word fires (or the microphone button opens a request), the
    conversation and the next turn's clock are read into the slot (Mind.prefill(clock=True)), while the person speaks:
    the GPU is awake and the decision reads only the person's words. Same prompt; only when it is read changes.
@@ -47,7 +47,7 @@ HOLD_S = 5.0
 # writes it; the tests prove it equal), and two facts of the slot: it read the person's words (``_turned``, so the
 # warm-up never saves it) and the rows being held.
 SHARED = frozenset({"server", "system_one", "trace", "_log_lock", "foresee", "_turned", "_holding", "tools", "english",
-                    "arguments", "names", "wire_to_op", "wires", "risk", "effects", "constants"})
+                    "arguments", "names", "wire_to_op", "wires", "risk", "effects", "constants", "_catalog_schemas"})
 
 
 def early_silence() -> float | None:
@@ -112,7 +112,8 @@ def _same(pending: Any, guessed: Any) -> bool:
 def told(message: dict[str, Any]) -> dict[str, Any]:
     """What a turn.decide tells the mind for its turn, as the Mind attributes the sidecar sets before deciding: RUT1, the
     person's routines (none sent is none kept); MEM8C, the memory's records (none sent, not known); ALR4, the language
-    (only when sent)."""
+    (only when sent); PERF2 (RVS13 A4), a start's stand-in for the person's profile over (the person chose in Settings the
+    one that runs): the clock line no longer says it (card_profile_now)."""
     records = message.get("memoryRecords")
     facts: dict[str, Any] = {
         "routines": message["routines"] if isinstance(message.get("routines"), list) else [],
@@ -120,6 +121,8 @@ def told(message: dict[str, Any]) -> dict[str, Any]:
         else None}
     if message.get("lang") in ("es", "en"):
         facts["lang"] = message["lang"]
+    if message.get("standInOver") is True:
+        facts["_card_now"] = ""
     return facts
 
 
@@ -240,6 +243,8 @@ class Anticipation:
                   else "named" if message.get("named")
                   # ALR1: or without the note of what rings now (RINGING_NOTE).
                   else "ringing" if message.get("ringing")
+                  # GUA6/GUA7: or without the dialog the App checked is still waiting (dialog_close_again reads it).
+                  else "dialog" if message.get("dialog")
                   # DIAX1 (the owner's F2, 16-11): or with the routines, memory or language the request before told
                   # (the sidecar sets them from each request, after this): «Tiempo.», said 11 s after the request that
                   # saved its routine, was decided early without it, and the model's answer took the routine's place.
@@ -270,17 +275,20 @@ class Anticipation:
     def decide(self, request_id: Any, text: str, pending: dict[str, Any] | None,
                unsure: list[tuple[str, float]] | None = None, front: dict[str, Any] | None = None,
                named: list[dict[str, Any]] | None = None,
-               ringing: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+               ringing: list[dict[str, Any]] | None = None,
+               dialog: dict[str, Any] | None = None) -> dict[str, Any]:
         """The App's turn.decide when no early decision was used: as always; after one that was put back, its row says
         why (``early``), so the A/B reads the misses beside the hits."""
         missed, discarded = self._missed, self._discarded
         self._missed, self._discarded = None, 0
+        # GUA6: told only when one waits, so a mind (or a double of one) that does not take it decides as before.
+        told_dialog = {"dialog": dialog} if dialog else {}
         if missed is None:
-            return self.mind.decide(request_id, text, pending, unsure, front, named, ringing)
+            return self.mind.decide(request_id, text, pending, unsure, front, named, ringing, **told_dialog)
         rows: list[dict[str, Any]] = []
         self.mind._holding = (threading.get_ident(), rows)
         try:
-            return self.mind.decide(request_id, text, pending, unsure, front, named, ringing)
+            return self.mind.decide(request_id, text, pending, unsure, front, named, ringing, **told_dialog)
         finally:
             self.mind._holding = None
             if rows:

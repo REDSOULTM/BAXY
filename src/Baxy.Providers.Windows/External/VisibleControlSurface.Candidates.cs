@@ -10,7 +10,7 @@ internal static partial class VisibleControlSurface
     /// <summary>
     /// One root window of the desktop as a candidate: its process and its title.
     /// </summary>
-    internal readonly record struct DestinationWindow(string Process, string Title);
+    internal readonly record struct DestinationWindow(string Process, string Title, nint Handle = 0);
 
     /// <summary>
     /// The desktop's usable root windows in Z order (top first): visible, not a tool window, not BAXY's process, not the
@@ -20,5 +20,5 @@ internal static partial class VisibleControlSurface
     /// </summary>
     internal static IReadOnlyList<DestinationWindow> DestinationDesktop() =>
         [.. RootWindowsNow(0).Windows.Select(window => new DestinationWindow(
-            ViewProcess(window.Window).ProcessName, WindowTitle(window.Window)))];
+            ViewProcess(window.Window).ProcessName, WindowTitle(window.Window), window.Window))];
 }

@@ -44,8 +44,17 @@ internal sealed class FieldProductChannel : IAsyncDisposable
     // Each time a kept conversation's name changes after the view listed it (the model named one that closed): the view
     // reads the list again (surfaces, sessions_revision).
     private int _sessionsRevision;
+    // EXT1: the tools count the view was last told (-1: none told yet; the snapshot tells it).
+    private int _toolsShown = -1;
     // The last save of the conversation on screen did not reach the disk: the history says so until one does.
     private bool _unsaved;
+    // VIS3: the conversation's first words, its title for now, were heard with words the ear was unsure of.
+    private bool _labelHeardUnsure;
+    // VISTA1: how many times the model answered the ask to name the conversation still open (NameOpenAsync); VISTA3: an ask
+    // that was too early, gave way, failed or had no model on this PC is not counted.
+    private int _openNamings;
+    // VISTA3 (RVL29 A3): the model already named the conversation on screen: it is not asked again until it closes.
+    private bool _openNamed;
     private DateTimeOffset _sessionCreated = DateTimeOffset.UtcNow;
     // The rail's «Alarmas»: null while not read since the last change, and read again when the view asks for the surfaces
     // (OCR1, VIVO3 C1: with three alarms set by chat the rail said «—» until the triggers panel was opened).
@@ -85,6 +94,7 @@ internal sealed class FieldProductChannel : IAsyncDisposable
         FieldStepProjection.Validate();
         _viewModel.MessageAdded += OnMessageAdded;
         _viewModel.PropertyChanged += OnViewModelPropertyChanged;
+        _viewModel.CardProfileFitted += OnProfileFitted;
         _viewModel.MemoryChanged += OnMemoryChanged;
         _viewModel.EverythingForgotten += OnEverythingForgotten;
         _viewModel.StepStarted += OnStepStarted;
@@ -105,6 +115,8 @@ internal sealed class FieldProductChannel : IAsyncDisposable
         _ = WatchForUpdatesAsync(_lifetimeCancellation);
         // A mind that starts again gets back the conversation this view shows (2026-10-22, review of the App).
         _viewModel.KeptConversation = () => _sessions.Load(_sessionId)?.Mind;
+        // ...and keeps it with the mind that serves before a relaunch ends that mind (NTN2: a profile changed mid-turn).
+        _viewModel.KeepConversation = cancellationToken => SaveCurrentAsync(cancellationToken);
         // f6 estado: BAXY's own readings by voice are the ones this channel serves the view.
         _viewModel.OwnReader = ReadOwnAsync;
         _viewModel.Conversation = RunConversation;
@@ -842,6 +854,7 @@ internal sealed class FieldProductChannel : IAsyncDisposable
                 // A small context chosen for this profile's prefix may not fit the next one's (LocalContext).
                 _ = _viewModel.LocalContextState.KeepForEveryProfile();
                 _viewModel.ToolsChanged();
+                Publish(SurfacesEvent());
                 return Json(ToolsJson());
             }
             case ("PUT", "/settings/language"):
@@ -1045,10 +1058,16 @@ internal sealed class FieldProductChannel : IAsyncDisposable
 
         if (message.IsUser)
         {
-            if (_sessionLabel is null)
+            // VIS3 (real session, 17-11: a call to BAXY misheard was the title of a conversation by API, never named by the
+            // model): first words the ear was unsure of name it only until a request typed or heard surely comes; never
+            // an answer to a «sí» awaited (its Sí or No), nor a secret's placeholder.
+            if (_sessionLabel is null
+                || (_labelHeardUnsure && _sessionLabelBy == FieldSessionStore.LabelByFirst && !message.HeardUnsure
+                    && !message.Answers && message.Body != SensitiveText.Hidden))
             {
                 _sessionLabel = Clip(message.Body, 40);
                 _sessionLabelBy = FieldSessionStore.LabelByFirst;
+                _labelHeardUnsure = message.HeardUnsure;
             }
 
             Publish(ItemEvent(_transcript.You(message.Body, _viewModel.ThinksByApi)));
@@ -1106,9 +1125,13 @@ internal sealed class FieldProductChannel : IAsyncDisposable
 
         if (view is null)
         {
-            if (_transcript.Drop(step.Id) is { } reply)
+            // APPB9C (RVAPPB9 C1): a call the kernel challenged had started its step (it went to run). Its end, with no
+            // status of its own, takes the step's caption off (store.ts) before the reply leaves it: the overlay rebuilds
+            // its steps from that reply, so an end after it would add the step back.
+            if (_transcript.Drop(step.Id) is { } dropped)
             {
-                Publish(ItemEvent(reply));
+                Publish(StepEvent("end", dropped.Step));
+                Publish(ItemEvent(dropped.Reply));
             }
 
             return;
@@ -1205,7 +1228,7 @@ internal sealed class FieldProductChannel : IAsyncDisposable
         string id = _transcript.NextId("k");
         JsonObject card = FieldStepProjection.Card(id, asked.Proposal ? "proposal" : "confirm",
             asked.Operation, asked.Arguments, asked.Risk, asked.ExpiresUtc, context, english, asked.EffectStarted, asked.Cause,
-            asked.Shown);
+            asked.Shown, asked.Said);
         _pendingCard = (id, asked);
         Publish(ItemEvent(_transcript.Card(card)));
     }
@@ -1269,8 +1292,9 @@ internal sealed class FieldProductChannel : IAsyncDisposable
         string turnId = ShellTraceSink.TurnId;
         ShellTraceSink.Record(ShellTraceScopes.Bridge, turnId, ShellTraceStages.SubmitReceived);
         string text = (string?)ParseBody(body)?["text"] ?? string.Empty;
-        await _viewModel.WaitForCoreRecoveryAsync().ConfigureAwait(true);
-        if (!FieldBridgeContract.TryAcceptTurn(_viewModel.IsInputEnabled, text, out string turnError, out int turnStatus))
+        await _viewModel.WaitForCoreRecoveryAsync(CoreStartupBudget.TurnWaitsForCoreRecovery).ConfigureAwait(true);
+        if (!FieldBridgeContract.TryAcceptTurn(_viewModel.IsReady, _viewModel.IsBusy, text, out string turnError,
+                out int turnStatus))
         {
             return Error(turnError, turnStatus);
         }
@@ -1293,8 +1317,15 @@ internal sealed class FieldProductChannel : IAsyncDisposable
 
         try
         {
-            await _viewModel.SubmitAsync(new MissionInput(text, MissionInputSource.Text), arrivedAt, _lifetimeCancellation)
-                .ConfigureAwait(true);
+            if (!await _viewModel.SubmitAsync(new MissionInput(text, MissionInputSource.Text), arrivedAt,
+                    _lifetimeCancellation).ConfigureAwait(true))
+            {
+                // VYT1: another turn took the turn first (one by voice, while BAXY woke from rest): nothing ran, and the
+                // view gives the request back to its box and says so, instead of «accepted».
+                (string notTaken, int notTakenStatus) = FieldBridgeContract.NotTaken(_viewModel.IsReady,
+                    _viewModel.IsBusy);
+                return Error(notTaken, notTakenStatus);
+            }
         }
         catch (MissionInputRejectedException)
         {
@@ -1673,6 +1704,69 @@ internal sealed class FieldProductChannel : IAsyncDisposable
         }
     }
 
+    // VISTA1 (VIVO7 T48, fila 23: a conversation opened with «no» was called «no» through the turns after it): a conversation
+    // is called by its first words until the model names it, and the model named it only once it closed. After a turn, while
+    // it has no name of a person's or of its close, the model is asked for the name as it stands (Mind.title_of, open): with a
+    // subject it gives one, with none yet it leaves it empty. The mind asks nothing of the model after the first turn (VISTA3,
+    // RVL29 A1: the 4B could take for the subject what only BAXY said), so the first answers come from the second turn.
+    // Until a name is given it is asked again after each later turn, but only the asks the model answered count, up to
+    // MaximumOpenNamings (A2): one that gave way, failed or was early leaves the count as it was. Once the model has named
+    // it, it is not asked again (A3): a later ask could replace a good name with a worse one and costs a call. It is still
+    // «first» for the store (the open name is provisional): the conversation is named again with all of it when it closes
+    // (NameClosedAsync), and a name the person gave is never asked or replaced.
+    private const int MaximumOpenNamings = 4;
+
+    private async Task NameOpenAsync(JsonArray? mind)
+    {
+        if (mind is null || _disposed || _sessionLabel is null || _sessionLabelBy != FieldSessionStore.LabelByFirst
+            || _openNamed || _openNamings >= MaximumOpenNamings || _viewModel.IsBusy)
+        {
+            return;
+        }
+
+        string id = _sessionId;
+        string? title;
+        bool answered;
+        try
+        {
+            (title, answered) = await _viewModel.TitleMindSessionAnswerAsync(mind, _lifetimeCancellation, open: true)
+                .ConfigureAwait(true);
+        }
+        catch (Exception exception) when (exception is OperationCanceledException or IOException
+            or InvalidOperationException or JsonException)
+        {
+            (title, answered) = (null, false);
+        }
+
+        // Still the conversation on screen, and still called by its first words: the person may have named it meanwhile.
+        if (_disposed || id != _sessionId || _sessionLabelBy != FieldSessionStore.LabelByFirst)
+        {
+            return;
+        }
+
+        if (answered)
+        {
+            _openNamings++;
+        }
+
+        if (title is not { Length: > 0 and <= MaximumSessionLabel })
+        {
+            return;
+        }
+
+        _openNamed = true;
+        _sessionLabel = title;
+        _labelHeardUnsure = false; // a later request never takes the name back to a first sentence (VIS3)
+        if (_sessions.Load(id) is { } kept && kept.LabelBy == FieldSessionStore.LabelByFirst
+            && _sessions.Save(kept with { Label = title }))
+        {
+            Interlocked.Increment(ref _sessionsRevision);
+        }
+
+        Publish(SessionEvent());
+        Publish(SurfacesEvent());
+    }
+
     private async Task<FieldHttpResponse> NewSessionAsync(bool silence = true)
     {
         if (_viewModel.IsBusy)
@@ -1737,6 +1831,9 @@ internal sealed class FieldProductChannel : IAsyncDisposable
         _sessionId = id;
         _sessionLabel = string.IsNullOrWhiteSpace(label) ? null : label;
         _sessionLabelBy = labelBy;
+        _labelHeardUnsure = false;
+        _openNamings = 0;
+        _openNamed = false;
         _sessionCreated = created;
         if (_unsaved)
         {
@@ -2318,7 +2415,8 @@ internal sealed class FieldProductChannel : IAsyncDisposable
         if (name is nameof(MainWindowViewModel.IsReady) or nameof(MainWindowViewModel.IsBusy)
             or nameof(MainWindowViewModel.Failure) or nameof(MainWindowViewModel.IsMindPreparing)
             or nameof(MainWindowViewModel.IsMindReady) or nameof(MainWindowViewModel.HasPendingConfirmation)
-            or nameof(MainWindowViewModel.IsPowered) or nameof(MainWindowViewModel.IsAwaitingMind))
+            or nameof(MainWindowViewModel.IsPowered) or nameof(MainWindowViewModel.IsAwaitingMind)
+            or nameof(MainWindowViewModel.IsCoreLate))
         {
             Publish(AgentEvent());
         }
@@ -2326,6 +2424,13 @@ internal sealed class FieldProductChannel : IAsyncDisposable
         if (name is nameof(MainWindowViewModel.IsReady) or nameof(MainWindowViewModel.IsMindReady))
         {
             Publish(ModelEvent());
+        }
+
+        // EXT1: a profile changed by voice (or kept on with a «sí») relaunches the mind; the rail's count follows it.
+        if (name is nameof(MainWindowViewModel.IsMindReady) && Volatile.Read(ref _toolsShown) is >= 0 and var shown
+            && ToolsInProfile() != shown)
+        {
+            Publish(SurfacesEvent());
         }
 
         if (name is nameof(MainWindowViewModel.IsBusy) or nameof(MainWindowViewModel.IsListening)
@@ -2357,9 +2462,12 @@ internal sealed class FieldProductChannel : IAsyncDisposable
         // A turn that ended keeps the conversation as it stands (the session survives a restart).
         if (name is nameof(MainWindowViewModel.IsBusy) && !_viewModel.IsBusy && !_disposed)
         {
-            UnhandledFailures.Watch(SaveCurrentAsync(), "conversation.save");
+            UnhandledFailures.Watch(KeepAndNameOpenAsync(), "conversation.save");
         }
     }
+
+    private async Task KeepAndNameOpenAsync() => await NameOpenAsync(await SaveCurrentAsync().ConfigureAwait(true))
+        .ConfigureAwait(true);
 
     // «quiet» is the state without the voice: the view shows «speaking» while the voice really sounds (its lip
     // timeline) and this one in the voice's grace after it, so a notice said while the turn runs goes back to thinking.
@@ -2399,6 +2507,8 @@ internal sealed class FieldProductChannel : IAsyncDisposable
         // start failed (ram_insuficiente, vram_insuficiente, memoria_insuficiente, …) while none is up: the view says
         // both instead of a turn that ended with nothing.
         ["waitingForMind"] = _viewModel.IsAwaitingMind,
+        // ARR3C: the core is alive and its hello takes longer than usual; it is waited for, never told as a failure.
+        ["engineLate"] = _viewModel.IsCoreLate && !_viewModel.IsReady,
         ["failureCause"] = _viewModel.MindFailureCause,
         // VIVO1 F4: why the server of another model refused the turn, in the translator's words (ExternalModel.Refusal).
         ["failureWhy"] = _viewModel.Failure is "model_refused" or "model_refused_after_call"
@@ -2446,6 +2556,9 @@ internal sealed class FieldProductChannel : IAsyncDisposable
         // says it instead of an ear that is silently off. An ear without its recogniser is said as such (no_recognizer).
         ["no_wake"] = NoWake(),
         ["wake_problem"] = NoWake() ? _viewModel.WakeProblem : null,
+        // EXT1 (1.5.6 installed): «Ignorar lo que suena en el PC» is on and did not start; the view says it instead of an
+        // ear that hears the music over the person without a word.
+        ["echo_off"] = _viewModel.EchoOff,
     };
 
     // The start's pieces, each marked only once the mind reports it (null before); no percentage is made up.
@@ -2522,16 +2635,40 @@ internal sealed class FieldProductChannel : IAsyncDisposable
         ["sessions_revision"] = Volatile.Read(ref _sessionsRevision),
         ["memory"] = _memory.Count,
         ["memory_revision"] = Volatile.Read(ref _memoryRevision),
-        ["tools"] = Baxy.Kernel.Operations.ProductCatalog.ToolDescriptors.Count,
+        // EXT1 (real session, 17-11): the rail said 195 with Esencial (50): the tools the model is given, of the catalog's.
+        ["tools"] = ToolsInProfile(),
+        ["tools_total"] = Baxy.Kernel.Operations.ProductCatalog.ToolDescriptors.Count,
         ["triggers"] = _triggerCount,
         ["routines"] = _routineCount,
     };
 
+    // RAIL1 (VIVO7 W2: 194 and 130 in the rail, 195 and 131 in Settings → Tools): the tools the profile keeps, the same data Settings
+    // reads (GET /settings/tools «on»). Not what the mind withholds: with the memory's own switch off that also holds memory.save
+    // for the person's «sí», and the switch moved a number that is the profile's (the Capabilities panel lists it).
+    // RAIL2 (VIVO12 fila 6, three cold starts): no number until a mind has said what it takes (the hello of the card's start), as
+    // Completo's 195 was only the factory's and the card's start took Esencial's 50 seconds later; the view says «—».
+    // RAILU1 (r404 fila 6): the number is the active mind's own (ToolProfile.RailCount), with the identity it came with, and
+    // what runs: the profile chosen meanwhile is not counted until the mind that takes it says so.
+    private int? ToolsInProfile() => _viewModel.ToolProfileState.RailCount;
+
     private JsonObject SurfacesEvent()
     {
         JsonObject surfaces = Surfaces();
+        Volatile.Write(ref _toolsShown, (int?)surfaces["tools"] ?? -1);
         surfaces["type"] = "surfaces";
         return surfaces;
+    }
+
+    // ARR2 (P7): the profile the card's start took (ToolProfile.FitCard, at the mind's hello) is the rail's count from then,
+    // while the mind still reads its prefix; EXT1's own (above) waited for the mind to be ready.
+    // I177: told on the UI thread (MainWindowViewModel.CardProfileFitted): from the hello's thread the view took nothing, and
+    // _toolsShown said the new count all the same, so EXT1's at «Listo» did not say it either.
+    private void OnProfileFitted()
+    {
+        if ((ToolsInProfile() ?? -1) != Volatile.Read(ref _toolsShown))
+        {
+            Publish(SurfacesEvent());
+        }
     }
 
     private void OnMemoryChanged()
@@ -2769,6 +2906,7 @@ internal sealed class FieldProductChannel : IAsyncDisposable
         _disposed = true;
         _viewModel.MessageAdded -= OnMessageAdded;
         _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
+        _viewModel.CardProfileFitted -= OnProfileFitted;
         _viewModel.MemoryChanged -= OnMemoryChanged;
         _viewModel.EverythingForgotten -= OnEverythingForgotten;
         _viewModel.StepStarted -= OnStepStarted;
@@ -2780,6 +2918,7 @@ internal sealed class FieldProductChannel : IAsyncDisposable
         _viewModel.VoiceLip -= OnVoiceLip;
         _viewModel.VoiceWake -= OnVoiceWake;
         _viewModel.KeptConversation = null;
+        _viewModel.KeepConversation = null;
         _viewModel.Conversation = null;
         _viewModel.TurnReleased -= OnTurnReleased;
         _viewModel.TunedModelOnline -= OnTunedModelOnline;

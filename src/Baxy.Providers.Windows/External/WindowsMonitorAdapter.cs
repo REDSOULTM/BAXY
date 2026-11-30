@@ -10,7 +10,8 @@ namespace Baxy.Providers.Windows.External;
 /// chosen by that position or by being (or not being) the primary one, and reads the topology again. Never the only
 /// monitor on (PAN2: that one goes dark instead, Darken, and active true wakes it; PAN7: on a Modern Standby PC, where the
 /// display turning off is the standby, it goes black under a window instead, Blackout); the receipt says when BAXY's own window was on the one taken off (Windows moves it to one that stays).
-/// What a monitor looked like when this adapter took it off is kept, and putting it back says whether it came back the
+/// What a monitor looked like when this adapter took it off is kept (beside BAXY's data, PEQ1: a restarted app still knows
+/// it), and putting it back says whether it came back the
 /// same (asBefore). Windows itself restores the layout that set of monitors last had (<see cref="WindowsMonitorPlatform"/>).
 /// </summary>
 internal sealed class WindowsMonitorAdapter : IExternalOperationAdapter
@@ -37,13 +38,20 @@ internal sealed class WindowsMonitorAdapter : IExternalOperationAdapter
     // PAN7: whether going black lowered the panel's brightness (and taking the black off gives it back).
     private bool _brightnessLowered;
 
-    internal WindowsMonitorAdapter()
-        : this(new WindowsMonitorPlatform())
+    // PEQ1 (grupo 14): where what this adapter took off is kept, so a restarted app still knows it; null keeps nothing.
+    private readonly string? _keptFile;
+    private bool _keptLoaded;
+
+    internal WindowsMonitorAdapter(string dataRoot)
+        : this(new WindowsMonitorPlatform(), Path.Combine(dataRoot, "monitors-taken-off.v1.json"))
     {
     }
 
-    internal WindowsMonitorAdapter(IMonitorPlatform platform) =>
+    internal WindowsMonitorAdapter(IMonitorPlatform platform, string? keptFile = null)
+    {
         _platform = platform ?? throw new ArgumentNullException(nameof(platform));
+        _keptFile = keptFile;
+    }
 
     public bool CanHandle(string operation) => operation is "display.status" or "display.monitor.set";
 
@@ -58,6 +66,7 @@ internal sealed class WindowsMonitorAdapter : IExternalOperationAdapter
             cancellationToken.ThrowIfCancellationRequested();
             lock (_gate)
             {
+                LoadKept();
                 ForgetDarkAfterInput();
                 return ValueTask.FromResult(operation == "display.status"
                     ? Status(operation)
@@ -74,6 +83,7 @@ internal sealed class WindowsMonitorAdapter : IExternalOperationAdapter
     private ExternalCapabilityReceipt Status(string operation)
     {
         IReadOnlyList<MonitorState> monitors = _platform.Monitors();
+        ForgetWhatIsOnAgain(monitors);
         if (!monitors.Any(static monitor => monitor.Active))
         {
             return ExternalJson.Failure(operation, "display_devices_not_found");
@@ -98,6 +108,7 @@ internal sealed class WindowsMonitorAdapter : IExternalOperationAdapter
         string? which = arguments.TryGetProperty("monitor", out JsonElement monitorValue)
             && monitorValue.ValueKind == JsonValueKind.String ? monitorValue.GetString() : null;
         IReadOnlyList<MonitorState> monitors = _platform.Monitors();
+        ForgetWhatIsOnAgain(monitors);
         MonitorState[] on = monitors.Where(static monitor => monitor.Active).ToArray();
         MonitorState[] pool = active
             ? monitors.Where(static monitor => !monitor.Active).ToArray()
@@ -227,11 +238,13 @@ internal sealed class WindowsMonitorAdapter : IExternalOperationAdapter
             {
                 asBefore = now!.X == before.State.X && now.Y == before.State.Y
                     && now.Width == before.State.Width && now.Height == before.State.Height;
+                SaveKept();
             }
         }
         else
         {
             _takenOff[target.Key] = (target, position);
+            SaveKept();
         }
 
         return ExternalJson.Success(operation, ExternalJson.Create(writer =>
@@ -406,6 +419,114 @@ internal sealed class WindowsMonitorAdapter : IExternalOperationAdapter
                 writer.WriteEndObject();
             }),
         };
+
+    // I162 (RVT8 M-1): what was kept of a monitor BAXY took off is true only while that monitor stays off. One read on
+    // again (the person, Win+P or Windows turned it on; BAXY's own turning on already forgot it) is no longer one BAXY
+    // took off: its old place is not told nor used to choose it, in this run and after a restart. Under _gate.
+    private void ForgetWhatIsOnAgain(IReadOnlyList<MonitorState> monitors)
+    {
+        bool forgot = false;
+        foreach (MonitorState monitor in monitors)
+        {
+            forgot |= monitor.Active && _takenOff.Remove(monitor.Key);
+        }
+
+        if (forgot)
+        {
+            SaveKept();
+        }
+    }
+
+    // PEQ1: read once, under _gate. A file that cannot be read keeps nothing, as before this was kept.
+    private void LoadKept()
+    {
+        if (_keptLoaded || _keptFile is null)
+        {
+            return;
+        }
+
+        _keptLoaded = true;
+        try
+        {
+            if (!File.Exists(_keptFile))
+            {
+                return;
+            }
+
+            using JsonDocument document = JsonDocument.Parse(File.ReadAllText(_keptFile));
+            foreach (JsonElement entry in document.RootElement.GetProperty("takenOff").EnumerateArray())
+            {
+                var state = new MonitorState(
+                    entry.GetProperty("key").GetString()!,
+                    entry.GetProperty("name").GetString()!,
+                    false,
+                    entry.GetProperty("primary").GetBoolean(),
+                    entry.GetProperty("x").GetInt32(),
+                    entry.GetProperty("y").GetInt32(),
+                    entry.GetProperty("width").GetInt32(),
+                    entry.GetProperty("height").GetInt32(),
+                    entry.GetProperty("refreshHz").GetInt32());
+                _takenOff[state.Key] = (state, entry.GetProperty("position").GetString()!);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException
+            or InvalidOperationException or KeyNotFoundException or FormatException)
+        {
+            _takenOff.Clear();
+        }
+    }
+
+    // PEQ1: written whole after each change, under _gate. Not being able to write only means a restart forgets it.
+    private void SaveKept()
+    {
+        if (_keptFile is null)
+        {
+            return;
+        }
+
+        string temporary = _keptFile + "." + Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".tmp";
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(_keptFile)!);
+            using (FileStream stream = File.Create(temporary))
+            using (var writer = new Utf8JsonWriter(stream))
+            {
+                writer.WriteStartObject();
+                writer.WriteNumber("version", 1);
+                writer.WriteStartArray("takenOff");
+                foreach ((MonitorState state, string position) in _takenOff.Values)
+                {
+                    writer.WriteStartObject();
+                    writer.WriteString("key", state.Key);
+                    writer.WriteString("name", state.Name);
+                    writer.WriteBoolean("primary", state.Primary);
+                    writer.WriteNumber("x", state.X);
+                    writer.WriteNumber("y", state.Y);
+                    writer.WriteNumber("width", state.Width);
+                    writer.WriteNumber("height", state.Height);
+                    writer.WriteNumber("refreshHz", state.RefreshHz);
+                    writer.WriteString("position", position);
+                    writer.WriteEndObject();
+                }
+
+                writer.WriteEndArray();
+                writer.WriteEndObject();
+            }
+
+            File.Move(temporary, _keptFile, overwrite: true);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            try
+            {
+                File.Delete(temporary);
+            }
+            catch (Exception leftover) when (leftover is IOException or UnauthorizedAccessException)
+            {
+                // A temporary file left behind is overwritten by the next save.
+            }
+        }
+    }
 
     // A place asked for that is not the one the monitor had when this adapter turned it off.
     private bool Contradicts(MonitorState monitor, string which) =>

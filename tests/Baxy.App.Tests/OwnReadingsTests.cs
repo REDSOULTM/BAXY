@@ -110,15 +110,103 @@ public sealed class OwnReadingsTests
     [Test]
     public void TheMicrophoneResultSaysHowBaxyItselfListens()
     {
-        const string windows = "{\"status\":\"completed\",\"result\":{\"version\":1,\"muted\":false}}";
-        JsonNode told = JsonNode.Parse(NativeTurnLoop.WithListening(windows, NativeTurnLoop.ListeningOf(true, false)))!;
+        // MIC2 (RVS37 A5): the result's real shape, Windows' reading under «observed» (OperationVisibleFacts).
+        const string windows = "{\"status\":\"completed\",\"verification\":\"output_only\",\"observed\":{\"version\":1,\"muted\":false}}";
+        JsonNode told = JsonNode.Parse(NativeTurnLoop.WithListening(windows, NativeTurnLoop.ListeningOf(true, false, false), null))!;
 
         Assert.Multiple(() =>
         {
             Assert.That((string?)told["baxyListening"], Is.EqualTo(NativeTurnLoop.ListensOnTheButton));
-            Assert.That((bool?)told["result"]!["muted"], Is.False);
-            Assert.That(NativeTurnLoop.ListeningOf(true, true), Is.EqualTo(NativeTurnLoop.ListensForBaxy));
-            Assert.That(NativeTurnLoop.ListeningOf(false, true), Is.EqualTo(NativeTurnLoop.ListensNot));
+            Assert.That((bool?)told["observed"]!["muted"], Is.False);
+            Assert.That(NativeTurnLoop.ListeningOf(true, true, false), Is.EqualTo(NativeTurnLoop.ListensForBaxy));
+            Assert.That(NativeTurnLoop.ListeningOf(false, true, false), Is.EqualTo(NativeTurnLoop.ListensNot));
+        });
+    }
+
+    // MIC1 (H-139, caso 50: «¿tienes el micrófono encendido?» → «No, tu micrófono no está silenciado» 3 of 3 in Completo,
+    // with BAXY on its button): whether BAXY hears the person now goes typed, and said apart from Windows' switch. MIC2
+    // (RVS37): `off` says only that BAXY is not listening, and why where the App tells it, after Windows' switch (B1;
+    // banco MIC2: before it the model dropped «not listening» 20 of 20); the button pressed at that moment is said as
+    // hearing (A1); with Windows' reading missing, while BAXY would hear, neither the value nor the words are said (A2;
+    // banco MIC2: any words there brought «está silenciado» more often); the microphone Windows' adapter reads is its
+    // default one (A3).
+    [TestCase(true, false, false, false, null, false, "BAXY is not listening now: it hears the person only while they press "
+        + "its microphone button. Windows' default microphone (\"muted\" above) is a separate switch: it is not muted.")]
+    [TestCase(true, false, false, true, null, false, "BAXY is not listening now: it hears the person only while they press "
+        + "its microphone button. Windows' default microphone (\"muted\" above) is a separate switch: it is muted, and while it "
+        + "is, BAXY hears nothing.")]
+    [TestCase(true, true, false, false, null, true, "BAXY is listening now: it waits for the person to say «Baxy». "
+        + "Windows' default microphone (\"muted\" above) is a separate switch: it is not muted.")]
+    [TestCase(true, true, false, true, null, false, "BAXY is not hearing the person now: it waits for «Baxy», but "
+        + "Windows' default microphone (\"muted\" above) is a separate switch: it is muted, and while it is, BAXY hears nothing.")]
+    [TestCase(true, true, false, null, null, null, null)]
+    [TestCase(true, false, true, false, null, true, "BAXY is hearing the person now: its microphone button is pressed. "
+        + "Windows' default microphone (\"muted\" above) is a separate switch: it is not muted.")]
+    [TestCase(true, false, true, true, null, false, "BAXY's microphone button is pressed now, but "
+        + "Windows' default microphone (\"muted\" above) is a separate switch: it is muted, and while it is, BAXY hears nothing.")]
+    [TestCase(true, false, true, null, null, null, null)]
+    [TestCase(true, false, false, null, null, false, "BAXY is not listening now: it hears the person only while they press "
+        + "its microphone button. Windows' default microphone was not read.")]
+    [TestCase(false, true, false, false, null, false, "BAXY is not listening now. "
+        + "Windows' default microphone (\"muted\" above) is a separate switch: it is not muted.")]
+    [TestCase(false, false, false, true, null, false, "BAXY is not listening now. "
+        + "Windows' default microphone (\"muted\" above) is a separate switch: it is muted, and while it is, BAXY hears nothing.")]
+    [TestCase(false, false, false, false, NativeTurnLoop.OffWaitingMemory, false, "BAXY is not listening now. Windows' "
+        + "default microphone (\"muted\" above) is a separate switch: it is not muted. BAXY's voice is waiting for free memory "
+        + "to load.")]
+    [TestCase(false, false, false, false, NativeTurnLoop.OffNoRecognizer, false, "BAXY is not listening now. Windows' "
+        + "default microphone (\"muted\" above) is a separate switch: it is not muted. BAXY's speech recognition is missing.")]
+    public void TheMicrophoneResultSaysWhetherBaxyHearsNowApartFromWindows(
+        bool available, bool wake, bool pressed, bool? muted, string? offBecause, bool? hears, string? said)
+    {
+        string windows = "{\"status\":\"completed\",\"verification\":\"output_only\",\"observed\":{\"version\":1"
+            + (muted is { } value ? ",\"muted\":" + (value ? "true" : "false") : string.Empty) + "}}";
+        string listening = NativeTurnLoop.ListeningOf(available, wake, pressed);
+        JsonNode told = JsonNode.Parse(NativeTurnLoop.WithListening(windows, listening, offBecause))!;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That((bool?)told["baxyHearsNow"], Is.EqualTo(hears));
+            Assert.That((string?)told["baxyMicrophone"], Is.EqualTo(said));
+            Assert.That((bool?)told["observed"]!["muted"], Is.EqualTo(muted));
+            Assert.That(told.AsObject().ContainsKey("baxyHearsNow"), Is.EqualTo(said is not null));
+            Assert.That((string?)told["baxyListening"], Is.EqualTo(listening));
+        });
+    }
+
+    // MIC2 (RVS37 B1): why BAXY cannot listen, only where the App tells it apart, as the view does (micBlockedText): the
+    // ear waits for memory (uso 95), or the voice settled with a microphone and no recogniser (uso-116). The voice not
+    // read yet, still loading, or with no input is not told a cause.
+    [Test]
+    public void BaxyNotListeningIsToldWhyOnlyWhereTheAppKnows()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(NativeTurnLoop.OffBecause(new MindVoiceStatus(false, true, false, false, WaitingMemory: new(900, 300))),
+                Is.EqualTo(NativeTurnLoop.OffWaitingMemory));
+            Assert.That(NativeTurnLoop.OffBecause(new MindVoiceStatus(false, true, false, false)),
+                Is.EqualTo(NativeTurnLoop.OffNoRecognizer));
+            Assert.That(NativeTurnLoop.OffBecause(null), Is.Null);
+            Assert.That(NativeTurnLoop.OffBecause(new MindVoiceStatus(false, true, false, true)), Is.Null);
+            Assert.That(NativeTurnLoop.OffBecause(new MindVoiceStatus(false, false, true, false)), Is.Null);
+            Assert.That(NativeTurnLoop.OffBecause(new MindVoiceStatus(true, true, true, false)), Is.Null);
+        });
+    }
+
+    // MIC2 (RVS37 B1): no `off` says BAXY has no microphone: Windows' completed reading just showed one.
+    [TestCase(null)]
+    [TestCase(NativeTurnLoop.OffWaitingMemory)]
+    [TestCase(NativeTurnLoop.OffNoRecognizer)]
+    public void BaxyNotListeningNeverSaysThereIsNoMicrophone(string? offBecause)
+    {
+        const string windows = "{\"status\":\"completed\",\"verification\":\"output_only\",\"observed\":{\"version\":1,\"muted\":false}}";
+        JsonNode told = JsonNode.Parse(NativeTurnLoop.WithListening(windows, NativeTurnLoop.ListensNot, offBecause))!;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That((string?)told["baxyMicrophone"], Does.StartWith("BAXY is not listening now"));
+            Assert.That((string?)told["baxyMicrophone"], Does.Not.Contain("no microphone"));
+            Assert.That((bool?)told["baxyHearsNow"], Is.False);
         });
     }
 

@@ -66,10 +66,10 @@ public sealed class VisibleRowsBrowserLiveCheck
             egress.Heard("abre en el Gmail lo último que me mandó Codeberg");
             // The first search may wake the browser's accessibility (said, not asserted); the second is asserted.
             var clock = Stopwatch.StartNew();
-            int cold = VisibleRows.Read([window], egress.NamesRow(), egress.NamesTab(), VisibleRows.Budget).Count;
+            int cold = VisibleRows.Read([window], egress.NamesRow(), egress.NamesTab(), VisibleRows.Budget).Rows.Count;
             long coldMs = clock.ElapsedMilliseconds;
             clock.Restart();
-            IReadOnlyList<VisibleRow> rows = VisibleRows.Read([window], egress.NamesRow(), egress.NamesTab(), VisibleRows.Budget);
+            IReadOnlyList<VisibleRow> rows = VisibleRows.Read([window], egress.NamesRow(), egress.NamesTab(), VisibleRows.Budget).Rows;
             TestContext.Out.WriteLine($"first read: {cold} in {coldMs} ms; second: {rows.Count} in {clock.ElapsedMilliseconds} ms");
 
             // Measured 03-11 on the development PC: Chrome showed UI Automation only its frame («Chrome Legacy Window»), no tab strip

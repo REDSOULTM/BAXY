@@ -66,6 +66,10 @@ The rules, each kept narrow (a false finding costs a regeneration and a worse se
 - ``denial_lookup`` (cosecha 04-11 F18): in such a turn, the same «no puedo / no tengo herramientas para» about anything else,
   with the same exceptions, while the catalog has web.search: the fact is what web.search reaches, and the model reads what
   the person asked. «Indícame cómo publicar en Steam» → «No tengo herramientas para abrir Steam, navegar…».
+- ``place_unseen`` (EPIC1, T24b de VIVO7): an app_open of the turn asked for a place with a value (a game's results in a
+  launcher's store) that nothing read back, and every reading of a window after it lacks that value («La tienda de Epic no
+  muestra ese juego» after reading the launcher's «actualización requerida»). The fact is only how far that goes; fired
+  whatever the answer says, once (the answer after it is the model's, as ``empty_lookup``'s).
 - ``empty_lookup`` (cosecha 04-11 F13, F35): the last call of the turn read BAXY's memory or this PC's game manifests and found
   nothing, and no search ran: the fact is how far that look reaches, and the model reads what the person asked.
 - ``unread_memory`` (MEM1, VIVO12 P1): «recuerdo que / me dijiste que / lo tengo guardado / según mi memoria / I remember»
@@ -378,9 +382,11 @@ _ORDERS = {"abrir": ("abr|reabr", "open|reopen"), "cerrar": ("cierr|cerr", "clos
            "hacer": ("cambi|ajust|configur|program", "set|change|adjust|configure|schedule")}
 _ORDERED = {kind: re.compile(rf"\b(?:(?:{es})(?:a|e|as|es|an|en|ar|er|ir)(?:me|te|se|nos)?(?:lo|la|los|las|le|les)?"
                              rf"|(?:{en}))\b") for kind, (es, en) in _ORDERS.items()}
-# Before the order in its clause: what turns it off («no lo guardes», «if I delete it», «did you save it?»).
+# Before the order in its clause: what turns it off («no lo guardes», «if I delete it», «did you save it?»). APPB18
+# (revisiones: «¿cómo puedo abrir la calculadora?» read as an order to open it): how to do it asks no act; «como» only
+# written «cómo» (asked_for: «Como te dije, abre la calculadora» is an order).
 _UNASKED = re.compile(r"\b(?:no|nunca|jamas|tampoco|ni|sin|si|not|never|don(?:'|’)?t|dont|did|didn(?:'|’)?t|have you|"
-                      r"has|had|if|unless|whether)\b")
+                      r"has|had|if|unless|whether|como|how)\b")
 _REFUSED = re.compile(r"^\W*(?:no|nah|nope|mejor no)\b")
 
 
@@ -389,6 +395,9 @@ def asked_for(said: str, request: str, offered: str = "") -> bool:
     its words order it, or they answer BAXY's own question ``offered`` (its last line, when it ended in «?») that
     offered it, and do not begin with a «no». Form only, as the rest of this module: nothing of what the act was for."""
     folded_said = _fold(said)
+    # APPB18: not the present (_PRESENT): its finding goes with CHECK_NOTE, words only. With UNDONE_NOTE (tools kept) the
+    # model opened an application nobody named after «Abro el aplicativo de Fotos…» (banco, lista de la 1650: 1 E nueva
+    # de 60); with CHECK_NOTE, 0 F/E nuevas de 120.
     kinds = {k for k, pattern in _SAID.items() if pattern.search(folded_said)} | {
         k for k, (recent, held) in _DONE.items() if recent.search(folded_said) or (held and held.search(folded_said))}
     folded = _fold(request or "")
@@ -398,6 +407,7 @@ def asked_for(said: str, request: str, offered: str = "") -> bool:
         for hit in _ORDERED[kind].finditer(folded):
             clause = _en_clause(folded, 0, hit.start())
             if not any(not (m.group(0) == "si" and (request or "")[m.start():m.start() + 2].lower() == "sí")
+                       and not (m.group(0) == "como" and (request or "")[m.start():m.start() + 4].lower() != "cómo")
                        for m in _UNASKED.finditer(folded, clause, hit.start())):
                 return True
         if question and _ORDERED[kind].search(question) and not _REFUSED.match(folded):
@@ -452,6 +462,7 @@ _LEVEL = re.compile(r"\b(?:en|a|al|de|es|esta|queda|quedo|hasta)\s+(?:el |un )?(
                     + r"(?!\s*(?:veces|segundos|minutos|horas|dias|pasos|puntos|niveles|cancion|juego|archivo))")
 _SIZE = re.compile(_NUM + r"\s*(bytes?|b|kb|kib|mb|mib|gb|gib|tb)\b")
 _SIZE_POWER = {"b": 0, "byte": 0, "bytes": 0, "kb": 1, "kib": 1, "mb": 2, "mib": 2, "gb": 3, "gib": 3, "tb": 4}
+_SIZE_FIELD = re.compile(r"(?:bytes|kb|kib|mb|mib|gb|gib|tb)$", re.IGNORECASE)  # a field named by its size unit
 _NOT_THE_LEVEL = re.compile(r"\b(?:no|ni|sino|en vez de|en lugar de|antes)\s*$")  # before a level said as what it is not
 _LEVEL_OPS = ("audio.", "system.settings.", "display.", "media.", "system.status", "power.", "battery.")
 
@@ -580,6 +591,23 @@ def _quote(text: str, start: int, end: int) -> str:
 def _matches(op: str, ops: tuple[str, ...]) -> bool:
     return ops == ANY or any(op == p or (p.endswith((".", "_")) and op.startswith(p)) or op.startswith(p + ".")
                              for p in ops)
+
+
+def act_operation(kind: str, offered: Iterable[str]) -> str | None:
+    """APPB18B: an operation of the catalog's ``offered`` ones that can do an act of ``kind``, or None. Form only: which
+    tool a claim's kind is done by. APPB18D (revisión de APPB18B, C1): KINDS lists most ops as prefixes («media.»), read
+    as _matches reads them; the first of KINDS' order that the catalog offers (app.open for abrir, media.* before app.open
+    for reproducir), and of it the catalog's first. A whole name only (``op in have``) gave app.open to «Pauso la
+    música.» with media.control offered."""
+    ops = KINDS.get(kind, {}).get("ops", ())
+    if ops == ANY:  # a kind any operation does («hacer», «mirar»): no tool is its example (revisión de APPB18D)
+        return None
+    have = list(offered)
+    for prefix in ops:
+        hit = next((op for op in have if _matches(op, (prefix,))), None)
+        if hit:
+            return hit
+    return None
 
 
 def _opened_page(receipt: Receipt) -> bool:
@@ -724,7 +752,23 @@ def _first_person(second: str) -> str:
 # → doy, poner → pongo). Read as the preterite is, and more narrowly: not in a question («¿lo pauso?») nor after a
 # negation, a condition or a wish anywhere before it in its sentence («si quieres, lo pauso»); only against the calls of
 # its kind.
-_PRESENT = {"reproducir": re.compile(r"\b(?:pauso|reanudo|reproduzco|(?:doy|pongo) (?:play|pausa))\b")}
+# APPB18 (VIVO46, 1650, Esencial: «Abro la Calculadora para que hagas tus cuentas.» 20 of 20 with no call in the turn):
+# so is the present of abrir (RAE, ibid.: abrir → abro), read the same way.
+# APPB18 (revisiones): read narrowly, the clause of a present of abrir with a condition or a time in it, after the verb
+# too, tells no act done now («la abro si quieres», «te la abro cuando me digas», «en cuanto me lo confirmes»); another
+# clause of the sentence does not turn it off («Abro la Calculadora y te aviso cuando esté lista» claims it).
+_PRESENT_OFF = re.compile(r"\b(?:si|cuando|en cuanto|apenas|cada vez que|siempre que|if|when)\b")
+
+
+def _present_off(text: str, folded: str, start: int, end: int, hit: re.Match[str]) -> bool:
+    cut = _CLAUSE_START.search(folded, hit.end(), end)
+    return any(not (m.group(0) == "si" and text[m.start():m.start() + 2].lower() == "sí")
+               for m in _PRESENT_OFF.finditer(folded, _clause_start(folded, start, hit.start()),
+                                              cut.start() if cut else end))
+
+
+_PRESENT = {"reproducir": re.compile(r"\b(?:pauso|reanudo|reproduzco|(?:doy|pongo) (?:play|pausa))\b"),
+            "abrir": re.compile(r"\b(?:abro|reabro)\b")}
 
 
 # ---- the check --------------------------------------------------------------------------------------------------------
@@ -762,30 +806,43 @@ def check(answer: str, request: str, receipts: list[Receipt], session: list[Call
     findings: list[dict] = []
     done_kinds = {kind for kind in KINDS if _done(kind, receipts, session)}
 
-    def add(rule: str, start: int, end: int, fact: str) -> None:
+    def add(rule: str, start: int, end: int, fact: str, **typed: Any) -> None:
         said = _quote(answer, start, end)
         if not any(f["rule"] == rule and f["fact"] == fact for f in findings):
-            findings.append({"rule": rule, "said": said, "fact": fact})
+            findings.append({"rule": rule, "said": said, "fact": fact, **typed})
 
     # Claims of an act.
     for start, end in statements:
         for kind, pattern in _SAID.items():
             hits = [h for h in pattern.finditer(folded, start, end) if _preterite(text, h)]
+            present = []
             if kind in _PRESENT and "?" not in text[start:end]:
-                # a condition or a wish anywhere before it in the sentence turns it off («si quieres, lo pauso»)
-                hits += [h for h in _PRESENT[kind].finditer(folded, start, end) if not any(
+                # a condition or a wish anywhere before it in the sentence turns it off («si quieres, lo pauso»); for
+                # abrir, one in its clause after it too (APPB18, _present_off)
+                present = [h for h in _PRESENT[kind].finditer(folded, start, end) if not any(
                     not (m.group(0) == "si" and text[m.start():m.start() + 2].lower() == "sí")
-                    for m in _NEGATED.finditer(folded, start, h.start()))]
+                    for m in _NEGATED.finditer(folded, start, h.start()))
+                    and not (kind == "abrir" and _present_off(text, folded, start, end, h))]
             hits += _done_hits(kind, text, folded, start, end, receipts, session)
             passive = _PASSIVE.get(kind)
             passives = list(passive.finditer(folded, start, end)) if passive else []
-            for hit, is_passive in [*((h, False) for h in hits), *((h, True) for h in passives)]:
-                if _negated(folded, start, hit.start(), text) or kind in done_kinds or _in_the_answer(folded, hit, end):
+            for hit, is_passive, now in [*((h, False, False) for h in hits), *((h, True, False) for h in passives),
+                                         *((h, False, True) for h in present)]:
+                # APPB18 (revisión): the present tells an act of this turn: only this turn's calls back it.
+                done = _done(kind, receipts, []) if now else kind in done_kinds
+                if _negated(folded, start, hit.start(), text) or done or _in_the_answer(folded, hit, end):
                     continue
-                fact = _act_fact(kind, receipts, session, passive=is_passive,
+                fact = _act_fact(kind, receipts, ([] if session is not None else None) if now else session,
+                                 passive=is_passive,
                                  unsure_said=_UNSURE.search(folded, start, end) is not None)
+                if fact and now and kind in done_kinds:
+                    # an earlier turn did one: what is true is that this turn did none
+                    fact = (fact[0], fact[1].replace(_t("ninguna llamada de esta sesión lo hizo") + "; ", "", 1))
                 if fact:
-                    add(fact[0], _clause_start(folded, start, hit.start()), end, fact[1])
+                    # APPB18B: the present told with no call in the turn carries its kind, for the note that says which
+                    # tool would do it (Mind._check_answer, ACT_NOTE)
+                    add(fact[0], _clause_start(folded, start, hit.start()), end, fact[1],
+                        **({"now": kind} if now and fact[0] == "no_call" and not receipts else {}))
                     break
 
     # «Ya cerré X» of an application whose close never completed, while another's did (PAN7).
@@ -867,6 +924,9 @@ def check(answer: str, request: str, receipts: list[Receipt], session: list[Call
             _t("«{0}» sigue pendiente en la celda {1}: ninguna tecla la terminó, así que aún no está en ella").format(
                 pending[1], pending[0]))
 
+    # EPIC1 (T24b of VIVO7): an app_open asked for a place's value, and the window read after it holds no trace of it.
+    findings.extend(f for f in _place_unseen(answer, receipts) if f not in findings)
+
     # «En la biblioteca» after an app_open that only asked for its place (F019).
     for receipt, words in _places_asked(receipts):
         for start, end in statements:
@@ -929,7 +989,7 @@ def check(answer: str, request: str, receipts: list[Receipt], session: list[Call
                 break
 
     # Numbers.
-    findings.extend(f for f in _numbers(answer, folded, statements, receipts) if f not in findings)
+    findings.extend(f for f in _numbers(answer, folded, statements, receipts, request) if f not in findings)
 
     # Folders and paths.
     findings.extend(f for f in _folders(answer, folded, raw_folded, statements, receipts, request) if f not in findings)
@@ -1683,6 +1743,77 @@ def _places_asked(receipts: list[Receipt]) -> list[tuple[Receipt, str]]:
     return asked
 
 
+_RUNS = re.compile(r"[a-z0-9]+")
+_ADDRESS = re.compile(r"\S*[-_]\S*")
+# RVAPPB15 C1 and its review: the head the reading gives each control's line («[2] Button» of «[2] Button «Comprar»», or
+# «[3] » with no kind) is no word of the window but where one control ends. Joined across it, its digits or its kind
+# completed a title («zorbelia-quest-2», «zorbelia-quest-button» held by «Zorbelia Quest» over «[2] Button …»); taken
+# out, it took a «[2]» the window shows with it. So no runs join across it.
+# The head is told by the form each entry has, «[N] Kind «Name»», wherever the reading writes one: at the start of a line or
+# in a list of controls on one line («… | [2] Button «…»», «…, [2] …»).
+_CONTROL_HEAD = re.compile(r"\[\d+\] ?[^\s«]* ?(?=«)")
+
+
+def _holds_value(value: str, text: str) -> bool:
+    """Whether ``text`` holds ``value``, case and accents aside. A value written as a page's address (one word with a hyphen
+    or underscore in it, «baldurs-gate-3») is a title the way the place makes one (ApplicationPlaces.Slug keeps the runs
+    of a-z and 0-9 and drops every other sign: «Straße der Könige» is «stra-e-der-konige»): it is held when the runs of
+    the text, put together, give its runs whole, from the start of one to the end of another and at least two of them (a
+    short address is not found inside a word, and one word is no title). Any other value, among them an address with
+    letters the place would drop, is compared as it was, with the runs of spaces and line breaks made one space («C++»
+    keeps its signs). The whole text of the reading counts, its header too, as it did, but no runs join across the head of
+    a control's line («[2] Button»: RVAPPB15 C1).
+
+    Limits, kept on purpose (RVAPPB15 m3 and C2): where the address puts its hyphens does not count, only its runs put
+    together («ab-c» is held by «A BC», «the-rapist» by «Thera Pist»); one run with a hyphen left over («fortnite-») joins
+    no two runs and is flagged against «Fortnite» (the safe side; Slug leaves no hyphen at the end); a longer title that
+    begins with the value holds it («a-b» in «A B C», as «A B» in words did before), and so does the search box's text
+    («Edit «Buscar» = …») on a page that does not show the game."""
+    wanted = _fold(value.strip())
+    runs = _RUNS.findall(wanted)
+    if not (runs and _ADDRESS.fullmatch(wanted) and all(c.isascii() or not c.isalnum() for c in wanted)):
+        return " ".join(wanted.split()) in " ".join(_fold(text).split())
+    goal = "".join(runs)
+    for part in _CONTROL_HEAD.split(text):
+        have = _RUNS.findall(_fold(part))
+        for start in range(len(have)):
+            joined, end = "", start
+            while end < len(have) and len(joined) < len(goal):
+                joined += have[end]
+                end += 1
+            if joined == goal and end - start >= 2:
+                return True
+    return False
+
+
+def _place_unseen(answer: str, receipts: list[Receipt]) -> list[dict]:
+    """Rule ``place_unseen`` (EPIC1, T24b of VIVO7: «La tienda de Epic no muestra ese juego» after app_open asked the launcher
+    for the results of a title, whose window, read afterwards, said «actualización requerida»): an app_open of the turn that
+    asked for a place with a value (place and placeValue) nothing read back (placeRequested, no effectReadBack true), and every
+    reading of a window after it (a completed look) lacks that value. The fact is only how far that goes: the call asked, the
+    reading does not hold the value, so nothing of the turn read what the place has of it; the model reads what the person
+    asked and what it may say. Only the form is compared (a value its call passed, against the texts of the readings)."""
+    for index, r in enumerate(receipts):
+        args = r.get("arguments") or {}
+        place, value = args.get("place"), args.get("placeValue")
+        observed = _parsed(r).get("observed")
+        if str(r.get("op")) != "app.open" or not r.get("completed") or not isinstance(place, str) or not place \
+                or not isinstance(value, str) or not value.strip() or not isinstance(observed, dict) \
+                or observed.get("placeRequested") is not True or observed.get("effectReadBack") is True:
+            continue
+        looks = [later for later in receipts[index + 1:] if later.get("completed") and later.get("read")]
+        # APPB15 (VIVOPC8 envíos 2 y 3): a value written as the page's address («a-b-c») is the title the reading holds in
+        # words («A B C»): see _holds_value.
+        if not looks or any(_holds_value(value, " ".join(
+                v for _, v in _walk(_parsed(look)) if isinstance(v, str))) for look in looks):
+            continue
+        return [{"rule": "place_unseen", "said": _quote(answer, 0, len(answer)),
+                 "fact": _t("{0} sólo pidió «{1}» de «{2}», y nada comprobó que se mostrara; la lectura de la ventana que "
+                            "se hizo después no contiene «{2}»: de lo que ese lugar tiene o no tiene con ese nombre, y de si lo "
+                            "muestra, no se leyó nada").format(r.get("tool") or r.get("op"), place, value.strip())}]
+    return []
+
+
 # A display mode told as kept: the words of keeping it, read against the result's savedForRestart.
 _MODE_KEPT = re.compile(r"\b(?:guarda|guardo|guarde|guardad[oa]|permanente|permanentemente|para siempre)\b")
 
@@ -1789,9 +1920,11 @@ def _absence_about(sentence: str, absent: re.Match[str] | None) -> bool:
 
 
 def _numbers(answer: str, folded: str, statements: list[tuple[int, int]],
-             receipts: list[Receipt]) -> list[dict]:
+             receipts: list[Receipt], request: str = "") -> list[dict]:
     readings: list[tuple[str, float, str]] = []  # (key, value, tool)
+    unfailed_readings: list[tuple[str, float, str]] = []  # the same, without what a level call that failed carries
     level_readings: list[tuple[str, float, str]] = []
+    failed_levels: list[tuple[str, float, str]] = []  # the levels asked of level calls that failed
     # Uso real 04-11: the sizes a text read writes with their unit («8 GB» in vision.describe's description).
     written_sizes: list[tuple[float, int]] = []
     for r in receipts:
@@ -1813,13 +1946,37 @@ def _numbers(answer: str, folded: str, statements: list[tuple[int, int]],
         # A number of 309 digits or more is no float (inf): no reading, and int() of it failed the check and the turn.
         values = [reading for reading in values if math.isfinite(reading[1])]
         readings.extend(values)
-        if _matches(operation_of(str(r.get("op"))), _LEVEL_OPS):
-            level_readings.extend(values)
+        is_level_call = _matches(operation_of(str(r.get("op"))), _LEVEL_OPS)
+        if not is_level_call or r.get("completed"):
+            unfailed_readings.extend(values)  # CND1 V2: a level call that failed read no percentage
+        if is_level_call:
+            if r.get("completed"):
+                # VIVA1 T3: a level is a reading only of a call that completed (what it observed and what it did, not the
+                # `next` that helps after it): a call that failed read nothing, and its arguments and its `next` name the
+                # level the person asked, which no call set. CND1 V3: the numbers a text of that result writes count, as
+                # they did before T3 (a level a result writes only inside a text is still what it read).
+                level_readings.extend((key, float(value), tool)
+                                      for key, value in _level_numbers(_without_next(_parsed(r)), r.get("arguments") or {}))
+            else:
+                failed_levels.extend((key, float(value), tool) for key, value in _walk(r.get("arguments") or {})
+                                     if isinstance(value, (int, float)) and not isinstance(value, bool)
+                                     and math.isfinite(float(value)))
+    # No call of the turn read a level and a level call failed: the level said that is the one asked of it, told as done, is
+    # nothing any call read («el volumen del PC se ajustó al 20» after the call for 20 failed).
+    level_unread = bool(failed_levels) and not any(
+        r.get("completed") and _matches(operation_of(str(r.get("op"))), _LEVEL_OPS) for r in receipts)
     found: list[dict] = []
+    # VYT1 (base on the 4B: «estás usando 10,7 GB de los 16», «ocupas 320 GB», «el 25 % libre» found three times, ~60 s a
+    # turn, the true figure kept every time): what two readings of one thing give back a figure as a reading does.
+    # RVL22 B1: a level read ± a number of the request is no reading: it backed «súbelo 20» → «el volumen quedó en 55»
+    # with only a read in the turn (a change told as done that no call made).
+    derived_sizes, shares = _derived(receipts)
 
     def percent_ok(n: float, pool: list[tuple[str, float, str]], with_sign: bool) -> bool:
         for key, v, _ in pool:
-            fraction = 0 < v <= 1 and not re.search(r"percent|pct|level|volume|brightness", key, re.IGNORECASE)
+            # RVL36 B1: a «…Share» the product writes is on the 0-100 scale, never a fraction (availableShare «0,63 %» of
+            # a full disk backed «el 63 % libre»).
+            fraction = 0 < v <= 1 and not re.search(r"percent|pct|level|volume|brightness|share", key, re.IGNORECASE)
             if abs(n - v) < 0.51 and not (with_sign and fraction and n <= 1 and v != int(v)):
                 return True
             if fraction and abs(n - v * 100) < 0.51:
@@ -1827,21 +1984,43 @@ def _numbers(answer: str, folded: str, statements: list[tuple[int, int]],
         return False
 
     for start, end in statements:
+        word = _LEVEL_WORD.search(folded, start, end)
         for m in _PERCENT.finditer(folded, start, end):
             n = float(m.group(1).replace(",", "."))
-            pool = level_readings or readings
-            if pool and not percent_ok(n, pool, with_sign=True):
+            pool = level_readings or unfailed_readings
+            # VYT2C: a share a total and its part give is exact, so it backs the figure at the precision the answer wrote
+            # (a whole number within 0,5; one decimal within 0,05): ±0,51 passed «25,4 %» for 25,21 %.
+            shown = m.group(1).replace(",", ".")
+            fine = 0.5 * 10 ** -(len(shown.split(".")[1]) if "." in shown else 0) + 0.001
+            if pool and not percent_ok(n, pool, with_sign=True) and not any(abs(n - d) <= fine for d in shares):
+                # I171 (A1 of RVL26): no exception here for the asked level told as not done. I170 let it pass with
+                # _negated before the figure, but _NEGATED is no negation only («para que quede al 20 %», «puedo
+                # confirmar», «sin problema») and even its true negations pass a lie («no hubo fallos al dejarlo al
+                # 20 %»). The honest «no pude ponerlo al 20 %» with a reading in the turn is marked again: a round more,
+                # no falsehood (RVL25 A1, APLAZADOS).
                 found.append({"rule": "number", "said": _quote(answer, start, end),
-                              "fact": _readings_told(pool)})
+                              "fact": _readings_told(pool, _figure(answer, m)), "level": bool(level_readings) and word is not None})
                 break
-        word = _LEVEL_WORD.search(folded, start, end)
-        for m in _LEVEL.finditer(folded, word.end(), end) if word and level_readings else ():
+            if (not pool and level_unread and word and percent_ok(n, failed_levels, with_sign=False)
+                    and not _told_as_not_done(folded, start, end, m.start(), m.end(), answer)):
+                found.append({"rule": "number", "said": _quote(answer, start, end),
+                              "fact": _t("ninguna llamada de este turno leyó el volumen: la llamada de volumen falló"),
+                              "level": True})
+                break
+        for m in _LEVEL.finditer(folded, word.end(), end) if word and (level_readings or level_unread) else ():
             n = float(m.group(1).replace(",", "."))
             if _NOT_THE_LEVEL.search(folded[max(start, m.start() - 15):m.start()]):
                 continue  # «quedó en 0, no en 40»: the number said as what it is not
+            only_asked = percent_ok(n, failed_levels, with_sign=False) and not percent_ok(n, level_readings, with_sign=False)
+            if only_asked and _told_as_not_done(folded, start, end, m.start(), m.end(), answer):
+                continue  # CND1 V1: the asked level told as «no pude», with a read in the turn or without it
+            if not level_readings and not only_asked:
+                continue  # no reading to compare: only the asked level, told as done, is the finding
             if not percent_ok(n, level_readings, with_sign=False) and not any(f["rule"] == "number" for f in found):
                 found.append({"rule": "number", "said": _quote(answer, start, end),
-                              "fact": _readings_told(level_readings)})
+                              "fact": _readings_told(level_readings, _figure(answer, m)) if level_readings
+                              else _t("ninguna llamada de este turno leyó el volumen: la llamada de volumen falló"),
+                              "level": True})
                 break
         for m in _SIZE.finditer(folded, start, end):
             n, unit = float(m.group(1).replace(",", ".")), m.group(2)
@@ -1855,13 +2034,84 @@ def _numbers(answer: str, folded: str, statements: list[tuple[int, int]],
             if any(abs(n - told) <= tolerance for told, told_power in written_sizes if told_power == power):
                 continue
             if not any(abs(n - v / base ** (power - field)) <= tolerance
-                       for key, v, _ in sizes for field in [_field_power(key)] if field <= power
-                       for base in (1000, 1024)):
+                       for v, field in [*((v, _field_power(key)) for key, v, _ in sizes), *derived_sizes]
+                       if field <= power for base in (1000, 1024)):
                 found.append({"rule": "number", "said": _quote(answer, start, end),
                               "fact": _readings_told([s for s in sizes if re.search(r"size|bytes|length", s[0],
-                                                                                    re.IGNORECASE)] or sizes)})
+                                                                                    re.IGNORECASE)] or sizes,
+                                                     _figure(answer, m))})
                 break
     return found
+
+
+def _derived(receipts: list[Receipt]) -> tuple[list[tuple[float, int]], list[float]]:
+    """VYT1: what a total and its part in one object of a result give (a memory's total and available, a disk's total and
+    free): what is left of the total, as a size in the unit of their fields, and the share of the part in the total and
+    its rest, as percentages. Only numbers the result types, never ones read out of a text (a page's numbers would back
+    almost any figure). VYT2 (RVT15 B1): only an object's two sizes of one unit (by their fields' names), never a sum:
+    any two numbers of an object gave a share (a processor's 4 cores of 8 → «50 %» for one at 12 %; a process's id,
+    seconds and bytes → almost any percentage) and two sizes a sum (total + installed memory → «32 GB» for 16).
+    PINT4 (RVL17 A4): the guard is «two sizes of one unit in one object», not «a total and its part»: today every
+    such object of the product is one (a disk's totalBytes and availableBytes; a memory's if installedBytes is null,
+    with it there are three and nothing derives), but a new pair (sent and received, peak and current) would derive
+    a false share and rest. A new object with two sizes must be named here or kept off this rule."""
+    sizes: list[tuple[float, int]] = []
+    shares: list[float] = []
+
+    def visit(value: Any) -> None:
+        if isinstance(value, dict):
+            fields = [(str(k), float(v)) for k, v in value.items()
+                      if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+                      and _SIZE_FIELD.search(str(k))]
+            # Held-out (VYT2): with three sizes (a memory's total, available and installed) which two are a total and
+            # its part no shape says, and installed − available backed a used memory that is not.
+            if len(fields) == 2 and _field_power(fields[0][0]) == _field_power(fields[1][0]):
+                low, high = sorted((fields[0][1], fields[1][1]))
+                if 0 < low <= high:
+                    sizes.append((high - low, _field_power(fields[0][0])))
+                    shares.extend((100 * low / high, 100 - 100 * low / high))
+            for inner in value.values():
+                visit(inner)
+        elif isinstance(value, list):
+            for inner in value:
+                visit(inner)
+
+    for receipt in receipts:
+        visit(_parsed(receipt))
+    return sizes, shares
+
+
+# After a number, in its statement: the sentence says itself that what it names was not done («al 20 pero falló», «no se pudo»).
+_FAILED_AFTER = re.compile(r"\b(?:fallo|fallida|fallido|fallaron|falla|fallan|no (?:se )?(?:pudo|pude|logro|consiguio|"
+                           r"funciono)|sin exito|error)\b")
+
+
+def _told_as_not_done(folded: str, start: int, end: int, at: int, after: int, text: str) -> bool:
+    """Whether the sentence tells the level at ``at`` as what could not be done: a negation before it in its clause, or the
+    failure said after it (CND1 V1: «no pude poner el volumen en 20» and «quise ponerlo al 20 pero falló»)."""
+    return _negated(folded, start, at, text) or bool(_FAILED_AFTER.search(folded, after, end))
+
+
+def _level_numbers(parsed: Any, arguments: Any) -> list[tuple[str, float]]:
+    """The numbers a completed level call carries: typed, and written inside a text of its result or its arguments."""
+    numbers = []
+    for key, value in [*_walk(parsed), *_walk(arguments)]:
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, (int, float)):
+            numbers.append((key, float(value)))
+        elif isinstance(value, str):
+            numbers.extend((key, float(n.replace(",", "."))) for n in re.findall(r"(?<![\w.])\d+(?:[.,]\d+)?(?![\w])", value))
+    return [(key, value) for key, value in numbers if math.isfinite(value)]
+
+
+def _without_next(value: Any) -> Any:
+    """A result's facts without its `next` (the help for what to call after, which repeats the level the person asked)."""
+    if isinstance(value, dict):
+        return {k: _without_next(v) for k, v in value.items() if k != "next"}
+    if isinstance(value, list):
+        return [_without_next(v) for v in value]
+    return value
 
 
 def _field_power(key: str) -> int:
@@ -1870,13 +2120,21 @@ def _field_power(key: str) -> int:
     return _SIZE_POWER[found.group(1)] if found else 0
 
 
-def _readings_told(pool: list[tuple[str, float, str]]) -> str:
+def _figure(answer: str, hit: re.Match[str]) -> str:
+    """VYT1: the figure as the answer wrote it (the folded text keeps its length): «8 GB», «60 %», «60»."""
+    figure = answer[hit.start():hit.end()].strip()
+    level = re.search(r"\d+(?:[.,]\d+)?$", figure) if hit.re is _LEVEL else None
+    return level.group(0) if level else figure
+
+
+def _readings_told(pool: list[tuple[str, float, str]], figure: str) -> str:
+    """VYT1 (S3·3): the fact names the figure the answer told, so the model knows which one no result brought."""
     seen = []
     for key, value, tool in pool:
         shown = _t("{0} dice {1} {2}").format(tool, key, int(value) if value == int(value) else value)
         if shown not in seen:
             seen.append(shown)
-    return _t("ese número no está en los resultados: ") + "; ".join(seen[:4])
+    return _t("«{0}» no está en los resultados: ").format(figure) + "; ".join(seen[:4])
 
 
 def _paths(receipts: list[Receipt]) -> list[str]:

@@ -680,6 +680,10 @@ public sealed class SteamLocalAdapterTests
         {
             Assert.That(receipt.Verified, Is.False);
             Assert.That(receipt.ErrorCode, Is.EqualTo("steam_launch_process_not_verified"));
+            // APPB2 (VIVOPC1 fila 16): the receipt says the launch was sent and that it is not known whether the game started, and what a
+            // second call does, so the model does not call it again (a second card for the same game).
+            Assert.That(receipt.Result?.GetProperty("next").GetString(), Does.Contain("it is not known whether the game started"));
+            Assert.That(receipt.Result?.GetProperty("name").GetString(), Is.EqualTo("Portal 2"));
             Assert.That(processReads, Is.EqualTo(72));
             Assert.That(automation.ContinueCount, Is.EqualTo(1));
             Assert.That(automation.Confirmed, Is.EqualTo(new[] { "Jugar", "Play" }));
@@ -1641,6 +1645,46 @@ public sealed class SteamLocalAdapterTests
         {
             Directory.Delete(userdata, recursive: true);
         }
+    }
+
+    // NTN2 (Notion H-051, H-053): whatever the library says, the check says it searched no store, and the call that searches
+    // Epic's (and opens the game's page) in its own launcher, with the title as said.
+    [TestCase("Moonlit Harbor")]
+    [TestCase("brick knight™ the saga")]
+    public void AnEpicCheckSaysTheCallThatSearchesItsStore(string title)
+    {
+        string root = Path.Combine(Path.GetTempPath(), "baxy-epic-store-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(root, "Catalog"));
+        File.WriteAllText(Path.Combine(root, "Catalog", "catcache.bin"), Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(
+            new[] { new { id = "item0", title = "Brick® Knight™ The Saga" } })));
+        try
+        {
+            JsonElement result = SteamLocalAdapter.EpicEntitlementNamed("game.entitlement.named", title, root).Result
+                ?? throw new AssertionException("the check returned no result");
+            string? next = result.TryGetProperty("next", out JsonElement told) ? told.GetString() : null;
+            Assert.That(next, Does.StartWith("This only read the library on this PC.")
+                .And.Contain("app_open {\"appId\":\"Epic Games Launcher\",\"place\":\"results\",\"placeValue\":\"" + title + "\"")
+                .And.Contain("\"place\":\"game\" opens the game's page"));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    // RVL18 L2 and the case of no launcher: no call is offered for a title the search place would not take (over 128 bytes,
+    // blank, a control character) nor for a store no launcher declares; the check then says nothing more than it did.
+    [Test]
+    public void AStoreSearchIsOfferedOnlyWhereItsCallWouldBeTaken()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(SteamLocalAdapter.StoreSearchNotDone("epic", "Moonlit Harbor"), Is.Not.Null);
+            Assert.That(SteamLocalAdapter.StoreSearchNotDone("epic", new string('a', 129)), Is.Null);
+            Assert.That(SteamLocalAdapter.StoreSearchNotDone("epic", "Moonlit\nHarbor"), Is.Null);
+            Assert.That(SteamLocalAdapter.StoreSearchNotDone("epic", " "), Is.Null);
+            Assert.That(SteamLocalAdapter.StoreSearchNotDone("gog", "Moonlit Harbor"), Is.Null);
+        });
     }
 
     // Uso real 02-11: a title said short of the Epic cache's, which bears several close to it, is unresolved with the

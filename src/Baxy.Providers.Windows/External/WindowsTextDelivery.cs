@@ -203,6 +203,26 @@ internal interface IViewedFields
     /// read that failed or ran out of time).</summary>
     ValueTask<System.Text.Json.JsonElement?> AfterActAsync(nint window, CancellationToken cancellationToken) =>
         ValueTask.FromResult<System.Text.Json.JsonElement?>(null);
+
+    /// <summary>TECLA1: <paramref name="receipt"/> of a key sent to <paramref name="acted"/>, with the dialog that window
+    /// answered it with, waiting for a decision, kept and told as after a click (read until <paramref name="readUntil"/>, a
+    /// TickCount64: WindowsVisibleControlAdapter.WithProvokedDialogAsync); as it came when none came or nothing reads it.</summary>
+    ValueTask<ExternalCapabilityReceipt> WithProvokedDialogAsync(ExternalCapabilityReceipt receipt, nint acted, long readUntil,
+        IReadOnlyCollection<nint>? alreadyThere = null) =>
+        ValueTask.FromResult(receipt);
+
+    /// <summary>SEG4 (RVS3 A-2): the dialog over <paramref name="window"/> before a key goes to it, which that key did not
+    /// provoke (WindowsVisibleControlAdapter.ModalOverNow); 0 when there is none or nothing reads it.</summary>
+    nint ModalOverNow(nint window) => 0;
+
+    /// <summary>SEG4 (RVS3 A-6): whether a dialog that came over <paramref name="window"/> after the wait of BAXY's last
+    /// act, waiting for a decision, was kept just now (WindowsVisibleControlAdapter.LateDialogAsync); false when none did
+    /// or nothing reads it.</summary>
+    ValueTask<bool> LateDialogAsync(nint window, CancellationToken cancellationToken) => ValueTask.FromResult(false);
+
+    /// <summary>SEG4 (RVS3 A-8): whether <paramref name="window"/>, kept for a dialog BAXY provoked, still asks (one drawn
+    /// inside it is read again: WindowsVisibleControlAdapter.StillAskingAsync); true when nothing reads it.</summary>
+    ValueTask<bool> StillAskingAsync(nint window, CancellationToken cancellationToken) => ValueTask.FromResult(true);
 }
 
 internal readonly record struct WindowIdentity(nint Window, int ProcessId, long Created)

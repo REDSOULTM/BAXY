@@ -42,6 +42,60 @@ public sealed class AppCloseByApplicationTests
         });
     }
 
+    // APPC4 (RVA1 N1): a window that stayed showing a dialog it already had is said with that dialog as data, never as the
+    // close's question: no closePrompted, no stillOpen, nothing the App keeps waiting; by name and by its window.
+    [TestCase("{\"appId\":\"Paint\"}")]
+    [TestCase("{\"windowId\":\"win_a\"}")]
+    public async Task AWindowShowingADialogItAlreadyHadIsSaidWithItNeverAsTheClosesQuestion(string json)
+    {
+        var windows = new FakeWindows([Frame("win_a", 100, "dibujo - Paint")]) { ShowsOpenDialog = "win_a" };
+
+        OperationOutcome outcome = await new AppCloseHandler(windows).ExecuteAsync(Invocation(json), CancellationToken.None);
+
+        JsonElement result = outcome.Result!.Value;
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.ErrorCode, Is.EqualTo(WindowControlErrorCodes.WindowDialogOpen));
+            Assert.That(result.GetProperty("dialogOpen").GetProperty("title").GetString(), Is.EqualTo("Propiedades de imagen"));
+            Assert.That(result.GetProperty("dialogOpen").GetProperty("buttons").GetArrayLength(), Is.EqualTo(2));
+            Assert.That(result.GetProperty("dialogOpen").GetProperty("openBeforeClose").GetBoolean(), Is.True);
+            Assert.That(result.GetProperty("windowClosed").GetBoolean(), Is.False);
+            Assert.That(result.TryGetProperty("closePrompted", out _), Is.False);
+            Assert.That(result.TryGetProperty("stillOpen", out _), Is.False);
+            Assert.That(windows.Closed, Is.Empty);
+        });
+    }
+
+    // FIX167 (RVL34 C2/A1, GUA9): a drawn dialog read only after the close (what was there before could not be read) is not
+    // kept for the person's yes (pressing in it does not wait), so the receipt does not tell its buttons: those of a close's
+    // dialog are told only where pressing one waits for the yes. The title still says what is open; nothing else changes.
+    [TestCase("{\"appId\":\"Paint\"}")]
+    [TestCase("{\"windowId\":\"win_a\"}")]
+    public async Task ADrawnDialogReadOnlyAfterTheCloseIsSaidWithoutItsButtons(string json)
+    {
+        var windows = new FakeWindows([Frame("win_a", 100, "dibujo - Paint")])
+        {
+            ShowsOpenDialog = "win_a",
+            OpenDialogReadBefore = false,
+        };
+
+        OperationOutcome outcome = await new AppCloseHandler(windows).ExecuteAsync(Invocation(json), CancellationToken.None);
+
+        JsonElement result = outcome.Result!.Value;
+        JsonElement dialog = result.GetProperty("dialogOpen");
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.ErrorCode, Is.EqualTo(WindowControlErrorCodes.WindowDialogOpen));
+            Assert.That(dialog.GetProperty("title").GetString(), Is.EqualTo("Propiedades de imagen"));
+            Assert.That(dialog.TryGetProperty("buttons", out _), Is.False, "no buttons told where pressing does not wait for the yes");
+            Assert.That(dialog.TryGetProperty("openBeforeClose", out _), Is.False);
+            Assert.That(result.GetProperty("windowClosed").GetBoolean(), Is.False);
+            Assert.That(result.TryGetProperty("closePrompted", out _), Is.False);
+            Assert.That(result.TryGetProperty("stillOpen", out _), Is.False);
+            Assert.That(windows.Closed, Is.Empty);
+        });
+    }
+
     [TestCase("{}")]
     [TestCase("{\"appId\":\"Paint\",\"windowId\":\"win_a\"}")]
     public async Task ExactlyOneOfWindowIdAndAppIdIsAsked(string json)
@@ -131,8 +185,67 @@ public sealed class AppCloseByApplicationTests
             Assert.That(windows.AskedToQuit, Is.EqualTo(new[] { 4242 }));
             Assert.That(outcome.Result!.Value.GetProperty("applicationExited").GetBoolean(), Is.True);
             Assert.That(outcome.Result!.Value.TryGetProperty("changed", out _), Is.False, "it did change");
-            Assert.That(outcome.Result!.Value.TryGetProperty("next", out _), Is.False);
+            // CONS6: what closed is said, and that it was no window.
+            Assert.That(outcome.Result!.Value.GetProperty("next").GetString(), Is.EqualTo(
+                "no window was closed: «Bandeja» had no window open, and what was asked to quit was 1 process of it with no "
+                + "window, which exited"));
         });
+    }
+
+    // CONS6 (VIVO35 31·A3): «cierra la ventana Administrator: Windows PowerShell» ended in app.close of «Símbolo del sistema»,
+    // which had no window: a cmd.exe and its helper were asked to quit, and the receipt (windows 0, closedWindows 0,
+    // applicationExited) was read as «La ventana de PowerShell se cerró». The receipt says no window was closed, and what was.
+    [Test]
+    public async Task AnApplicationWithNoWindowSaysNoWindowClosedAndHowManyProcessesWereAskedToQuit()
+    {
+        var windows = new FakeWindows([]) { Background = [19924, 19925], Quit = new(true, null, [new RemainingProcess(3, "conhost")]) };
+
+        OperationOutcome outcome = await new AppCloseHandler(windows).ExecuteAsync(
+            Invocation("{\"appId\":\"Símbolo del sistema\"}"), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.Result!.Value.GetProperty("windows").GetInt32(), Is.EqualTo(0));
+            Assert.That(outcome.Result!.Value.GetProperty("closedWindows").GetInt32(), Is.EqualTo(0));
+            Assert.That(outcome.Result!.Value.GetProperty("next").GetString(), Is.EqualTo(
+                "no window was closed: «Símbolo del sistema» had no window open, and what was asked to quit were 2 processes "
+                + "of it with no window, which exited"));
+        });
+    }
+
+    // CONS6: what a close by that name reaches, read only, for the card of a close nobody named: its frames (not the
+    // dialogs they own) and its processes, with a window and without one; nothing is closed nor asked to quit.
+    [Test]
+    public async Task TheReachOfACloseCountsItsFramesAndItsProcessesAndClosesNothing()
+    {
+        var some = new FakeWindows([Frame("win_a", 100, "uno"), Frame("win_b", 100, "dos"), Frame("win_d", 100, "Guardar", owned: true)])
+        {
+            Background = [100, 101],
+        };
+        var none = new FakeWindows([]) { Background = [19924] };
+
+        (int Windows, int Processes)? framed = await ApplicationCloseReach.ReadAsync(some, "Paint", CancellationToken.None);
+        (int Windows, int Processes)? windowless = await ApplicationCloseReach.ReadAsync(none, "Símbolo del sistema",
+            CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(framed, Is.EqualTo((2, 2)));
+            Assert.That(windowless, Is.EqualTo((0, 1)));
+            Assert.That(some.Closed, Is.Empty);
+            Assert.That(none.AskedToQuit, Is.Empty);
+        });
+    }
+
+    [Test]
+    public async Task AClosedWindowSaysNothingOfNoWindow()
+    {
+        var windows = new FakeWindows([Frame("win_a", 100, "Bandeja")]) { Background = [100], Quit = new(true, null, []) };
+
+        OperationOutcome outcome = await new AppCloseHandler(windows).ExecuteAsync(
+            Invocation("{\"appId\":\"Bandeja\"}"), CancellationToken.None);
+
+        Assert.That(outcome.Result!.Value.TryGetProperty("next", out _), Is.False);
     }
 
     [Test]
@@ -171,8 +284,9 @@ public sealed class AppCloseByApplicationTests
             Assert.That(outcome.Result!.Value.GetProperty("applicationExited").GetBoolean(), Is.False);
             Assert.That(outcome.Result!.Value.GetProperty("mainStillRunning").GetBoolean(), Is.True);
             Assert.That(outcome.Result!.Value.GetProperty("mainProcessName").GetString(), Is.EqualTo("bandeja"));
-            Assert.That(outcome.Result!.Value.GetProperty("next").GetString(),
-                Does.StartWith("system_process_terminate_named {\"name\":\"bandeja\"}"));
+            Assert.That(outcome.Result!.Value.GetProperty("next").GetString(), Does.StartWith(
+                "no window was closed: «Bandeja» had no window open, and what was asked to quit was 1 process of it with no "
+                + "window; system_process_terminate_named {\"name\":\"bandeja\"}"));
         });
     }
 
@@ -282,7 +396,140 @@ public sealed class AppCloseByApplicationTests
             Assert.That(outcome.Result!.Value.GetProperty("closePrompted").GetBoolean(), Is.True);
             Assert.That(outcome.EffectMayHaveOccurred, Is.False, "no window had closed yet");
             Assert.That(windows.Closed, Is.Empty);
+            // GUA6/GUA7: the window is still open with the dialog waiting; its buttons were not read: none are said, and
+            // the window that asked is.
+            JsonElement dialog = outcome.Result!.Value.GetProperty("dialog");
+            Assert.That(outcome.Result!.Value.GetProperty("stillOpen").GetBoolean(), Is.True);
+            Assert.That(dialog.GetProperty("processId").GetInt32(), Is.EqualTo(100));
+            Assert.That(dialog.GetProperty("window").GetString(), Is.EqualTo("Paint"));
+            Assert.That(dialog.TryGetProperty("buttons", out _), Is.False);
         });
+    }
+
+    // GUA7 (RVT1 G3/G4): «Informe» closes and «Carta» asks. The receipt's titles and processIds are the windows closed;
+    // the dialog says the process and the window that asked, its own window, title and buttons. These exact bytes are
+    // what the App's WaitingDialog is tested with (tests/data/app_close_prompted.v1.json, WaitingDialogTests).
+    [Test]
+    public async Task TheReceiptNamesTheWindowThatAskedNotTheOnesClosedBefore()
+    {
+        var windows = new FakeWindows([Frame("win_a", 5120, "Informe - Word"), Frame("win_b", 5120, "Carta - Word")])
+        {
+            Prompts = "win_b",
+            PromptButtons = ["Guardar", "No guardar", "Cancelar"],
+        };
+
+        OperationOutcome outcome = await new AppCloseHandler(windows).ExecuteAsync(
+            Invocation("{\"appId\":\"Word\"}"), CancellationToken.None);
+
+        string written = outcome.Result!.Value.GetRawText();
+        string golden = File.ReadAllText(Path.Combine(RepositoryRoot(), "tests", "data", "app_close_prompted.v1.json")).Trim();
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.ErrorCode, Is.EqualTo(WindowControlErrorCodes.ClosePrompted));
+            Assert.That(written, Is.EqualTo(golden));
+        });
+    }
+
+    // GUAR2 (GUAR1: with the Cancel going with no yes, «no lo guardes, ciérralo así» pressed it 9 of 10; the base 0): the
+    // receipt says which of the dialog's buttons is its Cancel by Windows' own contract (IDCANCEL), when the provider read
+    // it and it is one of the buttons told; otherwise it says nothing of it (the bytes of the golden receipt do not change).
+    [TestCase("Cancelar", true)]
+    [TestCase("Cerrar", false)]
+    [TestCase(null, false)]
+    public async Task TheReceiptSaysWhichButtonIsTheDialogsCancel(string? cancel, bool told)
+    {
+        var windows = new FakeWindows([Frame("win_a", 5120, "Carta - Word")])
+        {
+            Prompts = "win_a",
+            PromptButtons = ["Guardar", "No guardar", "Cancelar"],
+            PromptCancel = cancel,
+        };
+
+        OperationOutcome outcome = await new AppCloseHandler(windows).ExecuteAsync(
+            Invocation("{\"appId\":\"Word\"}"), CancellationToken.None);
+
+        JsonElement dialog = outcome.Result!.Value.GetProperty("dialog");
+        Assert.That(dialog.TryGetProperty("cancel", out JsonElement said), Is.EqualTo(told));
+        if (told)
+            Assert.That(said.GetString(), Is.EqualTo(cancel));
+    }
+
+    // GUAR2: and which of its buttons the kernel holds for the person's yes because pressing them cannot be undone: the
+    // policy's own answer for that very click (RiskPolicy.CannotBeUndone), never the Cancel, and nothing when none is.
+    [TestCase(new[] { "Guardar", "No guardar", "Cancelar" }, "Cancelar", new[] { "No guardar" })]
+    [TestCase(new[] { "Save", "Don't Save", "Cancel" }, null, new[] { "Don't Save" })]
+    [TestCase(new[] { "Aceptar", "Cancelar" }, "Cancelar", new string[0])]
+    public async Task TheReceiptSaysWhichButtonsOfTheDialogCannotBeUndone(string[] buttons, string? cancel, string[] undone)
+    {
+        var windows = new FakeWindows([Frame("win_a", 5120, "Carta - Word")])
+        {
+            Prompts = "win_a",
+            PromptButtons = buttons,
+            PromptCancel = cancel,
+        };
+
+        OperationOutcome outcome = await new AppCloseHandler(windows).ExecuteAsync(
+            Invocation("{\"appId\":\"Word\"}"), CancellationToken.None);
+
+        JsonElement dialog = outcome.Result!.Value.GetProperty("dialog");
+        Assert.That(dialog.TryGetProperty("cannotBeUndone", out JsonElement said), Is.EqualTo(undone.Length > 0));
+        if (undone.Length > 0)
+            Assert.That(said.EnumerateArray().Select(button => button.GetString()), Is.EqualTo(undone));
+    }
+
+    // SEG10 (VIVS3, Paint: to «sí» the 4B proposed «No guardar»): and which of its buttons is its default, as the provider
+    // read it, only when it is one of the buttons told.
+    [TestCase("Guardar", true)]
+    [TestCase("Abrir", false)]
+    [TestCase(null, false)]
+    public async Task TheReceiptSaysWhichButtonIsTheDialogsDefault(string? byDefault, bool told)
+    {
+        var windows = new FakeWindows([Frame("win_a", 5120, "Carta - Word")])
+        {
+            Prompts = "win_a",
+            PromptButtons = ["Guardar", "No guardar", "Cancelar"],
+            PromptCancel = "Cancelar",
+            PromptDefault = byDefault,
+        };
+
+        OperationOutcome outcome = await new AppCloseHandler(windows).ExecuteAsync(
+            Invocation("{\"appId\":\"Word\"}"), CancellationToken.None);
+
+        JsonElement dialog = outcome.Result!.Value.GetProperty("dialog");
+        Assert.That(dialog.TryGetProperty("default", out JsonElement said), Is.EqualTo(told));
+        if (told)
+            Assert.That(said.GetString(), Is.EqualTo(byDefault));
+    }
+
+    // GUA9 (RVT5 B3): without confirmations nothing would hold a button of the dialog the model chose, so the receipt is
+    // the base's: it stopped at the application's own question, with no buttons nor dialog to press.
+    [Test]
+    public async Task WithoutConfirmationsTheReceiptTellsNoDialogNorItsButtons()
+    {
+        var windows = new FakeWindows([Frame("win_a", 5120, "Informe - Word"), Frame("win_b", 5120, "Carta - Word")])
+        {
+            Prompts = "win_b",
+            PromptButtons = ["Guardar", "No guardar", "Cancelar"],
+        };
+
+        OperationOutcome outcome = await new AppCloseHandler(windows, inBypass: static () => true).ExecuteAsync(
+            Invocation("{\"appId\":\"Word\"}"), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.ErrorCode, Is.EqualTo(WindowControlErrorCodes.ClosePrompted));
+            Assert.That(outcome.Result!.Value.GetProperty("closePrompted").GetBoolean(), Is.True);
+            Assert.That(outcome.Result!.Value.TryGetProperty("stillOpen", out _), Is.False);
+            Assert.That(outcome.Result!.Value.TryGetProperty("dialog", out _), Is.False);
+        });
+    }
+
+    private static string RepositoryRoot()
+    {
+        DirectoryInfo? directory = new(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Baxy.slnx")))
+            directory = directory.Parent;
+        return directory?.FullName ?? throw new DirectoryNotFoundException("Baxy.slnx was not found.");
     }
 
     // Revisión del núcleo (q-core): a window that already hid before another asks to save is an effect that did occur;
@@ -472,6 +719,18 @@ public sealed class AppCloseByApplicationTests
 
         internal string? Prompts { get; init; }
 
+        // APPC4: the window that stays showing a dialog it drew before the close (window_dialog_open).
+        internal string? ShowsOpenDialog { get; init; }
+
+        // FIX167 (RVL34 A1): whether that dialog was read open before the close (false: what was there could not be read).
+        internal bool OpenDialogReadBefore { get; init; } = true;
+
+        internal string[] PromptButtons { get; init; } = [];
+
+        internal string? PromptCancel { get; init; }
+
+        internal string? PromptDefault { get; init; }
+
         internal string[] Documentless { get; init; } = [];
 
         public bool HoldsNoDocument(string windowId) => Documentless.Contains(windowId);
@@ -505,7 +764,14 @@ public sealed class AppCloseByApplicationTests
         {
             WindowCandidate window = windows.Single(candidate => candidate.WindowId == windowId);
             if (windowId == Prompts)
-                return ValueTask.FromResult(new WindowCloseResult(true, true, window.ProcessId, null, ClosePrompted: true));
+                return ValueTask.FromResult(new WindowCloseResult(true, true, window.ProcessId, null, ClosePrompted: true,
+                    Title: window.Title, DialogButtons: PromptButtons,
+                    DialogTitle: PromptButtons.Length > 0 ? "Microsoft Word" : null, Dialog: 263380,
+                    DialogCancel: PromptCancel, DialogDefault: PromptDefault));
+            if (windowId == ShowsOpenDialog)
+                return ValueTask.FromResult(new WindowCloseResult(false, true, window.ProcessId,
+                    WindowControlErrorCodes.WindowDialogOpen, Title: window.Title, DialogButtons: ["Aceptar", "Cancelar"],
+                    DialogTitle: "Propiedades de imagen", DialogOpenBefore: OpenDialogReadBefore));
             if (windowId == Hides)
                 return ValueTask.FromResult(new WindowCloseResult(
                     true, true, window.ProcessId, null, Outcome: WindowCloseOutcomes.Hidden));

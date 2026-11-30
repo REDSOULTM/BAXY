@@ -107,17 +107,17 @@ internal sealed class FieldTranscript
     }
 
     /// <summary>A started call that is no step of its own (held for the person's «sí»: the card shows it) leaves the
-    /// open reply; null when there was nothing to remove.</summary>
-    internal JsonObject? Drop(string stepId)
+    /// open reply: the reply without it, and the step as it was; null when there was nothing to remove.</summary>
+    internal (JsonObject Reply, JsonObject Step)? Drop(string stepId)
     {
         if (_open?["steps"] is not JsonArray steps
-            || steps.FirstOrDefault(s => (string?)s?["id"] == stepId) is not { } step)
+            || steps.FirstOrDefault(s => (string?)s?["id"] == stepId) is not JsonObject step)
         {
             return null;
         }
 
         steps.Remove(step);
-        return Clone(_open);
+        return (Clone(_open), step);
     }
 
     /// <summary>BAXY's words: they complete the open reply (its steps came first) and close the turn's reply.</summary>

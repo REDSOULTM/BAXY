@@ -1,6 +1,6 @@
 {
   "schema": "baxy.operation-labels.v1",
-  "note": "Presentation only (design v4, owner decision 2026-10-17): the short Spanish title of each catalog operation for the step chips, the confirmation cards and «Qué puedo hacer»; its theme in that panel (g) and the family the face lights (f). One entry per ProductCatalog operation, no more (FieldStepProjection checks it at startup). Steam (2026-11-04): each one's English title (en) and the themes in English (groupsEn) for an interface in English; the Spanish themes are also what the model reads (catalog.configure), whatever the interface's language. Perfiles de herramientas (owner, 2026-11-08): the first tool profile that has it (p): 0 always (BAXY itself and its conversations), 1 Esencial, 2 Diario, 3 Avanzado, 4 only Completo (ToolProfile). A tool off in a profile is shown to the model as a stub unless «ficha» is false (the memory tools: with their stubs the 4B claimed to have saved or to remember, VIVO1 F8, 09-11).",
+  "note": "Presentation only (design v4, owner decision 2026-10-17): the short Spanish title of each catalog operation for the step chips, the confirmation cards and «Qué puedo hacer»; its theme in that panel (g) and the family the face lights (f). One entry per ProductCatalog operation, no more (FieldStepProjection checks it at startup). Steam (2026-11-04): each one's English title (en) and the themes in English (groupsEn) for an interface in English; the Spanish themes are also what the model reads (catalog.configure), whatever the interface's language. Perfiles de herramientas (owner, 2026-11-08): the first tool profile that has it (p): 0 always (BAXY itself and its conversations), 1 Esencial, 2 Diario, 3 Avanzado, 4 only Completo (ToolProfile). VISTA1 (VIVO7 H-081): an operation whose typed argument says what the call does (media.control's action) may carry «by»: one title per value of that argument, which names the call's step instead of the operation's own title (checked against the catalog's enum at startup). A tool off in a profile is shown to the model as a stub unless «ficha» is false (the memory tools: with their stubs the 4B claimed to have saved or to remember, VIVO1 F8, 09-11).",
   "groups": {
     "apps": "Apps y ventanas",
     "look": "Mirar y pulsar",
@@ -128,7 +128,20 @@
     "input.text.type": { "t": "Escribir texto", "en": "Type text", "g": "look", "f": "ventanas", "p": 2 },
     "input.visible.click": { "t": "Pulsar en la ventana", "en": "Click in the window", "g": "look", "f": "ventanas", "p": 3 },
     "input.visible.controls": { "t": "Mirar la ventana", "en": "Look at the window", "g": "look", "f": "ventanas", "p": 3 },
-    "media.control": { "t": "Pausar o seguir", "en": "Pause or resume", "g": "audio", "f": "musica", "p": 1 },
+    "media.control": {
+      "t": "Pausar o seguir", "en": "Pause or resume", "g": "audio", "f": "musica", "p": 1,
+      "by": {
+        "arg": "action",
+        "titles": {
+          "next": { "t": "Siguiente", "en": "Next" },
+          "pause": { "t": "Pausar", "en": "Pause" },
+          "play": { "t": "Reproducir", "en": "Play" },
+          "previous": { "t": "Anterior", "en": "Previous" },
+          "stop": { "t": "Parar", "en": "Stop" },
+          "toggle": { "t": "Pausar o seguir", "en": "Pause or resume" }
+        }
+      }
+    },
     "media.play.exact": { "t": "Poner una canción", "en": "Play a song", "g": "audio", "f": "musica", "p": 2 },
     "media.play.query": { "t": "Poner música", "en": "Play music", "g": "audio", "f": "musica", "p": 2 },
     "media.play.youtube": { "t": "Poner en YouTube", "en": "Play on YouTube", "g": "audio", "f": "musica", "p": 2 },

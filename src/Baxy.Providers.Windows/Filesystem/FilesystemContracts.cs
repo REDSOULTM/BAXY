@@ -88,6 +88,13 @@ public interface IFilesystemProvider
     /// </summary>
     bool ReplacementAsksFirst(string path, string text, string? expectedSha256) => false;
 
+    /// <summary>
+    /// FILE1 (VIVO25 nº 7): the refusal for a file or folder to make whose path names no folder (a name alone: a place the
+    /// person never said, which Place would read in their home), with the facts for the model; null when the path may go
+    /// on (it names a folder, or the name is already there). Read only; none by default.
+    /// </summary>
+    FilesystemProviderException? RefusalForNoFolder(string path, string operation, bool append = false) => null;
+
     FilesystemMutationResult Transfer(
         string resourceId,
         string destinationRelativePath,

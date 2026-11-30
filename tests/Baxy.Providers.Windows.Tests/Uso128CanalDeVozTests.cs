@@ -52,7 +52,9 @@ public sealed class Uso128CanalDeVozTests
     [TestCase("Sala Norte (canal de voz), Gremio", "Sala Norte", true)]
     [TestCase("Sala Norte (canal de voz), Gremio", "sala norte", true)]
     [TestCase("Sala Norte (canal de voz), Gremio", "Norte", false)] // Another channel's call is never joined by a word of its name.
-    [TestCase("Ana Pérez, usuario, anap", "Ana", true)] // A person's row keeps its rule: the title decides after.
+    // DEMA1: a person's row whose name only begins as the one asked is not pressed (it opened that other chat before the
+    // title could say it was someone else's).
+    [TestCase("Ana Pérez, usuario, anap", "Ana", false)]
     // Review R1: the press would join this other call, with the panel refusing it only once inside.
     [TestCase("Sala (vieja) (canal de voz), Gremio", "Sala", false)]
     [TestCase("Sala (vieja), Canal de voz, Gremio", "Sala", false)]

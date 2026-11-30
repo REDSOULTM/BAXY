@@ -71,7 +71,9 @@ public static class ProductCatalog
                     EffectCondition.IsTrue("foreground"),
                     EffectCondition.IsTrue("newDocument"),
                     EffectCondition.Named("place")),
-            ]),
+            ],
+            // REPE1: each newDocument opens another document; the same application again opens nothing new.
+            addsOnRepeat: Adds(EffectCondition.IsTrue("newDocument"))),
         // Auditoría de los pedidos reales (2026-10-17): reiniciar una aplicación no tenía operación propia y la única que
         // decía «restart» era system.power, que va sin el sí de la persona.
         Descriptor(
@@ -101,7 +103,8 @@ public static class ProductCatalog
                 ["amount", "app", "direction"]),
             OperationRisks.LowReversible,
             "audio.app.volume.adjust.session.postread.v1",
-            "Sube o baja el volumen propio de una aplicación (sus sesiones de audio en la salida predeterminada, el control por aplicación del mezclador) una cantidad acotada desde su nivel observado y verifica la postlectura; no toca el volumen del sistema."),
+            "Sube o baja el volumen propio de una aplicación (sus sesiones de audio en la salida predeterminada, el control por aplicación del mezclador) una cantidad acotada desde su nivel observado y verifica la postlectura; no toca el volumen del sistema.",
+            addsOnRepeat: Adds()),
         Descriptor(
             "audio.app.volume.set",
             Schema(
@@ -184,7 +187,8 @@ public static class ProductCatalog
                 ["amount", "direction"]),
             OperationRisks.LowReversible,
             "audio.volume.adjust.endpoint.postread.v1",
-            "Sube o baja el volumen de salida una cantidad acotada desde su valor observado y verifica la postlectura."),
+            "Sube o baja el volumen de salida una cantidad acotada desde su valor observado y verifica la postlectura.",
+            addsOnRepeat: Adds()),
         Descriptor(
             "backup.create",
             Schema(
@@ -297,7 +301,9 @@ public static class ProductCatalog
                 ["action"]),
             OperationRisks.LowReversible,
             "baxy.routines.local.store.postread.v1",
-            "Guarda, lista, cambia, borra, activa o desactiva las rutinas de la persona: una frase suya que vale por una orden guardada con sus palabras (al decirla, esa orden se hace como si la acabara de pedir) o que dispara pasos (operaciones del catálogo con sus argumentos, o decir un texto), comprobando cada paso contra el catálogo al guardar, o una hora a la que BAXY dice un texto una vez (una tarea del Programador de tareas de Windows, releída al guardar); ejecutar devuelve los pasos de una rutina activa, que luego corren uno a uno como cualquier otra llamada."),
+            "Guarda, lista, cambia, borra, activa o desactiva las rutinas de la persona: una frase suya que vale por una orden guardada con sus palabras (al decirla, esa orden se hace como si la acabara de pedir) o que dispara pasos (operaciones del catálogo con sus argumentos, o decir un texto), comprobando cada paso contra el catálogo al guardar, o una hora a la que BAXY dice un texto una vez (una tarea del Programador de tareas de Windows, releída al guardar); ejecutar devuelve los pasos de una rutina activa, que luego corren uno a uno como cualquier otra llamada.",
+            // REPE1, by prudence until measured: a routine run twice may be asked.
+            addsOnRepeat: Adds(EffectCondition.Is("action", "run"))),
         Descriptor(
             "baxy.settings.set",
             Schema(
@@ -381,7 +387,13 @@ public static class ProductCatalog
             OperationRisks.LowReversible,
             "browser.control.cdp.postread.v1",
             "Actúa sobre la pestaña activa de la ventana de delante del navegador predeterminado de la persona (atrás, recargar, desplazar, pestaña nueva, pantalla completa del vídeo, cerrar una o todas salvo la última, que se deja porque cerrarla cerraría la ventana) por mensajes de ventana o UI Automation, y verifica el efecto releyendo el marco del navegador; con tab, cierra la pestaña cuyo título lleva esas palabras (una sola; ninguna o varias no cierran nada y dan los títulos), sea o no la activa, y el recibo dice qué pestaña se fue (closedTab) y cuáles quedan (remainingTabs), leídas de la tira después; switch_tab con tab cambia a esa pestaña (la selecciona por UI Automation, sin cerrar nada) y el recibo dice la activa (activeTab) y las demás (otherTabs), leídas después; sólo si no hay navegador predeterminado, o con BAXY_BROWSER=product, actúa en el navegador propio del producto por CDP; cerrar todas para a las 50 pestañas o a los 40 segundos y dice cuántas cerró (closedTabs).",
-            effects: [WindowInput()]),
+            effects: [WindowInput()],
+            // REPE1: back, a scroll, a new tab, closing a tab or switching to the next are steps, and a reload is what
+            // is made again when a page did not come; full screen and closing them all set a state.
+            addsOnRepeat: Adds(EffectCondition.Is("action", "back"), EffectCondition.Is("action", "close"),
+                EffectCondition.Is("action", "new_tab"), EffectCondition.Is("action", "reload"),
+                EffectCondition.Is("action", "scroll_down"),
+                EffectCondition.Is("action", "scroll_up"), EffectCondition.Is("action", "switch_tab"))),
         Descriptor(
             "browser.navigate",
             Schema([String("url", maximumUtf8Bytes: 2_048, nonWhitespace: true)], ["url"]),
@@ -429,7 +441,9 @@ public static class ProductCatalog
             OperationRisks.LowReversible,
             "calculator.expression.evaluate.windows.calculator.uia.display.v1",
             "Pulsa una expresión aritmética simple (números y + - * /; ^ y paréntesis en el modo científico) en los botones de la Calculadora de Windows abierta (con ninguna abierta, la abre app.open antes, y el resultado lo dice), sin traerla al frente ni enviar teclas, y lee el resultado que muestra su pantalla mediante UI Automation; empezada por un operador, sigue desde el número que muestra; sin efecto fuera de la Calculadora.",
-            effects: [WindowInput()]),
+            effects: [WindowInput()],
+            // REPE1, by prudence until measured: one started by an operator goes on from what the display shows.
+            addsOnRepeat: Adds()),
         Descriptor(
             "calendar.event.create",
             Schema(
@@ -462,14 +476,17 @@ public static class ProductCatalog
             OperationRisks.PrivacySensitive,
             "capture.active.window.gdi.foreground.bounds.bmp.hash.v1",
             "Captura solo los límites visibles de la ventana activa en un BMP privado y devuelve metadatos verificados; con folder guarda además una copia PNG verificada en esa carpeta conocida.",
-            requiresObservedEffect: true),
+            requiresObservedEffect: true,
+            // REPE1, by prudence until measured: another capture is a new look when the screen changed.
+            addsOnRepeat: Adds()),
         Descriptor(
             "capture.screenshot",
             CaptureSchema(),
             OperationRisks.PrivacySensitive,
             "capture.screenshot.gdi.bmp.hash.v1",
             "Captura el escritorio virtual en un BMP privado y devuelve solo identidad, dimensiones y hash; con folder guarda además una copia PNG verificada en esa carpeta conocida.",
-            requiresObservedEffect: true),
+            requiresObservedEffect: true,
+            addsOnRepeat: Adds()),
         Descriptor(
             "client.channel.locate",
             Schema(
@@ -547,7 +564,8 @@ public static class ProductCatalog
             "clipboard.paste.win32.clipboard.foreground.sendinput.accepted.v1",
             "Pega el contenido actual del portapapeles en el control enfocado y verifica que el portapapeles no esté vacío, que el foco no cambie y que Windows acepte todos los eventos Ctrl+V.",
             requiresObservedEffect: true,
-            effects: [WindowInput()]),
+            effects: [WindowInput()],
+            addsOnRepeat: Adds()),
         // BAXY Renew cu (C18): the clipboard pasted into a new document of the application named, opened first.
         Descriptor(
             "clipboard.paste.into",
@@ -556,7 +574,8 @@ public static class ProductCatalog
             "clipboard.paste.into.app.open.document.paste.v1",
             "Abre un documento nuevo de la aplicación nombrada (app.open al frente, con documento nuevo) y pega en él el contenido del portapapeles (clipboard.paste); si la aplicación no se abre no pega nada.",
             requiresObservedEffect: true,
-            effects: [WindowInput()]),
+            effects: [WindowInput()],
+            addsOnRepeat: Adds()),
         Descriptor(
             "clipboard.read.text",
             Schema([Integer("maxCharacters", 1, 6_000)], []),
@@ -804,7 +823,9 @@ public static class ProductCatalog
                 ["path", "text"]),
             OperationRisks.LowReversible,
             "file.write.sandbox.known.cas.recycle.hash.v1",
-            "Escribe UTF-8 atómicamente en una ruta de la persona como ella la dijo (escritorio, documentos, descargas o su carpeta de usuario); reemplazar exige el SHA-256 exacto observado antes y envía la versión anterior a la Papelera de reciclaje; append añade al final conservando lo que había; verifica el hash releído; append rechaza un archivo de más de 10 MiB; el texto, 1 MiB como mucho."),
+            "Escribe UTF-8 atómicamente en una ruta de la persona como ella la dijo (escritorio, documentos, descargas o su carpeta de usuario); reemplazar exige el SHA-256 exacto observado antes y envía la versión anterior a la Papelera de reciclaje; append añade al final conservando lo que había; verifica el hash releído; append rechaza un archivo de más de 10 MiB; el texto, 1 MiB como mucho.",
+            // REPE1 (revisión RVR1 A2): append adds the text once more each time; a whole write sets the file.
+            addsOnRepeat: Adds(EffectCondition.IsTrue("append"))),
         Descriptor(
             "filesystem.copy",
             FilesystemTransferSchema(),
@@ -1119,7 +1140,9 @@ public static class ProductCatalog
             OperationRisks.LowReversible,
             "input.key.press.win32.sendinput.accepted.v1",
             "Presiona una tecla o una combinación (Ctrl+A/C/F/H/K/L/O/S/T/V/W/X/Z, Ctrl+Inicio/Fin, Ctrl+Shift+S, Ctrl+Shift+Escape, F5, F10, Shift+F10) en la ventana enfocada y verifica que Windows aceptó todos los eventos SendInput; con target message_composer la pulsación de Enter se trata como un envío.",
-            effects: [WindowInput()]),
+            effects: [WindowInput()],
+            // REPE1 (RVR1 A10): a key is a step, unless the model said it cannot be undone or overwrites (consequence).
+            addsOnRepeat: Adds(EffectCondition.Unnamed("consequence"))),
         Descriptor(
             "input.keyboard.layout",
             Schema([String("language", values: ["spanish"])], ["language"]),
@@ -1146,7 +1169,8 @@ public static class ProductCatalog
             OperationRisks.LowReversible,
             "input.pointer.control.win32.postread.v1",
             "Mueve el puntero al centro, hace clic en su posición actual o desplaza hacia abajo y verifica el recibo Win32.",
-            effects: [WindowInput()]),
+            effects: [WindowInput()],
+            addsOnRepeat: Adds(EffectCondition.Is("action", "click"), EffectCondition.Is("action", "scroll_down"))),
         // Motor de computer use (CONTRATO_VISTA_ACCION.md §2): desplaza la ventana
         // en primer plano por pasos de rueda y sólo cuenta el desplazamiento si la
         // superficie cambió; un panel ya al fondo no cambia y se dice.
@@ -1172,7 +1196,8 @@ public static class ProductCatalog
             OperationRisks.LowReversible,
             "input.scroll.win32.wheel.surface.postread.v1",
             "Desplaza la ventana en primer plano, o el control de la última vista que nombra su índice, hacia arriba o hacia abajo la cantidad de pasos de rueda pedida y verifica que la superficie visible cambió; con label trae a la vista ese elemento de la ventana nombrada sin rueda ni puntero y verifica que se ve.",
-            effects: [WindowInput()]),
+            effects: [WindowInput()],
+            addsOnRepeat: Adds()),
         Descriptor(
             "input.select.all",
             EmptySchema(),
@@ -1215,7 +1240,9 @@ public static class ProductCatalog
             "input.text.type.win32.sendinput.accepted.v1",
             "Escribe texto Unicode literal, sin saltos de línea ni tabuladores, en el control enfocado (o en el campo de la vista que nombra index) y verifica que Windows aceptó cada evento SendInput; como mucho 4.096 caracteres, sin saltos de línea ni tabuladores salvo una tabla entera para la celda activa de una rejilla, que va celda a celda y se relee; si no, se rechaza y no se escribe nada. Con replacing cambia sólo esa parte del texto del campo, hallada una sola vez, por mensajes a su control de edición, y verifica el texto entero releído.",
             requiresObservedEffect: true,
-            effects: [WindowInput()]),
+            effects: [WindowInput()],
+            // REPE1, by prudence until measured: without replace the same text is written once more.
+            addsOnRepeat: Adds()),
         Descriptor(
             "input.visible.click",
             // El clic por el índice de la vista, o por la identidad que dio un clic, cuando la
@@ -1259,7 +1286,9 @@ public static class ProductCatalog
             OperationRisks.ExternalCommunication,
             "input.visible.click.windows.uia.invoke.postread.v2",
             "Invoca un único control visible por etiqueta, o por el índice de la vista o la identidad que dio un clic, en la ventana nombrada o, sin ella, en la de la última mirada (con índice o una etiqueta que mostró), en la aplicación recién abierta o en la de delante (UIA, luego OCR, luego el globo de ayuda, y visión sólo si está configurada), nunca en una ventana protegida, y exige postlectura: seleccionado, conmutado, desaparecido o superficie cambiada.",
-            effects: [WindowInput()]),
+            effects: [WindowInput()],
+            // REPE1 (RVR1 A10): a click is a step, unless the model said it cannot be undone or overwrites (consequence).
+            addsOnRepeat: Adds(EffectCondition.Unnamed("consequence"))),
         Descriptor(
             "input.visible.controls",
             // La vista compacta que lee el modelo (ScreenViewProjection): número, tipo,
@@ -1316,7 +1345,10 @@ public static class ProductCatalog
                 WindowInput(
                     EffectCondition.Unnamed("sourceApp"),
                     EffectCondition.Is("sourceApp", YouTubeTabMediaSource)),
-            ]),
+            ],
+            // REPE1: each next or previous is another track; play, pause and stop set a state, and a toggle made again
+            // turns back the first one (RVR1 A3: «pausa» doubled left the music playing).
+            addsOnRepeat: Adds(EffectCondition.Is("action", "next"), EffectCondition.Is("action", "previous"))),
         Descriptor(
             "media.play.exact",
             Schema(
@@ -1365,7 +1397,8 @@ public static class ProductCatalog
             Schema([Integer("seconds", -3_600, 3_600)], ["seconds"]),
             OperationRisks.LowReversible,
             "media.seek.relative.smtc.timeline.postread.v1",
-            "Adelanta o retrocede la sesión SMTC actual y verifica la posición final en su timeline."),
+            "Adelanta o retrocede la sesión SMTC actual y verifica la posición final en su timeline.",
+            addsOnRepeat: Adds()),
         Descriptor(
             "media.status",
             EmptySchema(),
@@ -1692,7 +1725,9 @@ public static class ProductCatalog
             OperationRisks.LowReversible,
             "office.format.apply.com.postread.v1",
             "Da un formato (negrita, cursiva, subrayado o una alineación) a lo que la persona tiene abierto en Word (su selección, su título o un párrafo por número) o en Excel (su selección, una fila, una columna o un rango, que deja elegido) por el modelo de objetos de la aplicación en marcha, y lo relee; no abre ninguna aplicación.",
-            effects: [WindowInput()]),
+            effects: [WindowInput()],
+            // REPE1, by prudence until measured: whether a style set again turns back depends on the application.
+            addsOnRepeat: Adds()),
         // BAXY Renew 2026-10-15: one call that resolves, installs and verifies, after the person's yes (installation
         // risk); it replaces the prepare/commit pair, which the 4B took for uninstalling.
         Descriptor(
@@ -1735,7 +1770,9 @@ public static class ProductCatalog
             "Envía un documento identificado a una impresora resuelta y verifica el job.",
             requiresObservedEffect: true,
             // The printer may be on the network.
-            effects: [Network()]),
+            effects: [Network()],
+            // REPE1, by prudence until measured: it has no copies argument, so two copies are two calls.
+            addsOnRepeat: Adds()),
         Descriptor(
             "peripheral.scan",
             Schema([String("deviceId", maximumLength: 128, nonWhitespace: true)], ["deviceId"]),
@@ -1883,7 +1920,8 @@ public static class ProductCatalog
                 ["amount", "direction", "setting"]),
             OperationRisks.LowReversible,
             "system.settings.adjust.windows.postread.v1",
-            "Sube o baja el brillo una cantidad acotada desde su valor observado y verifica cada monitor mediante WMI."),
+            "Sube o baja el brillo una cantidad acotada desde su valor observado y verifica cada monitor mediante WMI.",
+            addsOnRepeat: Adds()),
         Descriptor(
             "system.settings.set",
             Schema(
@@ -2441,8 +2479,13 @@ public static class ProductCatalog
         string description,
         bool? requiresObservedEffect = null,
         IReadOnlyList<OperationEffect>? effects = null,
-        TimeSpan? budget = null) =>
-        new(name, schema, risk, verifierContractId, description, requiresObservedEffect, effects, budget);
+        TimeSpan? budget = null,
+        OperationRepeat? addsOnRepeat = null) =>
+        new(name, schema, risk, verifierContractId, description, requiresObservedEffect, effects, budget, addsOnRepeat);
+
+    // REPE1: the same call again adds another effect like the first (OperationRepeat), always or with these arguments.
+    private static OperationRepeat Adds(params EffectCondition[] when) =>
+        when.Length == 0 ? OperationRepeat.Always() : OperationRepeat.With(when);
 
     // Al máximo 5.1: what each provider does, read from it (the App held these by name before).
     private static OperationEffect WindowInput(params EffectCondition[] when) =>

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Baxy.Providers.Windows.External;
+using Baxy.Providers.Windows.Infrastructure;
 using NUnit.Framework;
 
 namespace Baxy.Providers.Windows.Tests;
@@ -103,5 +104,57 @@ public sealed class MediaActionOfferedTests
         Assert.That(
             result.GetProperty("actionsOffered").EnumerateArray().Select(item => item.GetString()),
             Is.EqualTo(new[] { "pause", "stop" }));
+    }
+
+    // MSES1 (LIMITES fila 4; MED3 punto 4): «siguiente» on a single video was refused with media_action_not_offered, and
+    // in Completo the model went on to full screen or new tabs. The refusal says as a fact that nothing was pressed; it
+    // names no call. MSES2 (I166: 4 of 10 explained the cause as «porque la música ya está sonando», which came from «it is
+    // playing as before»): it says only what is known: that the session does not offer the command, what it does offer,
+    // and that nothing was pressed. How the session is (playing) is the receipt's own playbackStatus, not said again.
+    [Test]
+    public void TheRefusalSaysWhatTheSessionOffersAndThatNothingWasPressed()
+    {
+        using IDisposable setting = ModelAids.Use("all");
+
+        JsonElement result = WindowsMediaSessionAdapter.NotOffered(
+            "media.control", "next", SingleVideo, Edge, "Canción", "Canal", "playing", null)!.Result!.Value;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.GetProperty("pressed").GetBoolean(), Is.False);
+            Assert.That(result.GetProperty("next").GetString(),
+                Is.EqualTo("this session does not offer \"next\" (it offers: pause, stop): nothing was pressed"));
+            Assert.That(result.GetProperty("next").GetString(), Does.Not.Contain("playing"));
+            Assert.That(result.GetProperty("next").GetString(), Does.Not.Contain("media_"));
+        });
+    }
+
+    // A session that offers nothing names no list.
+    [Test]
+    public void ASessionThatOffersNothingNamesNoList()
+    {
+        using IDisposable setting = ModelAids.Use("all");
+        var none = new WindowsMediaSessionAdapter.OfferedControls(false, false, false, false, false, false);
+
+        JsonElement result = WindowsMediaSessionAdapter.NotOffered(
+            "media.control", "next", none, Edge, "Canción", "Canal", "paused", null)!.Result!.Value;
+
+        Assert.That(result.GetProperty("next").GetString(),
+            Is.EqualTo("this session does not offer \"next\": nothing was pressed"));
+    }
+
+    [Test]
+    public void WithTheAidOffTheRefusalIsAsBefore()
+    {
+        using IDisposable setting = ModelAids.Use("none");
+
+        JsonElement result = WindowsMediaSessionAdapter.NotOffered(
+            "media.control", "next", SingleVideo, Edge, "Canción", "Canal", "playing", null)!.Result!.Value;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.TryGetProperty("pressed", out _), Is.False);
+            Assert.That(result.TryGetProperty("next", out _), Is.False);
+        });
     }
 }

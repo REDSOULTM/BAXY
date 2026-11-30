@@ -32,7 +32,14 @@ internal sealed class PowerShellScriptWorker : IExternalProcessRunner, IDisposab
     internal const string AnswerMarker = "<<baxy-script-worker>>";
 
     // The arguments before the script that a run must carry to be the worker's (the worker starts with the same ones).
-    private static readonly string[] WorkerFlags = ["-NoProfile", "-NonInteractive", "-STA"];
+    // MED3 (grupo 19, spotify_uia_process_failed 6 of 6 on one PC): with Windows' execution policy (Restricted on a
+    // client, or RemoteSigned and a file marked as downloaded) «& script» refused to load the helper and the run wrote
+    // nothing. Bypass for this process only, as UiaWorkerHost and the shell helper start theirs; the machine's policy
+    // is not touched.
+    private static readonly string[] WorkerFlags = ["-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass"];
+
+    /// <summary>The flags a run of a helper script carries before <c>-File</c> (the worker takes only such runs).</summary>
+    internal static IReadOnlyList<string> Flags => WorkerFlags;
 
     private static readonly Regex ParameterName = new("^-[A-Za-z][A-Za-z0-9_]*$", RegexOptions.CultureInvariant);
 

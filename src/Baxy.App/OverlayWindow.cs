@@ -66,6 +66,7 @@ internal sealed class OverlayWindow : Window
             }
         };
         _card.Cursor = Cursors.Hand;
+        _card.MouseEnter += (_, _) => PointerOn?.Invoke();
         // shown again (BAXY went behind once more): its Sí arms again, as for a card that just appeared
         IsVisibleChanged += (_, _) =>
         {
@@ -85,6 +86,9 @@ internal sealed class OverlayWindow : Window
 
     /// <summary>A click on the card, anywhere but a button.</summary>
     internal event Action? Opened;
+
+    /// <summary>VIS3: the pointer came onto the card.</summary>
+    internal event Action? PointerOn;
 
     /// <summary>The person answered the card shown: its id and yes or no.</summary>
     internal event Action<string, bool>? Answered;

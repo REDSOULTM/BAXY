@@ -30,6 +30,7 @@ def _heard(turn: _Turn | None, *pieces: tuple[float, float], mode: str = "direct
     listening._mode, listening._released, listening._first = mode, False, 0
     listening._audio = numpy.concatenate([numpy.full(int(s * RATE), level, numpy.float32) for s, level in pieces])
     listening._speech = numpy.ones(len(listening._audio), bool)
+    listening._soft = listening._speech  # the same marks at SPEECH_FIRST_P (Voice._feed)
     listening._total = len(listening._audio)
     listening._early_at = listening._early_heard = None
     listening._turn = turn
@@ -40,6 +41,7 @@ def _more(listening: Voice, s: float, level: float) -> Voice:
     """The same request having heard ``s`` seconds more at ``level``."""
     listening._audio = numpy.concatenate([listening._audio, numpy.full(int(s * RATE), level, numpy.float32)])
     listening._speech = numpy.ones(len(listening._audio), bool)
+    listening._soft = listening._speech  # the same marks at SPEECH_FIRST_P (Voice._feed)
     listening._total = len(listening._audio)
     return listening
 

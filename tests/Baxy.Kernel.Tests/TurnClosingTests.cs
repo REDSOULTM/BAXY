@@ -1,4 +1,5 @@
-﻿using Baxy.App;
+﻿using System.Text.Json.Nodes;
+using Baxy.App;
 using NUnit.Framework;
 
 namespace Baxy.Kernel.Tests;
@@ -367,24 +368,216 @@ public sealed class TurnClosingTests
         });
     }
 
-    // What a completed effect read back is still its result: the same navigation arriving at two pages is two results.
+    // What a completed step read back is still its result: «back» arriving at another page each time is three results.
+    // REPE1: a completed navigation to the same address is not a step (ProductCatalog: browser.navigate does not add on
+    // a repeat), so the third one closes the turn wherever it arrived; before, three were three results.
     [Test]
-    public void TheSameCompletedEffectThatArrivedElsewhereIsNotARepeat()
+    public void TheSameCompletedStepThatArrivedElsewhereIsNotARepeat()
     {
         var closing = new TurnClosing();
+        var navigating = new TurnClosing();
+        const string back = "{\"action\":\"back\"}";
         const string page = "{\"url\":\"https://shop.example/market\"}";
         string Arrived(string final) =>
             $"{{\"status\":\"completed\",\"verification\":\"readback\",\"observed\":{{\"finalUrl\":\"{final}\"}}}}";
         Assert.Multiple(() =>
         {
-            Assert.That(closing.AfterCall(1, Soon, "browser.navigate", page, Arrived("https://shop.example/a")), Is.False);
-            Assert.That(closing.AfterCall(2, Soon, "browser.navigate", page, Arrived("https://shop.example/b")), Is.False);
-            Assert.That(closing.AfterCall(3, Soon, "browser.navigate", page, Arrived("https://shop.example/c")), Is.False);
+            Assert.That(closing.AfterCall(1, Soon, "browser.control", back, Arrived("https://shop.example/a")), Is.False);
+            Assert.That(closing.AfterCall(2, Soon, "browser.control", back, Arrived("https://shop.example/b")), Is.False);
+            Assert.That(closing.AfterCall(3, Soon, "browser.control", back, Arrived("https://shop.example/c")), Is.False);
+            Assert.That(navigating.AfterCall(1, Soon, "browser.navigate", page, Arrived("https://shop.example/a")),
+                Is.False);
+            Assert.That(navigating.AfterCall(2, Soon, "browser.navigate", page, Arrived("https://shop.example/b")),
+                Is.False);
+            Assert.That(navigating.AfterCall(3, Soon, "browser.navigate", page, Arrived("https://shop.example/c")),
+                Is.True);
         });
     }
 
+    // OFI2 (uso real 17-11, grupo 11 de las sesiones): a chart asked of a spreadsheet, 113 s of clicks on its ribbon, each
+    // failing otherwise (a button not found, then one ambiguous, then another not found): no call came back the same three
+    // times and none was the move cap, so nothing closed the turn and the person waited without an answer. Acts in a row
+    // that fail in one window close it at the fourth, and the model is told what was tried there.
+    [Test]
+    public void FourFailedActsInARowInOneWindowCloseTheTurnAndSayWhatWasTried()
+    {
+        var closing = new TurnClosing();
+        Assert.Multiple(() =>
+        {
+            Assert.That(closing.AfterCall(1, Soon, "input.visible.click", "{\"window\":7,\"label\":\"Insertar\"}",
+                Result("failed", "visible_button_ambiguous")), Is.False);
+            // A look is no act: it neither counts nor starts the run again.
+            Assert.That(closing.AfterCall(2, Soon, "input.visible.controls", "{\"window\":7}", View("Insertar Gráfico")),
+                Is.False);
+            Assert.That(closing.AfterCall(3, Soon, "input.visible.click", "{\"window\":7,\"label\":\"Gráfico\"}",
+                Result("failed", "visible_button_not_found")), Is.False);
+            Assert.That(closing.AfterCall(4, Soon, "input.key.press", "{\"window\":7,\"key\":\"f10\"}",
+                Result("failed", "input_window_changed")), Is.False);
+            Assert.That(closing.WindowGaveUp, Is.Null);
+            Assert.That(closing.AfterCall(5, Soon, "input.visible.click", "{\"window\":7,\"label\":\"Circular\"}",
+                Result("failed", "visible_button_not_found")), Is.True);
+        });
+        JsonObject gaveUp = closing.WindowGaveUp!;
+        Assert.Multiple(() =>
+        {
+            Assert.That(gaveUp["cause"]?.GetValue<string>(), Is.EqualTo(TurnClosing.WindowActsFailed));
+            Assert.That(gaveUp["window"]?.GetValue<int>(), Is.EqualTo(7));
+            Assert.That(gaveUp["tried"]!.AsArray().Select(static item => item!.GetValue<string>()), Is.EqualTo(new[]
+            {
+                "input_visible_click «Insertar»: visible_button_ambiguous",
+                "input_visible_click «Gráfico»: visible_button_not_found",
+                "input_key_press «f10»: input_window_changed",
+                "input_visible_click «Circular»: visible_button_not_found",
+            }));
+            Assert.That(gaveUp["next"]?.GetValue<string>(), Does.Contain("could not be done"));
+        });
+    }
+
+    // An act that worked in that window starts the count again, and acts in other windows are another count: a form filled
+    // field by field, a field refused and then reached by a click, goes on.
+    [Test]
+    public void AnActThatWorkedOrAnotherWindowStartsTheCountAgain()
+    {
+        var closing = new TurnClosing();
+        Assert.Multiple(() =>
+        {
+            for (int call = 1; call <= 3; call++)
+                Assert.That(closing.AfterCall(call, Soon, "input.visible.click", $"{{\"window\":7,\"label\":\"b{call}\"}}",
+                    Result("failed", "visible_button_not_found")), Is.False);
+            Assert.That(closing.AfterCall(4, Soon, "input.text.type", "{\"window\":7,\"text\":\"hola\"}",
+                Result("completed")), Is.False);
+            for (int call = 5; call <= 7; call++)
+                Assert.That(closing.AfterCall(call, Soon, "input.visible.click", $"{{\"window\":7,\"label\":\"c{call}\"}}",
+                    Result("failed", "visible_button_not_found")), Is.False);
+            Assert.That(closing.AfterCall(8, Soon, "input.visible.click", "{\"window\":9,\"label\":\"d\"}",
+                Result("failed", "visible_button_not_found")), Is.False);
+            Assert.That(closing.WindowGaveUp, Is.Null);
+        });
+    }
+
+    // OFI3 (revisión de ofi2, A1): a long text typed in parts into a field that cannot be read back; each part's keys went
+    // in and came back failed with the effect uncertain. They may be written: they are no failed acts, and the turn is
+    // not closed with «it could not be done».
+    [Test]
+    public void FailuresWhoseEffectMayHaveHappenedAreNoFailedActs()
+    {
+        var closing = new TurnClosing();
+        Assert.Multiple(() =>
+        {
+            for (int call = 1; call <= 5; call++)
+                Assert.That(closing.AfterCall(call, Soon, "input.text.type", $"{{\"window\":7,\"text\":\"parte {call}\"}}",
+                    Uncertain("input_text_not_read_back")), Is.False);
+            Assert.That(closing.WindowGaveUp, Is.Null);
+        });
+    }
+
+    // OFI3 (A2): what could not be done is what was tried in that window; what completed before it in the turn is said too.
+    [Test]
+    public void TheWindowGivenUpSaysWhatCompletedBeforeIt()
+    {
+        var closing = new TurnClosing();
+        for (int call = 1; call <= TurnClosing.FailedActsThatClose; call++)
+            closing.AfterCall(call, Soon, "input.visible.click", $"{{\"window\":7,\"label\":\"b{call}\"}}",
+                Result("failed", "visible_button_not_found"));
+
+        string next = closing.WindowGaveUp?["next"]?.GetValue<string>() ?? string.Empty;
+        Assert.Multiple(() =>
+        {
+            Assert.That(next, Does.Contain("what was being tried in this window could not be done"));
+            Assert.That(next, Does.Contain("what did complete before it in this turn"));
+        });
+    }
+
+    // The result the model reads after the closing act keeps all it said and adds what was tried, once.
+    [Test]
+    public void TheClosingResultKeepsItsFactsAndAddsWhatWasTried()
+    {
+        var gaveUp = new JsonObject { ["cause"] = TurnClosing.WindowActsFailed };
+        string once = TurnClosing.WithGaveUp(Result("failed", "visible_button_not_found"), gaveUp);
+        JsonObject read = JsonNode.Parse(once)!.AsObject();
+        Assert.Multiple(() =>
+        {
+            Assert.That(read["error"]?.GetValue<string>(), Is.EqualTo("visible_button_not_found"));
+            Assert.That(read["turnClosed"]?["cause"]?.GetValue<string>(), Is.EqualTo(TurnClosing.WindowActsFailed));
+            Assert.That(TurnClosing.WithGaveUp(once, gaveUp), Is.EqualTo(once));
+            Assert.That(TurnClosing.WithGaveUp("not json", gaveUp), Is.EqualTo("not json"));
+        });
+    }
+
+    // REPE1 (VIVO9 R6): the same «create a reminder» fifteen times, each receipt with its own due time; only the move cap
+    // ended it, after fifteen reminders. With the mind's aid off (or a model by API) the third such call closes the turn.
+    [Test]
+    public void TheSameCompletedEffectThatAddsNothingClosesAtTheThirdWhateverItsReceipt()
+    {
+        var closing = new TurnClosing();
+        const string create = "{\"action\":\"create\",\"kind\":\"reminder\",\"title\":\"Revisar el horno\",\"inMinutes\":1440}";
+        Assert.Multiple(() =>
+        {
+            Assert.That(closing.AfterCall(1, Soon, "schedule.alarms", create, Created(6)), Is.False);
+            Assert.That(closing.AfterCall(2, Soon, "schedule.alarms", create, Created(8)), Is.False);
+            Assert.That(closing.AfterCall(3, Soon, "schedule.alarms", create, Created(10)), Is.True);
+        });
+    }
+
+    // What adds each time runs each time, as before: «pasa tres canciones», a scroll down a long page, arrow keys, the
+    // volume a step at a time, a new document each time; none closes the turn by its repeats before the move cap.
+    [TestCase("input.scroll", "{\"direction\":\"down\",\"amount\":3}")]
+    [TestCase("media.control", "{\"action\":\"next\"}")]
+    [TestCase("input.key.press", "{\"key\":\"arrow_down\"}")]
+    [TestCase("audio.volume.adjust", "{\"direction\":\"up\",\"amount\":10}")]
+    [TestCase("app.open", "{\"appId\":\"Bloc de notas\",\"newDocument\":true}")]
+    public void ACompletedStepThatAddsRunsEveryTime(string operation, string arguments)
+    {
+        var closing = new TurnClosing();
+        for (int call = 1; call < TurnClosing.MaximumModelCalls; call++)
+        {
+            Assert.That(closing.AfterCall(call, Soon, operation, arguments, Stepped(call)), Is.False, $"call {call}");
+        }
+    }
+
+    // RVR1 A6: the same arguments in another order, or with a key left null, are the same call for the net too.
+    [Test]
+    public void TheSameArgumentsInAnotherOrderOrWithANullAreTheSameCall()
+    {
+        var closing = new TurnClosing();
+        Assert.Multiple(() =>
+        {
+            Assert.That(closing.AfterCall(1, Soon, "schedule.alarms",
+                "{\"action\":\"create\",\"kind\":\"reminder\",\"title\":\"Horno\",\"inMinutes\":60}", Created(1)), Is.False);
+            Assert.That(closing.AfterCall(2, Soon, "schedule.alarms",
+                "{\"inMinutes\":60,\"title\":\"Horno\",\"kind\":\"reminder\",\"action\":\"create\"}", Created(2)), Is.False);
+            Assert.That(closing.AfterCall(3, Soon, "schedule.alarms",
+                "{\"action\":\"create\",\"at\":null,\"kind\":\"reminder\",\"title\":\"Horno\",\"inMinutes\":60}", Created(3)),
+                Is.True);
+        });
+    }
+
+    // The same operation with an action that sets a state (pause) is no step: its third repeat closes the turn.
+    [Test]
+    public void TheConditionOfTheCatalogDecidesByTheArguments()
+    {
+        var closing = new TurnClosing();
+        const string pause = "{\"action\":\"pause\"}";
+        Assert.Multiple(() =>
+        {
+            Assert.That(closing.AfterCall(1, Soon, "media.control", pause, Stepped(1)), Is.False);
+            Assert.That(closing.AfterCall(2, Soon, "media.control", pause, Stepped(2)), Is.False);
+            Assert.That(closing.AfterCall(3, Soon, "media.control", pause, Stepped(3)), Is.True);
+        });
+    }
+
+    private static string Created(int second) =>
+        "{\"status\":\"completed\",\"verification\":\"readback\",\"observed\":{\"kind\":\"reminder\","
+        + $"\"dueUtc\":\"2026-11-22T02:11:{second:00}.4+00:00\",\"scheduledFor\":\"tomorrow\"}}}}";
+
+    private static string Stepped(int step) =>
+        $"{{\"status\":\"completed\",\"verification\":\"readback\",\"observed\":{{\"step\":{step}}}}}";
+
     private static string Result(string status, string? error = null) =>
         error is null ? $"{{\"status\":\"{status}\"}}" : $"{{\"status\":\"{status}\",\"error\":\"{error}\"}}";
+
+    private static string Uncertain(string error) =>
+        $"{{\"status\":\"failed\",\"error\":\"{error}\",\"effectUncertain\":true}}";
 
     private static string View(string text) =>
         $"{{\"status\":\"completed\",\"view\":\"window 1 Steam\\n{text}\"}}";

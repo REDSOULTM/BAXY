@@ -851,5 +851,69 @@ public sealed class LocalFilesystemProvider : IFilesystemProvider
             }),
         };
 
+    /// <summary>
+    /// FILE1 (VIVO25 nº 7: «escribe en vivo25-editor.txt una función…», the file open in a window, made a file in the
+    /// person's home folder and was told «Hecho y comprobado»): a file or folder to make whose path names no folder at all
+    /// (<see cref="PersonFolders.NamesNoFolder"/>, form only) is in a place the person never said: PersonFolders.Place
+    /// reads a name alone in their home. When the name is already there (a file to append to or replace under its hash,
+    /// an existing folder) it is that one, and when an append finds the same name below the home its own answer
+    /// (append_target_missing) says where; otherwise this is the refusal, before any effect, with the facts for the
+    /// model. Null when the path may go on. The tool's single entry (FilesystemHandler) asks it before writing.
+    /// </summary>
+    public FilesystemProviderException? RefusalForNoFolder(string path, string operation, bool append = false)
+    {
+        if (!PersonFolders.NamesNoFolder(path)) return null;
+        (string _, string root, string relativePath) = PlaceOf(path, operation);
+        lock (_gate)
+        {
+            string target = ResolveIn(root, relativePath, allowMissingLeaf: true);
+            if (File.Exists(target) || Directory.Exists(target)) return null;
+            if (append && operation == "file.write" && SameNameBelow(root, target) is { Length: > 0 }) return null;
+            return FolderNotSaid(path, operation);
+        }
+    }
+
+    // FILE1: what a refusal for a path that names no folder tells the model, all of it fact: nothing was written, what the
+    // path was, and the person's folders it may name, where each is (the same ones the tool already takes).
+    private FilesystemProviderException FolderNotSaid(string path, string operation) =>
+        new("path_names_no_folder")
+        {
+            Result = ExternalJson.Create(writer =>
+            {
+                string name = path.Trim();
+                var folders = new List<(string Label, string Full)>();
+                foreach (string label in PersonFolders.PathLabels(operation))
+                {
+                    try
+                    {
+                        folders.Add((label, RootFor(label)));
+                    }
+                    catch (FilesystemProviderException)
+                    {
+                        // A known folder that is not there is not offered.
+                    }
+                }
+
+                writer.WriteStartObject();
+                writer.WriteBoolean("created", false);
+                writer.WriteString("path", name);
+                writer.WriteBoolean("pathHasFolder", false);
+                writer.WriteStartArray("folders");
+                foreach ((string label, string full) in folders)
+                {
+                    writer.WriteStartObject();
+                    writer.WriteString("folder", label);
+                    writer.WriteString("fullPath", full);
+                    writer.WriteEndObject();
+                }
+                writer.WriteEndArray();
+                writer.WriteString("next", $"nothing was made: \"{name}\" is a name alone, with no folder, and a name alone "
+                    + "is not a place. Call again with the path as the folder the person said and the name "
+                    + $"(\"folder/name\", the folder one of {string.Join(", ", folders.Select(item => item.Label))}, or "
+                    + "another folder inside them), or as a full path; if they have not said which folder, ask them");
+                writer.WriteEndObject();
+            }),
+        };
+
     private sealed record Handle(string Path, string Root, DateTime LastWriteUtc, long Size, DateTimeOffset IssuedAt);
 }

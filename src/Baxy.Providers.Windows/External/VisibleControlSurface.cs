@@ -754,14 +754,20 @@ internal static partial class VisibleControlSurface
     /// video player on top of a settings page and of a game launcher; the view read the player
     /// and a click would have landed on it.
     /// </summary>
-    internal static nint CoveringWindow(nint hwnd)
+    internal static nint CoveringWindow(nint hwnd) => CoveringWindow(hwnd, out _);
+
+    // RET3 (RVT17, R-A1): «read» false when nothing at the centre could be read (no bounds, no window at that point, as
+    // for a centre off every screen): a 0 then is not «nothing over it».
+    internal static nint CoveringWindow(nint hwnd, out bool read)
     {
+        read = false;
         if (!TryBounds(hwnd, out int left, out int top, out int right, out int bottom))
             return 0;
         var centre = new Point((left + right) / 2, (top + bottom) / 2);
         nint hit = InPhysicalPixels(() => WindowFromPoint(centre));
         if (hit == 0)
             return 0;
+        read = true;
         nint root = GetAncestor(hit, 2);
         if (root == 0)
             root = hit;
@@ -947,11 +953,32 @@ internal static partial class VisibleControlSurface
             || (ProtectedFrom(process, null) && !NamedProtectedRoots.ContainsKey(root));
     }
 
+    /// <summary>
+    /// WIN4 (A4 of RVQ16, VIVO31 §2): a window where Enter runs what is typed (a terminal, a console, an editor that
+    /// hosts one) that acts reach only because a look or an opening named it (<see cref="NamedProtectedRoots"/>, «named ⇒
+    /// actuable»): a text typed there waits for the person's yes. By its process, never by its title.
+    /// </summary>
+    internal static bool NamedConsole(nint window)
+    {
+        nint root = window == 0 ? 0 : GetAncestor(window, 2);
+        return root != 0 && RunsWhatIsTyped(WindowProcess(root).ProcessName) && !ActRefused(window);
+    }
+
+    /// <summary>WIN4: whether any look or opening named a protected window yet (pure: nothing is read).</summary>
+    internal static bool AnyNamedProtected => !NamedProtectedRoots.IsEmpty;
+
     /// <summary>The window an act without a window of its own reaches: the one in front.</summary>
     internal static nint FrontWindow() => GetForegroundWindow();
 
     /// <summary>The window under the pointer, where a click or a wheel turn of the pointer lands.</summary>
     internal static nint PointerWindow() => CursorNow() is { } cursor ? WindowFromPoint(new Point(cursor.X, cursor.Y)) : 0;
+
+    /// <summary>SEG1: the root window of <paramref name="window"/> (a control's top-level window, GA_ROOT).</summary>
+    internal static nint RootOf(nint window) => GetAncestor(window, 2);
+
+    /// <summary>WIN4: the top-level window that owns <paramref name="window"/> (GA_ROOTOWNER): an application's own dialog
+    /// (Save as, Find, a message box) and the window it belongs to have the same one.</summary>
+    internal static nint RootOwnerOf(nint window) => GetAncestor(window, 3);
 
     /// <summary>The root window under the pointer as «title (process)», or its process alone (the desktop, the taskbar);
     /// null when none can be read.</summary>
@@ -1073,6 +1100,23 @@ internal static partial class VisibleControlSurface
         string document = folded[..separators[^1].Index].TrimStart('*');
         return TitleSeparator().Split(document).Prepend(document)
             .Any(part => part == wanted || FileExtension().Replace(part, string.Empty) == wanted);
+    }
+
+    /// <summary>
+    /// WIN2 (P4, VIVO25 H-078/H-082): a name said without its file's extension («vivo25-chat») is the window titled
+    /// «vivo25-chat.txt». The whole title, or the part before the program's own after its last separator
+    /// (<see cref="TitleNamesDocument"/> reads the same part), folded, without the «*» of unsaved, equals the name, with or
+    /// without the extension. Compared exactly as every name is: never a word of the title, never a segment of it.
+    /// </summary>
+    internal static bool TitleNamesWholeDocument(string? title, string? name)
+    {
+        string wanted = FoldTitle(name);
+        if (wanted.Length == 0)
+            return false;
+        string folded = FoldTitle(title).TrimStart('*');
+        System.Text.RegularExpressions.MatchCollection separators = DocumentSeparator().Matches(folded);
+        string[] wholes = separators.Count == 0 ? [folded] : [folded, folded[..separators[^1].Index].TrimStart('*')];
+        return wholes.Any(whole => whole == wanted || FileExtension().Replace(whole, string.Empty) == wanted);
     }
 
     [System.Text.RegularExpressions.GeneratedRegex(@"\s+[-\u2013\u2014|]\s+|:\s+", System.Text.RegularExpressions.RegexOptions.CultureInvariant)]
@@ -1746,7 +1790,7 @@ internal static partial class VisibleControlSurface
     internal static bool HasLearnedExecutable(string? application) =>
         LearnedExecutables.ContainsKey(FoldTitle(application));
 
-    internal static void NoteOpened(int processId, bool launched, long window = 0)
+    internal static void NoteOpened(int processId, bool launched, long window = 0, params string?[] names)
     {
         if (processId <= 0)
             return;
@@ -1766,7 +1810,10 @@ internal static partial class VisibleControlSurface
         DateTime noted = DateTime.UtcNow;
         lock (OpenedGate)
         {
-            _opened = new OpenedApplication(processId, started, noted, LaunchedNow(started, noted, launched), (nint)window);
+            _opened = new OpenedApplication(processId, started, noted, LaunchedNow(started, noted, launched), (nint)window)
+            {
+                Names = [.. names.Select(FoldTitle).Where(static name => name.Length > 0).Distinct(StringComparer.Ordinal)],
+            };
             _lastOpenedUtc = noted;
         }
     }
@@ -2444,6 +2491,24 @@ internal static partial class VisibleControlSurface
         return found;
     }
 
+    /// <summary>WIN5 (A3 of RVQ22): the top-level windows shown now whose top-level owner (GA_ROOTOWNER) is
+    /// <paramref name="owner"/>: an application's dialogs, or every window of a program under a hidden common owner.</summary>
+    internal static IReadOnlyCollection<nint> ShownUnderOwner(nint owner)
+    {
+        var found = new List<nint>();
+        if (owner == 0)
+            return found;
+        EnumWindowsProc callback = (window, _) =>
+        {
+            if (IsWindowVisible(window) && GetAncestor(window, 3) == owner)
+                found.Add(window);
+            return true;
+        };
+        _ = EnumWindows(callback, nint.Zero);
+        GC.KeepAlive(callback);
+        return found;
+    }
+
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     private delegate bool EnumWindowsProc(nint window, nint lParam);
 
@@ -2587,7 +2652,12 @@ internal static partial class VisibleControlSurface
         DateTime StartedUtc,
         DateTime NotedUtc,
         bool Launched,
-        nint Window = 0);
+        nint Window = 0)
+    {
+        /// <summary>RCB1: the names the opening was asked by, folded (<see cref="FoldTitle"/>); none when it named none
+        /// (a page the person's browser showed).</summary>
+        public IReadOnlyList<string> Names { get; init; } = [];
+    }
 
     internal readonly record struct CapturedWindow(
         nint Hwnd,

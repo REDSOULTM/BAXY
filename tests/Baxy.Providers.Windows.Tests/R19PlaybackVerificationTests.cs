@@ -40,11 +40,11 @@ public sealed class R19PlaybackVerificationTests
             // are gone). SP2: the only other argument is its deadline, the run's budget less the margin, never
             // derived from the request either.
             Assert.That(runner.Arguments[^1], Is.EqualTo("query"));
-            Assert.That(runner.Arguments, Has.Length.EqualTo(9));
-            Assert.That(runner.Arguments[5], Is.EqualTo("-DeadlineMs"));
-            Assert.That(runner.Arguments[6],
+            Assert.That(runner.Arguments, Has.Length.EqualTo(11));
+            Assert.That(runner.Arguments[7], Is.EqualTo("-DeadlineMs"));
+            Assert.That(runner.Arguments[8],
                 Is.EqualTo(SpotifyDesktopAdapter.ScriptDeadlineMs(SpotifyDesktopAdapter.ScriptBudget)));
-            Assert.That(runner.Arguments[7],
+            Assert.That(runner.Arguments[9],
                 Is.EqualTo(Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("los bunkers"))));
         });
     }
@@ -87,7 +87,7 @@ public sealed class R19PlaybackVerificationTests
             [(Client, "Llueve", true), (Opera, "", false)], (Client, "Llueve", "media.play.query"), "media.play.youtube"),
             Is.EqualTo((Client, "Llueve")));
 
-    // Uso real 2026-11-02 («para la canción y pon otra»): a new video opens in a new tab of the same browser, which does
+    // Uso real 2026-11-02 (stop it, play another): a new video opens in a new tab of the same browser, which does
     // not replace the one BAXY left playing, and the browser shows one media session (the newest), so the old one could
     // no longer be stopped and a stop reached the new one. A new playback in the browser pauses BAXY's own there too.
     [Test]

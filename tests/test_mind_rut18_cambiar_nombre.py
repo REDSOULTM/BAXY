@@ -34,7 +34,9 @@ def test_a_change_whose_name_carries_the_new_time_is_read_and_changes_that_one(t
 def test_a_change_read_as_none_of_theirs_still_says_which_they_have(tmp_path: Path) -> None:
     mind, _ = _opened(tmp_path, [{"a": "other"}], routines=[TEN, EIGHT])
     said = mind.decide(1, "cambia la rutina del gimnasio a las 11")["reply"]
-    assert said.startswith("No tengo ninguna rutina") and "«10:00» y «20:00»" in said
+    # ALAR3 (T15): each one at a time also by what it is
+    assert said.startswith("No tengo ninguna rutina") and "«10:00» (los lunes, miércoles y viernes" in said
+    assert "y «20:00» (los sábados a las 8:00 de la noche" in said
 
 
 def test_a_change_of_a_name_they_have_is_not_read_again(tmp_path: Path) -> None:

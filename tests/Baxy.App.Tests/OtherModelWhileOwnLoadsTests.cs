@@ -61,11 +61,7 @@ public sealed class OtherModelWhileOwnLoadsTests
             _core = null;
         }
 
-        foreach (string name in new[]
-        {
-            ExternalModel.PythonVariable, ExternalModel.NoCheckVariable, "BAXY_MIND_LLAMA_REMOTE", MindSidecarClient.TurnSecondsVariable,
-            "BAXY_RENEW_PREFILL", "BAXY_RENEW_WAKE_WARM", "BAXY_VISION_ENDPOINT", "BAXY_RENEW_CTX",
-        })
+        foreach (string name in StartVariables)
         {
             Environment.SetEnvironmentVariable(name, null);
         }
@@ -74,7 +70,14 @@ public sealed class OtherModelWhileOwnLoadsTests
         Directory.Delete(_root, recursive: true);
     }
 
-    private static JsonObject Loading() => new() { ["hold"] = new JsonObject { ["catalog.configure"] = "never" } };
+    // What a test here sets, and a start on the other model leaves, in this process's environment.
+    internal static readonly string[] StartVariables =
+    [
+        ExternalModel.PythonVariable, ExternalModel.NoCheckVariable, "BAXY_MIND_LLAMA_REMOTE", MindSidecarClient.TurnSecondsVariable,
+        "BAXY_RENEW_PREFILL", "BAXY_RENEW_WAKE_WARM", "BAXY_VISION_ENDPOINT", "BAXY_RENEW_CTX",
+    ];
+
+    internal static JsonObject Loading() => new() { ["hold"] = new JsonObject { ["catalog.configure"] = "never" } };
 
     private static JsonObject TooSlow() => new()
     {
@@ -89,24 +92,28 @@ public sealed class OtherModelWhileOwnLoadsTests
     };
 
     // «Otra», chosen whole, at an address of this PC: any other model goes the same way.
-    private static JsonObject Other() => new()
+    internal static JsonObject Other() => new()
     {
         ["provider"] = "compatible", ["url"] = "http://127.0.0.1:9160/v1", ["model"] = "modelo-de-prueba", ["key"] = Key,
     };
 
     // The engine counts as up (a process of this test's own stands for it), so a switch may start a mind.
-    private void CoreUp(MainWindowViewModel viewModel)
+    private void CoreUp(MainWindowViewModel viewModel) => _core = EngineUp(viewModel);
+
+    // The process that stands for the engine, which the test ends itself.
+    internal static Process EngineUp(MainWindowViewModel viewModel)
     {
-        _core = Process.Start(new ProcessStartInfo("ping", "-n 600 127.0.0.1") { CreateNoWindow = true, UseShellExecute = false })!;
+        Process process = Process.Start(new ProcessStartInfo("ping", "-n 600 127.0.0.1") { CreateNoWindow = true, UseShellExecute = false })!;
         var core = new CoreProcessClient();
         typeof(CoreProcessClient).GetField("_ready", Private)!.SetValue(core, true);
-        typeof(CoreProcessClient).GetField("_process", Private)!.SetValue(core, _core);
+        typeof(CoreProcessClient).GetField("_process", Private)!.SetValue(core, process);
         typeof(MainWindowViewModel).GetField("_coreClient", Private)!.SetValue(viewModel, core);
         typeof(MainWindowViewModel).GetProperty(nameof(MainWindowViewModel.IsReady))!.SetValue(viewModel, true);
+        return process;
     }
 
     // The translator runs from the mind's path (ExternalModel.TranslatorProcess), here the fake's: the real one goes beside it.
-    private static FakeMind WithTranslator(FakeMind fake)
+    internal static FakeMind WithTranslator(FakeMind fake)
     {
         string? repository = AppContext.BaseDirectory;
         while (repository is not null && !Directory.Exists(Path.Combine(repository, "src", "baxy_mind")))
@@ -126,7 +133,7 @@ public sealed class OtherModelWhileOwnLoadsTests
     }
 
     // Before the view model ends: its engine is this test's process, which the test ends itself.
-    private static void CoreDown(MainWindowViewModel viewModel) =>
+    internal static void CoreDown(MainWindowViewModel viewModel) =>
         typeof(MainWindowViewModel).GetField("_coreClient", Private)!.SetValue(viewModel, null);
 
     [Test]

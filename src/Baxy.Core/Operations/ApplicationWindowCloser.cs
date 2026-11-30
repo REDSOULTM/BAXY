@@ -18,6 +18,9 @@ internal sealed record ApplicationWindowsClosed(
 {
     /// <summary>uso-129: what asking it to quit came to, when its windows left it running; null when it was not asked.</summary>
     internal ApplicationQuitResult? Quit { get; init; }
+
+    /// <summary>GUA6: with close_prompted, the dialog its window answered with (title and buttons, as read).</summary>
+    internal WindowCloseResult? Prompt { get; init; }
 }
 
 /// <summary>An application's windows as resolved by its name (its dialogs among them), or why there are none.</summary>
@@ -61,7 +64,15 @@ internal static class ApplicationWindowCloser
             {
                 // Revisión del núcleo (q-core): a window already hidden is an effect too, as at the end.
                 return new(WindowControlErrorCodes.ClosePrompted, closedWindows, processes, titles,
-                    closedWindows > 0 || hidden > 0, hidden, frames.Length);
+                    closedWindows > 0 || hidden > 0, hidden, frames.Length) { Prompt = closed };
+            }
+
+            // APPC4 (RVA1 N1): the window stayed showing a dialog it already had: that stops everything, said with it.
+            if (closed.ErrorCode == WindowControlErrorCodes.WindowDialogOpen && closed.ProcessId is { } openIn)
+            {
+                processes.Add(openIn);
+                return new(WindowControlErrorCodes.WindowDialogOpen, closedWindows, processes, titles,
+                    closedWindows > 0 || hidden > 0, hidden, frames.Length) { Prompt = closed };
             }
 
             if (!closed.Succeeded || !closed.Verified || closed.ProcessId is null)

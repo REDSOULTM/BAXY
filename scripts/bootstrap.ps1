@@ -114,7 +114,9 @@ if ($CheckOnly) {
 $python = Join-Path $VenvDirectory 'Scripts\python.exe'
 if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
     Write-Host "Creando Python 3.12 aislado en: $VenvDirectory"
-    & $PythonLauncher -3.12 -m venv $VenvDirectory
+    # Only the Windows launcher `py` takes the version selector; a plain python.exe (-PythonLauncher) is used as it is.
+    $selector = if ((Split-Path -Leaf $PythonLauncher) -match '^py(\.exe)?$') { @('-3.12') } else { @() }
+    & $PythonLauncher @selector -m venv $VenvDirectory
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $python -PathType Leaf)) {
         throw ('bootstrap_failed: no se pudo crear CPython 3.12 x64. ' +
             'Instalalo desde https://www.python.org/downloads/windows/.')
@@ -134,6 +136,10 @@ if ($LASTEXITCODE -ne 0) {
 
 if ($missingRequired.Count -ne 0) {
     Write-Host 'BAXY no arranca con mente local: faltan activos obligatorios. No se descargo ningun modelo.'
+    if (-not $resolutions['stt_parakeet'].Found) {
+        $sttRoot = if ([string]::IsNullOrWhiteSpace($env:BAXY_ASSETS_ROOT)) { '<BAXY_ASSETS_ROOT>\stt' } else { Join-Path $env:BAXY_ASSETS_ROOT 'stt' }
+        Write-Host "El reconocedor lo trae scripts\voice\instalar_reconocedor.ps1 -Destination $sttRoot (SHA-256 fijado; define BAXY_ASSETS_ROOT antes de volver a ejecutar bootstrap)."
+    }
     Write-Host 'Despues de restaurarlos o declararlos en el override local, vuelve a ejecutar .\scripts\bootstrap.ps1.'
     exit 2
 }

@@ -50,7 +50,8 @@ class _Vad:
         pass
 
     def marks(self, block, settle: bool = False) -> np.ndarray:
-        return np.ones(len(block), bool)
+        self.first = np.ones(len(block), bool)  # Vad.first: the same at SPEECH_FIRST_P
+        return self.first
 
 
 class _Wake:
@@ -109,7 +110,7 @@ def _transcripts(written: list[dict]) -> list[str]:
 def test_the_words_are_told_early_and_the_request_still_ends_with_its_own_transcript(
         monkeypatch: pytest.MonkeyPatch) -> None:
     listening, recognizer, written, told, _ = _voice(monkeypatch, early_s=0.2)
-    # (END_SILENCE_S is reached at the 10th block: 1.9 - 1.0 < 0.9 in floating point)
+    # (END_SILENCE_S is reached at the 10th block of silence)
     _feed(listening, "v" * 10 + "." * 10)
     _until(lambda: _transcripts(written) == ["abre Steam"])
     assert told == [(1, "abre Steam")]
@@ -140,16 +141,17 @@ def test_with_the_switch_off_the_voice_hears_and_decodes_as_before(monkeypatch: 
     listening, recognizer, written, told, _ = _voice(monkeypatch, early_s=0.0)
     _feed(listening, "v" * 10 + "." * 10)
     _until(lambda: _transcripts(written) == ["abre Steam"])
-    assert told == [] and recognizer.decoded == [1.3, 1.9]  # its live caption at 1.3 s, then the request
+    # its live caption at 1.3 s, then the request, END_SILENCE_S after its voice
+    assert told == [] and recognizer.decoded == [1.3, round(1.0 + voice.END_SILENCE_S, 1)]
 
 
 def test_behind_the_microphone_the_live_caption_waits_and_the_request_still_ends(
         monkeypatch: pytest.MonkeyPatch) -> None:
     # every block queued at once is a voice far behind its microphone: no caption is decoded, only the request
     listening, recognizer, written, told, _ = _voice(monkeypatch, early_s=0.0)
-    _feed(listening, "v" * 10 + "." * 10)
+    _feed(listening, "v" * 10 + "." * 12)  # (blocks still queued when the request closes: it is behind until then)
     _until(lambda: _transcripts(written) == ["abre Steam"])
-    assert told == [] and recognizer.decoded == [1.9]
+    assert told == [] and recognizer.decoded == [round(1.0 + voice.END_SILENCE_S, 1)]
 
 
 def test_the_wake_word_is_told_once(monkeypatch: pytest.MonkeyPatch) -> None:

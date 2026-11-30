@@ -479,7 +479,8 @@ def test_a_day_at_the_end_of_what_was_heard_does_not_fail_the_turn(tmp_path: Pat
     said = "quiero que a las 8 de la mañana me digas ánimo de lunes a"
     mind, _ = _opened(tmp_path, [_read(trigger="time", hour=8, half="am", repeat="days", days=["mon"], text="ánimo")])
     told = mind.decide(1, said)   # it raised IndexError: the turn failed
-    assert told["kind"] == "conversation" and told["reply"].startswith("Los lunes a las 8:00 de la mañana")
+    # ALAR4: «de lunes a» cut off says Monday once, not as every week: the days are asked, not read as Mondays
+    assert told["kind"] == "conversation" and told["reply"].startswith("¿Qué días?")
 
 
 def test_what_rings_while_a_routine_is_made_is_answered_as_before(tmp_path: Path) -> None:
@@ -563,8 +564,16 @@ def test_a_repeating_alarm_says_what_it_will_do_and_that_a_text_on_some_days_is_
     call = {"action": "create", "kind": kind, "title": "Buenos días, Aurelio", "at": "10:10",
             **({"recurrence": recurrence} if recurrence else {})}
     # RUT16: «said_days» holds the first create (daily, or once on a day not named) and the same call again runs.
+    # VIVA2: not for days said as every week («todos los lunes…»: then a daily call never runs), so the days are said once.
     mind, server = _guide_mind(tmp_path, [_call("schedule_alarms", call), _call("schedule_alarms", call), _say("Listo.")])
-    assert mind.decide(1, FIRST)["kind"] == "action"
+    # VIVA3: an hourly call is held unless the words say «cada hora» (A2 of RVL23): this one says it.
+    # I173: a daily call on days said once runs only where the words say something comes back («cada mañana»).
+    # ALAR3 (R1 of VIVO8): with two or more days said once, a call once that writes no date never runs (it rings on
+    # whichever comes first): the one said once is one day.
+    spoken = (FIRST.replace("todos los lunes", "cada hora el lunes" if recurrence == "hourly" else
+                            "cada mañana desde el lunes") if recurrence else
+              FIRST.replace("todos los lunes, miércoles y viernes", "el lunes"))
+    assert mind.decide(1, spoken)["kind"] == "action"
     mind.continue_turn(2, _alarm_receipt(recurrence, kind))
     facts = [m["content"] for m in server.bodies[-1]["messages"] if m["role"] == "tool"][-1]
     facts = facts[facts.index("[En este turno:"):]

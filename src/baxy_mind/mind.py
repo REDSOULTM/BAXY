@@ -27,7 +27,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from .answer_check import asked_for, check as check_answer
+from .answer_check import act_operation, asked_for, check as check_answer
 from .arithmetic import evaluate
 from .doubt import read as read_doubt
 from .llm_server import LlmServer, Yielded
@@ -99,6 +99,8 @@ TITLE_ACCEPTED_WORDS = TITLE_MAX_WORDS + 1
 TITLE_MAX_CHARS = 60
 TITLE_WRITTEN = 40
 TITLE_SECONDS = 15.0
+# VISTA3 (RVL29 A1): the open name is asked from the person's second message on, not after the first (see Mind.title_asked).
+TITLE_OPEN_FROM_TURN = 2
 # Asked in the language the person spoke (language_id, as the voice reads it): asked in Spanish, the stock model named
 # the 8 English conversations of 30 held out in Spanish (NB, 2026-11-08). A conversation that was only a greeting was
 # named after BAXY's reply («Hola, ¿en qué te ayudo?»): the ask says what such a one is called.
@@ -108,6 +110,33 @@ TITLE_ASK = ("[Esto no lo dice la persona: la conversación terminó y la App le
 TITLE_ASK_EN = ("[The person did not say this: the conversation ended and the App names it so the person can find it later "
                 f"in their history. Write a title of 2 to {TITLE_MAX_WORDS} words saying what it was about, without "
                 "quotes, emojis or a final period. If the person only said hello, the title is «Greeting».]")
+# VISTA1 (VIVO7 T48, fila 23: a new conversation opened with «no» was named «no», its first words, and stayed so through
+# the turns after it, because the model named a conversation only once it closed): the same ask while it is still open,
+# after a turn, for the conversation whose name is still its first words. Asked with the same words, the 4B never left the
+# title empty (0 of 50) and named a lone «no» «Buenas noches»: so the model first says, in a typed field written before
+# the title, whether the person has already said what they want to talk about or do (hay_tema); with none, there is no
+# name yet and it is asked again after the next turn.
+# VISTA2: the first wording listed «un «no», un «vale»…» as what is not a subject, and with a lone «no» opening the
+# conversation the 4B said hay_tema false after a turn that did ask something (8 of 12; on the same conversations: no
+# examples 6 of 12, 12 of 12 when it reads the conversation as a whole): the example it was given matched the first message
+# and outweighed the later one. The ask now names no example and says what hay_tema is about, the conversation read whole.
+# Alone that gave a made-up subject after the first turn of a lone «sí» (5 of 10 judged false: «Configuración de alarmas»);
+# saying that a person who has only answered and has not yet said what to talk about is false kept it at 0 of 4.
+TITLE_ASK_OPEN = ("[Esto no lo dice la persona: la conversación sigue abierta y la App le pone un nombre para que la persona "
+                  "la encuentre después en su historial. En hay_tema di si la conversación, leída entera, trata de algo "
+                  "concreto que la persona preguntó o pidió; si la persona sólo ha respondido y aún no ha dicho de qué "
+                  "quiere hablar, es falso. "
+                  f"Si es verdadero, escribe en titulo de 2 a {TITLE_MAX_WORDS} palabras que digan de qué trata, sin "
+                  "comillas, sin emojis y sin punto final; si es falso, deja titulo vacío.]")
+TITLE_ASK_OPEN_EN = ("[The person did not say this: the conversation is still open and the App names it so the person can "
+                     "find it later in their history. In hay_tema say whether the conversation, read as a whole, is about "
+                     "something concrete the person asked or requested; if the person has only answered and has not yet "
+                     "said what they want to talk about, it is false. "
+                     f"If true, write in titulo 2 to {TITLE_MAX_WORDS} words saying what it is about, without "
+                     "quotes, emojis or a final period; if false, leave titulo empty.]")
+TITLE_SCHEMA_OPEN = {"type": "object", "properties": {"hay_tema": {"type": "boolean"},
+                                                      "titulo": {"type": "string", "maxLength": TITLE_MAX_CHARS}},
+                     "required": ["hay_tema", "titulo"], "additionalProperties": False}
 TITLE_SCHEMA = {"type": "object", "properties": {"titulo": {"type": "string", "maxLength": TITLE_MAX_CHARS}},
                 "required": ["titulo"], "additionalProperties": False}
 
@@ -207,6 +236,33 @@ CARD_PROFILE_CHOSEN_FACT = ("\nLa persona eligió el perfil de herramientas {fac
                             "elección de la persona sigue guardada: cada arranque vuelve a intentar el perfil {factory}{now}.")
 # ARR3: a ready-made profile is tried again now too when asked for; a Personalizado («again»: false) only at the next start.
 CARD_PROFILE_CHOSEN_NOW = (", y también ahora si la persona lo pide otra vez (en Ajustes → Herramientas o pidiéndotelo)")
+# PERF1 (RAIL4's live run, the same conversation: «pon el perfil Completo» again after the start that stood in Esencial
+# for it → «¡Listo, ya tienes el perfil Completo de nuevo!» in ~1 s and no call, 7 of 7; the bench: no call 15 of 15, and
+# «Ya está aplicado el perfil Completo»): the start's fact is in the system text, far above, and the conversation above
+# says the profile was saved. While a start stands in for the person's profile («chosen»), each turn's clock line says
+# which one runs and which they chose, as the App said it (card_profile_now).
+
+
+def card_profile_now(said: object) -> str:
+    """PERF1: for the clock line while a start stands in for the person's profile («chosen»), or nothing. PERF3 (RVS15
+    A-b): the call that tries it again as the App wrote it («call», WireNames.Call: the value on the wire is «completo»,
+    the profile as shown is not); with none, none is named. The bench: with only the two profiles named, still no call
+    15 of 15 and «BAXY se reiniciará solo en un momento» (none was coming); with this start's try and what tries again,
+    14 of 15 called. PERF2 (RVS13 B2): what tries again is what does, as the system text says it (CARD_PROFILE_CHOSEN_NOW): another call, Settings
+    → Tools and each new start; a Personalizado («again»: false) is no call's to put back, and none is named. Its bench:
+    with each start said first and «at this start nothing more» after it, 13 of 15 called (PERF1's false line, 15 of 15);
+    «lo vuelven a intentar otra llamada…, Ajustes y cada arranque», 10 of 15 and «BAXY se reiniciará solo» with no call."""
+    if not (isinstance(said, dict) and said.get("chosen") is True and card_profile_fact(said)):
+        return ""
+    if not (isinstance(call := said.get("call"), str) and call.strip()):
+        return _t("; perfil de herramientas que corre en este arranque: {profile}; la persona eligió {factory} y este arranque "
+                  "ya lo intentó, pero no cupo en la tarjeta gráfica; cada arranque nuevo del modelo lo vuelve a intentar, y en este "
+                  "arranque nada más lo intenta si no se elige otra vez en Ajustes → Herramientas").format(
+            profile=str(said["profile"]).strip(), factory=str(said["factory"]).strip())
+    return _t("; perfil de herramientas que corre en este arranque: {profile}; la persona eligió {factory} y este arranque ya "
+              "lo intentó, pero no cupo en la tarjeta gráfica; cada arranque nuevo del modelo lo vuelve a intentar, y en este "
+              "arranque nada más lo intenta si no se llama otra vez a {call} o se elige en Ajustes → Herramientas").format(
+        profile=str(said["profile"]).strip(), factory=str(said["factory"]).strip(), call=call.strip())
 
 
 def card_profile_fact(said: object) -> str:
@@ -421,11 +477,38 @@ ALREADY_OPEN = "; ya estaba abierta antes de esta llamada, que no la abrió"
 SAME_WINDOW = "; la ventana no cambió"
 AFTER_VIEW = "; su after es la ventana de después"
 REREAD = {True: "; releído después: quedó como se pidió", False: "; releído después: no quedó como se pidió"}
+# RET2 (fila 14): what a completed result's own typed fields say that «completado y verificado» alone leaves out; three
+# tries of the week (RCB1 caso 2, RCB2 R2, I160 caso 1) lowered or changed the receipt's status and the 4B lied more.
+# app_open that started the application (alreadyRunning false) and left it behind another window (foreground false):
+# with that receipt alone the 4B said «ya estaba abierta» of one it had just opened (I160: 6 new of 40).
+# RET3 (RVT17, R-B1 y R-B2): «quedó detrás» was said of every foreground false, and false when BAXY raised it above the
+# person's window without their keyboard, on another screen or beside it, and with no window in front read at all. Only
+# what was read: a window covers it when the receipt says so (foregroundHeldBy.coversIt, the read over its centre). Any
+# other foreground false gets no sentence, measured (4B, two blind judges): with a window that only has the keyboard,
+# «el primer plano lo tiene otra ventana», «el teclado lo tiene otra ventana» and «quedó a la vista, encima de la ventana
+# de la persona» each made the 4B say «detrás» in samples where the base's line did not (HOL1 familia 4, another
+# screen); with no window read in front, «no se pudo leer qué ventana tiene el primer plano» made it say «no está en
+# primer plano» (9 new of 40).
+OPENED_COVERED = "; la abrió esta llamada (no estaba abierta antes), pero la tapa otra ventana{held}: no está al frente"
+HELD_TITLE = ", «{title}»"
 # Noche NB r1, hallazgo 5 (T2-bloc, T5-bloc): a text written beside text the field already held (the receipt's
 # otherTextInField) was told «escribí» alone, and a window number that is no window (windowFound false) «no encontré el
 # campo de texto».
 OTHER_TEXT = "; el campo ya tenía otro texto: lo escrito quedó junto a ese texto"
 WINDOW_NOT_FOUND = "; la ventana pedida no existe: no se buscó ningún campo en ella"
+# MSES1 (LIMITES fila 1; MED3 punto 1b: a request to pause a video, with a video sounding in a browser that publishes no media
+# session, told «no hay nada reproduciéndose» 15 of 15 after «falló (media_session_not_found)»): a failure whose result
+# names what sounds without media controls (soundWithoutMediaControls: WindowsMediaSessionAdapter.NoSession) is told by
+# that state first, not by «falló» (F2 of INV1/RCB3: the line opens with the fact). It says only what was read (RVP1
+# hallazgo 1: «desde aquí no se puede» claimed what nobody read; Completo has clicks and keys) and offers no call.
+SOUND_WITHOUT_CONTROLS = ("suena en {apps}, que no publica controles de medios: esta llamada no puede pausarlo, "
+                          "reanudarlo ni pasarlo; no se pulsó nada")
+# MSES2 (RVL14 A-2): a media_session_not_found is the same code whether the mixer was read with nothing sounding in it or
+# was not read at all (another output device, a read that threw, no process name, the aid off). The result says which
+# (mixerRead: true only when the read was made, soundWithoutMediaControls then the empty list); the line says it too, and
+# «no se leyó qué suena» only when the result does not carry the read.
+MIXER_NOT_READ = "; no se leyó qué suena"
+MIXER_NOTHING = "; se leyó qué suena en la salida predeterminada: no suena nada"
 # What _read_in_part says after the part a read held, in full.
 PART_TAIL = "; lo demás no se leyó: un «no está» vale sólo para lo leído"
 # Plan c3, fila 0.2 (estado explícito del resultado; research_notes/ft/13 §2, arXiv 2609.14758): a model fabricates 0 %
@@ -586,9 +669,60 @@ def _outcome(observation: str, read: bool = False) -> str:
         # Plan c3 (EMPTY): only a call whose result is its output (output_only) is told empty by what that output holds.
         empty = _empty(shown) if verification == "output_only" else ""
         later = SET_FOR_LATER if isinstance(shown.get("scheduledFor"), str) and "snoozed" not in shown else ""
-        return told + code + where + before + other + later + seen + empty + _read_in_part(shown) + unchecked + left
+        return (told + code + where + before + _typed_tail(shown) + other + later + seen + empty + _read_in_part(shown)
+                + unchecked + left)
+    sounding = _sounding_without_controls(shown)
+    if sounding:
+        return SOUND_WITHOUT_CONTROLS.format(apps=sounding) + code
     gone = WINDOW_NOT_FOUND if shown.get("windowFound") is False else ""
-    return _t("falló") + code + stale + reread + gone + _looked_elsewhere(shown) + unchecked + left
+    return (_t("falló") + code + _mixer_read(error, shown) + stale + reread + gone + _looked_elsewhere(shown) + unchecked
+            + left)
+
+
+def _mixer_read(error: object, shown: dict[str, Any]) -> str:
+    """MSES2 (MIXER_NOT_READ, MIXER_NOTHING): for a media_session_not_found, whether the mixer was read: its own typed
+    mixerRead, and an empty soundWithoutMediaControls for «nothing sounds». Form only; nothing when the aid is off, the
+    failure is another or the read named what sounds (that line is _sounding_without_controls's)."""
+    if error != "media_session_not_found" or not _aid_on("media_sound_without_session"):
+        return ""
+    if shown.get("mixerRead") is not True:
+        return MIXER_NOT_READ
+    apps = shown.get("soundWithoutMediaControls")
+    return MIXER_NOTHING if isinstance(apps, list) and not apps else ""
+
+
+def _sounding_without_controls(shown: dict[str, Any]) -> str:
+    """MSES1 (SOUND_WITHOUT_CONTROLS): the applications a failure's own soundWithoutMediaControls names, «process (name)»
+    joined by commas; empty when it names none, the aid is off or the result does not say pressed:false. Form only: a
+    list of objects with a process."""
+    if not _aid_on("media_sound_without_session"):
+        return ""
+    # RVP10 N-1: the line ends «no se pulsó nada»; it is said only when the result itself says pressed:false, not by the
+    # presence of the list (a result that named what sounded and carried a key press would not be told so).
+    if shown.get("pressed") is not False:
+        return ""
+    apps = shown.get("soundWithoutMediaControls")
+    if not isinstance(apps, list):
+        return ""
+    named = []
+    for app in apps:
+        process = app.get("process") if isinstance(app, dict) else None
+        if not isinstance(process, str) or not process.strip():
+            continue
+        name = app.get("name")
+        named.append(f"{process} ({name})" if isinstance(name, str) and name.strip() and _fold(name) != _fold(process)
+                     else process)
+    return ", ".join(named)
+
+
+def _typed_tail(shown: dict[str, Any]) -> str:
+    """RET2, RET3: OPENED_COVERED, from its own typed fields only."""
+    holder = shown.get("foregroundHeldBy")
+    if (shown.get("alreadyRunning") is False and shown.get("foreground") is False and isinstance(holder, dict)
+            and holder.get("coversIt") is True):
+        title = holder.get("title")
+        return OPENED_COVERED.format(held=HELD_TITLE.format(title=title) if isinstance(title, str) and title else "")
+    return ""
 
 
 # Renew al máximo (w8): file_open of a path that was not there looked only at that path (searchedElsewhere false), and the
@@ -816,6 +950,38 @@ def _aid_on(aid: str) -> bool:
 # same call written again runs as written: the model decides. Voice that comes in lower case has no name written: nothing is
 # said (a limit).
 LEFT_NAME_REFUSED = "no se ejecutó: la búsqueda dejaba fuera el nombre que dijo la persona"
+# PRIV2 (privacy; the leader's encargo: «si bloquea, el resultado lo dice con verdad y pregunta»): a call that would send
+# out of the PC a name memory gave in this session does not run; the person is asked first (Mind._recalled_sent). PRIV3
+# (RVS39 A2): a call is one that sends out by its effect in the catalog, as the App reads it (NetworkEgress), not by name.
+SENT_EFFECT = "network"
+RECALLED_SENT_REFUSED = "no se ejecutó: llevaba un nombre que dio la memoria de la persona"
+RECALLED_SENT_AGAIN = json.dumps({"status": "not_run", "error": "memory_name",
+                                  "reason": "nothing was sent again: the call still carries a name from the person's "
+                                            "memory",
+                                  "next": "answer only with a short question: whether they want that call done; "
+                                          "nothing was sent"})
+
+
+# PRIV5 (RVS43 A2; bench, the card's «Sí»: «Sí, hay una página que dice que Telmira se mudó a Valparaíso» 3 of 5; a
+# first wording, «only what this result says», had it search again and say «Sí, Telmira se mudó» 4 of 9 by voice): what
+# the person's answer to a call held for a memory name (the App's cause) was to, said on the result the model reads
+# when it is held and when the card or confirm_pending answers it; the question they asked is not answered by it.
+RECALLED_CAUSE = "memory_name"
+RECALLED_HELD = ("their answer is only to whether {0} runs, not to what they asked: until they approve it nothing ran, so "
+                 "what they asked is not known; if they do not approve it, tell them it was not done and is not known")
+RECALLED_YES = ("approved running {0} and it ran; it is not a yes to what they asked: answer that only with what this "
+                "result says, and where it does not say it, that it is not known")
+RECALLED_NO = ("declined running {0}; it is not a no to what they asked: tell them it was not done and what they asked is "
+               "not known")
+
+
+def recalled_not_run(names: list[str], wire: str) -> str:
+    """The result of a call held by «recalled_sent»: the names memory gave that it would send out, and what comes next.
+    PRIV4 (RVS41 A5): the question names what the call held does (a search, the weather, music…), not always a search."""
+    return json.dumps({"status": "not_run", "error": "memory_name", "namesFromMemory": names,
+                       "next": f"nothing was sent: these names came from the person's memory and {wire} would send "
+                               "them out of the PC; ask them in a short question whether to do it, naming what it "
+                               "does, and do not call it now"}, ensure_ascii=False)
 
 
 def left_name_not_run(wire: str, names: list[str]) -> str:
@@ -835,8 +1001,9 @@ def _names_left_out(text: str, arguments: Any) -> list[str]:
         return []
     asked = {_fold(word) for word in _WORDS.findall(query)}
     said = {_fold(word) for word in _WORDS.findall(text)}
-    # DIAX6: a search engine of BAXY's table named as where to search («búscalo en Google») is no name to search for:
-    # held as one, its next sent the model to web_search «Google» and it searched the web again (H-032, «said_engine»).
+    # DIAX6: a search engine of BAXY's table named as where to search (a short «search it» ending in «en Google») is
+    # no name to search for: held as one, its next sent the model to web_search «Google» and it searched the web again
+    # (H-032, «said_engine»).
     names = [word for sentence in _SENTENCES.split(text) for word in _WORDS.findall(sentence)[1:]
              if word[0].isupper() and _fold(word) not in SEARCH_ENGINES]
     if not names or {_fold(name) for name in names} & asked or {word for word in said & asked if len(word) >= 4}:
@@ -844,13 +1011,13 @@ def _names_left_out(text: str, arguments: Any) -> list[str]:
     return list(dict.fromkeys(names))
 
 
-# Aid «said_engine», DIAX6 (CASX1 H-032, «búscame en Google un top 3 de películas de terror» and then «búscalo en
+# Aid «said_engine», DIAX6 (CASX1 H-032, a request for a top 3 on Google and then a short «search it» ending in «en
 # Google»: web_search 6 of 9 on the 1.5.5 and the 1.5.4, the owner asked twice; browser_navigate's description already
-# says «búscalo en google» is opening the results page there, and web_search's that opening a results page is not its
-# own): the person names a search engine as where to search and the call is web_search, which asks its own source
-# (answeredBy) and opens nothing. Only the form is compared, as «query_left_name» does: a word of the person's words of
-# this turn is the name of an engine of BAXY's table (search_addresses.v1.json, the label before its domain: google,
-# bing, duckduckgo…) and the search is of the web. Held once in a turn and the result says so, as data, with the address
+# says that searching it on Google is opening the results page there, and web_search's that opening a results page is
+# not its own): the person names a search engine as where to search and the call is web_search, which asks its own
+# source (answeredBy) and opens nothing. Only the form is compared, as «query_left_name» does: a word of the person's
+# words of this turn is the name of an engine of BAXY's table (search_addresses.v1.json, the label before its domain:
+# google, bing, duckduckgo…) and the search is of the web. Held once in a turn and the result says so, as data, with the address
 # of that engine's results page for the same query, built from the table (never an address of the model's); the same
 # call again runs as written: the model decides. How the next is worded decided whether the model called or only said it
 # would (H-032 on the model of the series): «<call> opens … for that query» answered «Abro Google con esa búsqueda en tu
@@ -878,7 +1045,8 @@ SEARCH_ENGINES = _search_engines()
 # DIAX6B (REVX2 D6-1, D6-2): an engine or a store their words name is where only when the model did not take it as what
 # to search for. «busca quién fundó Google», «¿quién hizo de Chandler Bing?», «busca Epic Mickey en la tienda»: the query
 # or title the model wrote carries the name as many times as their words do (the reviewer's 13 probes, 13 of 13), and
-# «búscame en Google un top 3…», «busca Montaña Rota en Epic» leave it out (DIAX6's bench, 316 holds of 316); «busca en
+# a top 3 asked on Google and a search of a made-up title ending in «en Epic» leave it out (DIAX6's bench, 316 holds
+# of 316); «busca en
 # Google qué es Google Gemini» names it once more than its query «qué es Google Gemini»: also where. A name the model
 # shortened is the same name: in «búscame en la tienda el juego Epic Lluvia de Cobre» it wrote «Lluvia de Cobre», as the
 # 1.5.5 does, and «Epic» is glued to a capitalized word of that title (blind held-out, 20 launchers opened of 70 without
@@ -1219,10 +1387,12 @@ def _known_applications() -> list[str]:
 KNOWN_APPLICATIONS = _known_applications()
 
 
-def _application_names() -> dict[str, frozenset[str]]:
+def _application_names(with_places: bool = False) -> dict[str, frozenset[str]]:
     """Each name an application goes by in app_aliases.v1.json (its name and its aliases, as whole folded words, a leading
     article left out), mapped to all the names of that application: «notepad» → {«bloc de notas», «block de notas»,
-    «bloc», «notepad»}. Equivalences of name only, as the kernel's ApplicationAliases reads them."""
+    «bloc», «notepad»}. Equivalences of name only, as the kernel's ApplicationAliases reads them. With <with_places>
+    (SETT1B) the names app_places.v1.json gives the same application in another display language join its group, as
+    the kernel's ApplicationPlaces.SameApplication reads them."""
     try:
         data = json.loads((_DATA / "app_aliases.v1.json").read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
@@ -1233,23 +1403,44 @@ def _application_names() -> dict[str, frozenset[str]]:
                           [name, *((entry or {}).get("aliases") or [])] if _words(said).strip())
         for said in group:
             names.setdefault(said, group)
+    if not with_places:
+        return names
+    # SETT1B (RVAPPB18 §2d y M3): the kernel resolves an appId by the names app_places.v1.json gives the same application
+    # (ApplicationPlaces.SameApplication: «Settings» is the Configuración), so «is on the list» must mean the same here.
+    # Only that: these names do not say what the person said (_alias_said reads APPLICATION_NAMES): «settings» is a common
+    # word («abre los settings del juego», SETT1: 4 of 6 opened the Configuración with no card, base 0 of 6). No name is added
+    # to app_aliases.v1.json: the data stay the kernel's.
+    try:
+        places = json.loads((_DATA / "app_places.v1.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return names
+    for name, entry in (places.get("applications") or {}).items():
+        others = [str(other) for other in (entry or {}).get("names") or [] if _words(str(other)).strip()]
+        if not others or not _words(name).strip():
+            continue
+        forms = {re.sub(r"^ (?:el|la|los|las) ", " ", _words(said)) for said in [name, *others]}
+        group = frozenset(forms.union(*(names.get(form, frozenset()) for form in forms)))
+        for said in group:
+            names[said] = group
     return names
 
 
 APPLICATION_NAMES = _application_names()
+LISTED_APPLICATION_NAMES = _application_names(with_places=True)
 
 
-def _alias_said(app: str, shown: str, seen: set[str]) -> bool:
+def _alias_said(app: str, shown: str, seen: set[str], alike: bool = True) -> bool:
     """Whether the person's words (``shown``, as _words gives them; ``seen``, its words) say another name of ``app`` in
     app_aliases.v1.json: the whole name among them, or, for a name with a word of four letters or more, each of its
-    words of three or more alike one of theirs («el cromo» for «crome»). The application's names are those of the entry
-    that names it whole, else of an entry with a name holding all its words («Settings» in «ms settings»)."""
+    words of three or more alike one of theirs («el cromo» for «crome»; not with <alike> off, APPB12: «notitas» is
+    alike «notas»). The application's names are those of the entry that names it whole, else of an entry with a name
+    holding all its words («Settings» in «ms settings»)."""
     wanted = _words(app)
     names = APPLICATION_NAMES.get(wanted) or next(
         (group for said, group in APPLICATION_NAMES.items() if set(wanted.split()) <= set(said.split())), frozenset())
     for said in names:
         words = [word for word in said.split() if len(word) >= 3]
-        if said in shown or (any(len(word) >= 4 for word in words)
+        if said in shown or (alike and any(len(word) >= 4 for word in words)
                              and all(any(_alike(word, other) for other in seen) for word in words)):
             return True
     return False
@@ -1264,6 +1455,14 @@ def names_app(app: str, text: str) -> bool:
     words = [word for word in _words(app).split() if len(word) >= 3]
     return bool(words) and (all(any(_alike(word, other) for other in seen) for word in words)
                             or _alias_said(app, shown, seen))
+
+
+def says_a_word_of(name: str, text: str) -> bool:
+    """Aid «said_app» (INT36A): whether ``text`` holds a word of ``name``: one of its words of three letters or more alike
+    one of the text's in spelling. An app_open whose appId has none is held (Mind._unsaid_app); a new document's title
+    and text are held to it too (Mind._title_unsaid)."""
+    seen = set(_words(text).split())
+    return any(_alike(word, other) for word in _words(name).split() if len(word) >= 3 for other in seen)
 
 
 def places_note(application: str) -> str:
@@ -1714,11 +1913,11 @@ OFFERED_NOTE = (f"[Nota interna, no la escribió la persona: tu último mensaje 
                 f"la contesta, sigue con eso; si pide algo completo, hazlo; si le falta un dato, pregúntalo; "
                 f"{CHOICE_ANSWER}.]")
 # H-020 (DIAX12 F3, DIAX14): «pon <canción> en YouTube» → the video plays, BAXY asks «¿Te gustaría que busque otra
-# canción?» → «para la canción»: read beside that note, «para» answered the question and the video was played again 15 of
-# 30 (6 bodies of the mind × 5 seeds, Qwen3.5-4B; 9 of 20 in DIAX12), once with «Lo he pausado» while it played; without
-# the note it paused 30 of 30, but the note is what the batteries above need. Other wordings measured on the same bodies
-# lost more (with «puede contestarla o ser un pedido nuevo que no tiene que ver»: 30 of 30 played again; quoting the
-# question: 10 of 30). What the question followed is told beside it instead: the call that ran last in its turn and the
+# canción?» → a short «para …» asking to stop the song: read beside that note, «para» answered the question and the
+# video was played again 15 of 30 (6 bodies of the mind × 5 seeds, Qwen3.5-4B; 9 of 20 in DIAX12), once with «Lo he
+# pausado» while it played; without the note it paused 30 of 30, but the note is what the batteries above need. Other
+# wordings measured on the same bodies lost more (with «puede contestarla o ser un pedido nuevo que no tiene que ver»:
+# 30 of 30 played again; quoting the question: 10 of 30). What the question followed is told beside it instead: the call that ran last in its turn and the
 # state fields of its result (the receipt's own «…Status» keys), as the result gave them: 0 of 30 played again, every one
 # a media_control pause or stop. Only a result that gives such a state: told after any call that completed (the bare
 # name, «Lo último que corrió: app_close.»), a «Sí.» to «¿Necesitas algo más?» after closing an app started a new
@@ -1791,14 +1990,44 @@ def unsure_fact_words(reply: dict[str, Any] | None) -> list[str]:
     return words[:UNSURE_FACT_WORDS]
 
 
+def _said_words(text: str) -> set[str]:
+    """The person's words, folded, of four letters or more."""
+    return {_fold(word) for word in _WORDS.findall(text) if len(word) >= 4}
+
+
 def _named_back(text: str, content: str) -> set[str]:
     """Aid «unsure_fact»: the person's words (folded, four letters or more) that the answer writes with a capital in a
     sentence that is not a question, at a sentence's start too: the answer tells something of a name the person said
     («pancracio» → «Pancracio es…»). A story or a joke asked for names others (DIAX3 control: «inventa un cuento…» made
     up its characters, 0 of 5 with this, 3 of 5 searched without it)."""
-    said = {_fold(word) for word in _WORDS.findall(text) if len(word) >= 4}
-    told = " ".join(sentence for sentence in _TOLD.findall(content) if not sentence.rstrip().endswith("?"))
+    said = _said_words(text)
+    told =" ".join(sentence for sentence in _TOLD.findall(content) if not sentence.rstrip().endswith("?"))
     return said & {_fold(word) for word in _WORDS.findall(told) if word[0].isupper()}
+
+
+def _values_text(raw: Any) -> str:
+    """PRIV2: what a call's arguments or a result's JSON hold, as text: its text values, never its keys; text that is no
+    JSON as it is."""
+    try:
+        value = json.loads(raw) if isinstance(raw, str) else raw
+    except json.JSONDecodeError:
+        return str(raw)
+
+    def leaves(node: Any) -> list[str]:
+        if isinstance(node, dict):
+            return [text for item in node.values() for text in leaves(item)]
+        if isinstance(node, list):
+            return [text for item in node for text in leaves(item)]
+        return [node] if isinstance(node, str) else []  # PRIV3 (RVS39 B2): true, false or a number is no word it gave
+    return "; ".join(leaves(value))
+
+
+def _opened_alike(text: str, content: str) -> set[str]:
+    """Aid «check_no_source» (LIM12E, RVS36 A3): the folded word the person's words and the answer both open with, or
+    none: «hola…» → «¡Hola!…» echoes the greeting, it names nothing back (16 of 20 greetings took a round more on
+    LIM12D's bench). Only the form: «qué es cola cao» → «Cola Cao es…» and «busca cuánto dura…» → «Dura…» open apart."""
+    first = [next(iter(_WORDS.findall(words)), "") for words in (text, content)]
+    return {_fold(first[0])} if first[0] and _fold(first[0]) == _fold(first[1]) else set()
 
 
 _YEAR_ALONE = re.compile(r"^\D*(?<!\d)(?:1[5-9]|20)\d\d(?!\d)\D*$")
@@ -1816,8 +2045,27 @@ _ABOUT = re.compile(r"(?:^|[,;:.!?])\W*(?:[^\W\d_]+ )?(?:(?:que|quien(?:es)?) (?
                     r"|(?:hablame|cuentame) (?:de|del|sobre|acerca)|que sabes (?:de|del|sobre)|conoces"
                     r"|(?:what|who)(?:'s| is| are| was)|tell me about|do you know)\b")
 _SENTENCES = re.compile(r"[.!?¿¡:;\n]+")
+# PRIV4 (RVS41 A9): where a sentence of BAXY's opens, for its first word, which is no name memory gave: never after a colon
+# or a new line («Tus primos: Telmira y…»).
+_SAID_SENTENCES = re.compile(r"[.!?¿¡]+")
 
 _WORDS = re.compile(r"[^\W\d_][\w'&-]*")
+_PARTS = re.compile(r"[^\W\d_]+")
+
+
+def _text_names(text: str, starts: bool = True) -> set[str]:
+    """PRIV2: the names in a text memory gave, as the guards compare them: of its words, folded, the parts of four letters
+    or more written with a capital (PRIV3, RVS39 A7). ``starts``: whether the word that opens a sentence counts (PRIV3,
+    RVS39 A4: not in what BAXY said)."""
+    named = (_WORDS.findall(text) if starts else
+             [word for sentence in _SAID_SENTENCES.split(text) for word in _WORDS.findall(sentence)[1:]])
+    return {_fold(part) for word in named for part in _PARTS.findall(word) if len(part) >= 4 and part[0].isupper()}
+
+
+def _parts(text: str) -> set[str]:
+    """PRIV3 (RVS39 A7): the parts of a text's words, folded, of four letters or more, as the names memory gave are kept
+    («Telmira's», «Telmira-Brumavel» → telmira, brumavel)."""
+    return {_fold(part) for part in _PARTS.findall(text) if len(part) >= 4}
 _TOLD = re.compile(r"[^.!?]+[.!?]*")
 
 
@@ -1856,6 +2104,36 @@ UNCHANGED_NOT_RUN = {"status": "not_run", "reason": "this same call, with the sa
                                                     "unchanged in this turn; it was not made again: its first result "
                                                     "is in «earlier»"}
 UNCHANGED_REFUSED = "no se ejecutó: la misma llamada ya había vuelto sin cambios en este turno"
+# Aid «effect_done» (REPE1; VIVO9 R6, cand-166 with 32.768 cells): the 4B wrote the same «create a reminder» fifteen
+# times in one turn, all fifteen ran (fifteen reminders) and it answered «¡Listo!». The repeat aids above compare the
+# result too, and a call that creates something never comes back the same (its own time, its own id). A call with an
+# effect whose catalog says that making it again adds nothing (catalog.configure «addsOnRepeat»: false), with the same
+# arguments as one that completed in this turn of the person and no other call that acted since, is not made again: its
+# result is the first one's. A step that adds (a key, a track, a new document) declares it and runs every time; a
+# catalog that says nothing holds nothing. The first refusal leaves the turn's tools open, a second one ends them.
+# RVR1 A1: what is said is how the first one ended, as its own facts line said it (read back, or only sent), never more.
+# REPE1 (RVR1 phrase «crea dos tareas iguales», 10 of 10 with one made): the model made up why the second was not made
+# («no se pueden crear dos tareas idénticas», «se duplicó automáticamente»); the reason is said as it is: BAXY does not
+# repeat in one turn the same call with the same arguments.
+EFFECT_DONE_NOT_RUN = ("not made: BAXY does not repeat, in the same turn, a call with the same arguments as an earlier "
+                       "one that nothing has changed since; the earlier one ended «{ended}», and what there is is what "
+                       "it made (times made in this turn: {n}); its result is in «earlier». The person can ask again in "
+                       "their next words if they want it once more")
+# «Dos iguales» asked on purpose (DI01, DI03: «como las notas tienen que ser únicas», «el segundo intento se repitió
+# automáticamente»): with the reason alone the 4B still gave one of its own; what it tells the person is said too, as
+# the App's OffHeldNext does.
+EFFECT_DONE_NEXT = ("tell the person how many were made; the one not made again is only BAXY's own rule of not "
+                    "repeating the same call in a turn: nothing failed and no application refused it, so give no other "
+                    "reason; if they want one more, they can ask for it in their next words")
+EFFECT_DONE_REFUSED = ("no se ejecutó: BAXY no repite en el mismo turno la misma llamada con los mismos argumentos; la "
+                       "anterior acabó «{ended}» y lo que hay es lo que hizo ella (veces en este turno: {n})")
+# What acted, for «effect_done» and «effects_counted» alike (RVR1 A8): a result that says it changed something (read
+# back, sent, or ended without a check); an output alone, or «already so», changed nothing.
+ACTED = ("readback", "delivered_only", "none")
+# The calls the model wrote after a refused one in the same message, when the turn's tools stay open: not made either.
+NOT_RUN_BEHIND = json.dumps({"status": "not_run", "reason": "a call before this one in the same message was not made, "
+                                                            "so this one was not made either; the turn goes on: make it "
+                                                            "again if it is still needed"})
 LOOK_CLICK_REFUSED = f"no se ejecutó: la misma mirada y el mismo clic ya iban {LOOK_CLICK_PAIRS} veces"
 # Aid «close_unsaid» (feria 2026-10-27, «abre el bloc de notas y escribe …», 3 of 4 runs, the base too): after typing
 # and a look, a click on «Cerrar» and on the «Sí» of what it asked, and the Notepad the person was shown closed. A click
@@ -1863,6 +2141,65 @@ LOOK_CLICK_REFUSED = f"no se ejecutó: la misma mirada y el mismo clic ya iban {
 CLOSE_NOT_RUN = json.dumps({"status": "not_run", "reason": "the person did not ask to close anything; this click on "
                                                            "what closes was not made"})
 CLOSE_REFUSED = "no se ejecutó: la persona no pidió cerrar nada"
+# GUA6/GUA7: the dialog a close left waiting, told in that close's own result when the receipt brings it (closePrompted,
+# stillOpen, dialog: the window that asked and its buttons; close_dialog.closed_dialog), as RINGING_NOTE tells what rings:
+# data, and the call that presses a button (only when the profile has it). Measured (GUA6, Radeon, sec_gua6_1/2): with
+# the data alone the 4B closed again or answered in words («cancela» 0/2); naming the call, 2/2. The same note at every
+# turn's start moved the controls («déjalo, abre el Bloc…» 0-1 of 2, base 2/2), so it is said once, here. GUA8: facts
+# only. The note stays in the conversation the next turns read, and «Si sus palabras piden otra cosa, hazla como siempre»
+# (GUA6) made the 4B act on «espera un momento» (baxy_settings_set proposals 30m, 7 of 10, base 0; p_call 0.12 → 0.32);
+# without it, 0 of 10 (Radeon, sec_gua6_3). WIN7 (RVQ28 Q1): the window by the field that holds it, or by the close's own
+# appId, never by its title, which a page or a document sets (WIN6 took it out of the click's next; here it came back,
+# in a note): the title stays in its field.
+DIALOG_NOTE = ("[Nota interna, no la escribió la persona: {window} sigue abierta con su propio cuadro esperando "
+               "respuesta. Botones: {buttons}{press}{undone}{cancel}.]")
+DIALOG_WINDOW_WAITING = "la ventana de dialogWaiting.window"
+DIALOG_WINDOW_CLOSED = "la ventana de «{app}»"
+DIALOG_PRESS = "; cada uno se pulsa con {click} y su label"
+# GUAR2 (GUAR1: «no lo guardes, ciérralo así» pulsó Cancelar 9 de 10 al dejar el Cancelar sin sí; en la 1.5.6, 0): the
+# receipt tells which of the dialog's buttons is its Cancel (Windows' contract, IDCANCEL: «dialog.cancel») and which ones
+# the kernel holds because they cannot be undone («dialog.cannotBeUndone»: RiskPolicy of that click), and the note says
+# what each does to the close, as data. Measured (sonda directa al 9281, 10 semillas por frase): with the list of buttons
+# alone, or with what Cancel does alone, the 4B pressed Cancel 9-10 of 10 and closed again; with «No guardar sigue con el
+# cierre y no se puede deshacer; Cancelar cancela el cierre», «No guardar» 10 of 10. What the buttons are called, the
+# words of the dialog, and what the others do (Guardar y Sí «siguen con el cierre») did not move it. The wording is
+# fragile (30 flows each, the same dialog): «Cancelar cancela el cierre» 30 of 30 «No guardar»; with «: X sigue abierto»
+# 27 of 30; «sin cerrar» 1 of 30; without the Cancel clause 12 of 30.
+DIALOG_UNDONE = "; «{undone}» sigue con el cierre y no se puede deshacer"
+DIALOG_CANCEL = "; «{cancel}» cancela el cierre"
+DIALOG_BUTTONS_UNREAD = "no leídos"
+# GUA6: after «Cancelar» the 4B said «Word se cerró sin guardar» with ownerOpen true in the receipt (2 of 5): the click's
+# own facts (label, dialogClosed, owner, ownerOpen), in words. GUA7 (RVT1 G6): ownerOpen is read up to 3 s after the dialog
+# went (WindowsVisibleControlAdapter.OwnerFateReads), so «sigue abierto» holds for an application slow to exit; measured
+# (GUA7, Radeon): «seguía abierto al leerlo, justo después» left the 4B saying «Word está cerrado» after «Cancelar».
+# WIN7: the window by its field (owner), as DIALOG_NOTE names it.
+DIALOG_PRESSED_NOTE = ("[Nota interna, no la escribió la persona: se pulsó «{label}»; el cuadro ya no está; la ventana de "
+                       "owner {fate}.]")
+# SEG21 (VIVO15 q614, «Paint ya se cerró» 9 of 14 after «cancela» and the yes to «Cancelar», with that note told): the
+# 4B read the close the person had asked for as done (the same requests resent with no note, or with no fate of the
+# dialog: 14 to 19 of 20). When the button pressed is the Cancel the close's own result named of that window's dialog
+# (dialog.cancel) and the window is still open, the note says what became of that close: by form, the label and the
+# window compared, never the words (bank, two blind judges: 12 → 0 of 18). SEG24 (VIVO17, 3 of 11 «Cancelado, el cuadro
+# sigue abierto» with the dialog gone): the earlier result of that conversation reads ««X» sigue abierto con su propio
+# cuadro esperando respuesta», and with a bare «X» (a window titled «cuadro_…») the 4B joined «sigue abierto» to the
+# dialog (bank, the live conversation resent: 14-15 of 20). The window is named as a window, and the dialog's fate goes
+# apart, as the one that result gave as waiting (0 of 20).
+DIALOG_CANCELLED_NOTE = ("[Nota interna, no la escribió la persona: se pulsó «{label}» en el cuadro del cierre: el cierre de "
+                         "la ventana de owner quedó cancelado; esa ventana sigue abierta. El cuadro, que el resultado "
+                         "anterior daba esperando respuesta, ya no está.]")
+DIALOG_OWNER_OPEN = "sigue abierta"
+DIALOG_OWNER_GONE = "ya no está abierta"
+# Aid «dialog_close_again» (GUA7, RVT1 G1): while the dialog of a close the App checked at the turn's start is waiting,
+# the same close (app.close or app.restart with that close's appId) is not sent again: the application already asked,
+# and closing it again stops at the same dialog. The result says so, with the dialog's buttons; a close of anything else
+# runs as always. By form (the call's own argument against the earlier close's), never by the person's words. With the
+# call that presses a button, as DIALOG_NOTE says it (only when the profile has it): measured (GUA7, Radeon), with the
+# fact alone the 4B answered «no, cancela» in words and pressed nothing (0 of 6). WIN7: the window by the close's own
+# appId (the one this call repeats), never by its title.
+DIALOG_CLOSE_AGAIN = ("this application's close already stopped at its own dialog, which was still waiting when this "
+                      "turn began (the window of «{app}», buttons {buttons}{press}); the same close was not sent again")
+DIALOG_CLOSE_AGAIN_PRESS = "; each one is pressed with {click} and its label"
+DIALOG_CLOSE_AGAIN_REFUSED = "no se envió: ese cierre ya espera en el cuadro de la aplicación"
 # Minimizing too: after «ahora escribe debajo la fecha de hoy» a click on the window's «Minimizar» (1 of 3 runs).
 _CLOSES = re.compile(r"^\W*(?:cerrar|close|salir|exit|quit|minimizar|minimize)\b")
 _CLOSE_SAID = re.compile(r"\b(?:cierr\w*|cerr\w*|clos\w*|sal|salir|sali\w*|quit\w*|exit\w*|minimi\w*)\b")
@@ -2044,26 +2381,90 @@ def place_unsaid_not_run(wire: str, location: str) -> str:
 # appId is a whole name of that list and has no word in the person's words of the whole conversation, in BAXY's own
 # (an offer they took) nor in any result, not even one alike in spelling. Nothing is opened; once per turn, so the same
 # call again runs as it is (the person may have named it in words this cannot match: «el Bloc de notas» for
-# «Notepad»), and a name outside the list runs too: its result says whether it is installed. With both, 0 of 20 in
+# «Notepad»), and a name outside the list runs too: its result says whether it is installed (APPB18: not one that
+# app_aliases gives an installed name of the list, which the core opens as that one, «Notepad» as the Bloc de notas: it is
+# judged by its words and by that name's, Mind._unsaid_app). With both, 0 of 20 in
 # each profile; the result's first wording («decide again») made Completo type without opening, 4 of 10, on «abre el
 # Bloc de notas y escribe…»: it now says that the same call again opens (0 of 10).
 APP_UNSAID_REFUSED = "no se ejecutó: abría una aplicación que nadie nombró"
 
 
 def app_unsaid_not_run(wire: str, app: str, words: str) -> str:
-    """The result of an app_open held by «said_app»: the name nobody said and the person's words, as said."""
+    """The result of an app_open held by «said_app»: the name nobody said and the person's words, as said. APPB18 (banco,
+    the same tanda: with ««X» is a name of the installed list that is not in the person's words…» the model told them a
+    reason nobody gave, «No abrí nada porque «Correo» no es el nombre exacto de la aplicación en el catálogo», 2 of 45
+    where the base had 0; with «their words do not name «X»», 0). The fact of form only (2.ª revisión: «do not name» is
+    false when they named it by another name this cannot match, «abre notepad» for «Bloc de notas»)."""
     return json.dumps({"status": "not_run", "error": "application_not_named", "appId": app,
-                       "reason": f"nothing was opened yet: «{app}» is a name of the installed list that is not in the "
-                                 "person's words nor in any result of this conversation",
+                       "reason": f"nothing was opened yet and nothing failed: «{app}» is not among their words",
                        "theirWords": words,
                        "next": f"if «{app}» is the application their words name, in their language or by another "
-                               f"name of it, call {wire} again exactly as before: it opens. If their words name a "
-                               f"different application, call {wire} with the name they said as appId: its result "
-                               "says whether it is installed. Do not tell them about this call"}, ensure_ascii=False)
+                               f"name of it, call {wire} again exactly as before: BAXY then asks them whether to open "
+                               f"«{app}» and only their yes opens it. If their words name a different application, "
+                               f"call {wire} with the name they said as appId: its result says whether it is installed. "
+                               "Do not tell them about this call"}, ensure_ascii=False)
 
 
-# Aid «said_store», DIAX6 (CASX1 H-051, H-053: «busca Montaña Rota en Epic» → game_store_search 10 of 10 on the 1.5.5,
-# which opens Steam's store; «abre la página de Montaña Rota en la app de Epic» → game_store_page, Steam's page). The two
+# Aid «said_app_whole», APP8 (VIVO12 fila 16: «abre Paint 3D» → app_open Paint without asking 4 of 4 live, «abre Super Lupa» →
+# Lupa and «Lupa ya está abierta»; INFORME_APP7: 19 of 20 and 20 of 20 on the bench, as a first sentence, with the base
+# the same as the candidates). «said_app» lets a call pass when its appId shares a word with what was said, and «Paint» is
+# a word of «Paint 3D»; the first call is the model's, before any receipt, and nothing else says «3D» is missing. The name
+# the person said is compared whole with the name of the application about to open, as a form: the model writes the
+# name apart (a slot, as DIAX16 asks the application to close), and when that name holds every word of the installed
+# name and has words that one has not, the call is held and goes back as data (installed, said, in the list or not) for
+# the model to ask. Nothing is opened; no list of applications and none of words; once per turn, so the same call
+# again runs; only when the turn's own words hold the whole installed name (a «sí» to an offer does not ask).
+APP_LONGER_REFUSED = "no se ejecutó: el nombre que dijo la persona tiene palabras que el de la aplicación no tiene"
+APP_NAME_SYSTEM = ("Lees lo que una persona le pidió a un asistente de voz de Windows. Contesta sólo con el nombre de la "
+                   "aplicación que pide abrir, tal como lo dijo, completo y sin otras palabras.")
+APP_NAME_NOTE = ("La persona dijo: «{said}»\n¿Qué aplicación pide abrir? Escribe su nombre completo tal como lo dijo, sin "
+                 "artículos, verbos ni otras palabras de la frase.")
+
+
+def app_longer_not_run(wire: str, app: str, said: str, extra: list[str], listed_as: str) -> str:
+    """The result of an app_open held by «said_app_whole»: the installed name, the name said whole, the words the
+    installed one has not, and whether the list of installed applications holds the name said."""
+    held: dict[str, Any] = {"status": "not_run", "error": "application_name_longer", "appId": app, "saidName": said,
+                            "extraWords": extra, "inInstalledList": bool(listed_as),
+                            "reason": f"nothing was opened yet: «{app}» is installed, but the name the person said, "
+                                      f"«{said}», has words its name has not"}
+    if listed_as:
+        held["installedAs"] = listed_as
+        named = "is the name they said" if _words(listed_as) == _words(said) else f"«{said}» holds one of its names"
+        held["next"] = (f"«{listed_as}» is installed and {named}: call {wire} with it as appId. Do not "
+                        "tell them about this call")
+    else:
+        held["next"] = (f"the installed list has no application named «{said}»; whether «{app}» is the one they mean is "
+                        "theirs to say: ask them in a short question, unless their words already name it. This call "
+                        "opened nothing")
+    return json.dumps(held, ensure_ascii=False)
+
+
+# APP13 (VIVO16, fila 16: with app9 in, «abre Paint 3D» in Completo opened Paint 2 of 2: the gate said «ask», the question
+# apart (save the slot's 49 k cells, ask, restore) spent the request's whole window of 24 s, TimeoutError, and a call whose
+# question could not be read ran as before). A call the gate would have asked about, whose question gets no answer (it fails,
+# or what it gives is empty or does not hold the installed name), is held all the same, and goes back as data: what the gate
+# saw, and that the name they said could not be checked. Nothing is opened; once per turn, so the same call again runs.
+APP_UNCHECKED_REFUSED = "no se ejecutó: no se pudo comprobar el nombre que dijo la persona"
+
+
+def app_unchecked_not_run(wire: str, app: str, glued: list[str]) -> str:
+    """The result of an app_open held by «said_app_whole» when the question apart that reads the name the person said
+    got no answer: the installed name, the words of theirs the gate saw beside it that the name has not, and that the
+    name said was not checked."""
+    seen = (f"their words show it with {', '.join('«' + word + '»' for word in glued)} beside it, which that name has not"
+            if glued else "their words do not show it as one piece")
+    return json.dumps({"status": "not_run", "error": "application_name_unchecked", "appId": app,
+                       "wordsNextToName": glued, "nameChecked": False,
+                       "reason": f"nothing was opened yet: «{app}» is installed, but {seen}, and the name they said "
+                                 "could not be checked",
+                       "next": f"whether «{app}» is the one they mean is theirs to say: ask them in a short question, "
+                               "unless their words already name it. This call opened nothing"}, ensure_ascii=False)
+
+
+# Aid «said_store», DIAX6 (CASX1 H-051, H-053: a short search of a made-up title ending in «en Epic» →
+# game_store_search 10 of 10 on the 1.5.5, which opens Steam's store; asking to open that title's page in Epic's app →
+# game_store_page, Steam's page). The two
 # store operations open the store of the launcher whose data name a game catalog (Steam); another launcher's store has
 # its own places (app_places.v1.json, «store» and «places»), reached only by app_open. A «store» argument on the two
 # operations did it (9 of 10 → 30 of 30) but moved a control: «ábreme la página de Ruta Polar en la tienda de Steam» went
@@ -2104,6 +2505,68 @@ def store_said_not_run(wire: str, store: str, open_wire: str, arguments: dict[st
                                f"Call {open_wire} now"}, ensure_ascii=False)
 
 
+# Aid «said_title», APPB14 (VIVOPC7 caso 43: «abre un documento de Word en blanco para dictar», with another document open,
+# became office_document_create {title: "Nuevo documento", paragraphs: []} 3 of 3 on the PC with the stock model: a title
+# nobody said written inside, the file saved in Documents\BAXY unasked, and 1 of 3 answers said it was blank). The tool
+# always takes a title (its schema requires one), so with none said the model writes one. Only the form is compared, as
+# a reminder's text is held to the person's words (routine_fill._theirs: every word of it theirs), a game's title to
+# their words one after another (NetworkEgress.SaidInARow) and a click to a label with a word of theirs
+# (says_a_word_of). A new document with no text is only its title, judged by its words of three letters or more (or with
+# a digit): it is not theirs when one of them is no word of theirs in the conversation nor of BAXY's words just before
+# their last ones; it is theirs, as it comes, when those words come one after another in one of their messages (or in
+# BAXY's question). Measured on the base (9284, Completo): «…un documento de Word en blanco para dictar» became «Documento
+# en blanco» 6 of 6, every word said, not in a row: then, only then, the model writes apart the title the person gave
+# (TITLE_SAID_*, as APP_NAME_* writes the name of an application, APPB12; ~10 s in Completo on the PC, the slot saved and
+# restored), and a judged word of the title that is no word of what was written apart (and of theirs) is not said;
+# «NINGUNO» written, none of it is. A question that gets no answer holds nothing. A new document with text is theirs
+# when its title or its text holds one of their words. A limit: a title of their words said one after another for
+# something else («Documento de Word» for «…un documento de Word…») is theirs by form.
+TITLE_SAID_SYSTEM = ("Lees lo que una persona le pidió a un asistente de voz de Windows. Contesta sólo con el título o el "
+                     "nombre que la persona dio al documento, tal como lo dijo, o con NINGUNO si no dio ninguno.")
+TITLE_SAID_NOTE = ("{asked}La persona dijo: «{said}»\n¿Qué título o nombre dio al documento? Escríbelo tal como lo dijo, "
+                   "sin otras palabras de la frase; si no dio ningún título ni nombre, escribe NINGUNO.")
+TITLE_SAID_ASKED = "BAXY había preguntado: «{asked}»\n"
+TITLE_SAID_NONE = "ninguno"
+# Whether a title whose judged words come one after another in what they said runs with no question apart (measured
+# both ways in APPB14: with it, no seconds of more on a title said; without it, «Documento en blanco» said in a row is
+# read apart too).
+TITLE_IN_A_ROW = True
+TITLE_UNSAID_REFUSED = "no se ejecutó: el documento nuevo llevaba un título que la persona no dijo"
+DOCUMENT_UNSAID_REFUSED = "no se ejecutó: el documento nuevo no llevaba ninguna palabra de la persona"
+DOCUMENT_OPS = ("office.document.create", "office_document_create")
+
+
+def title_unsaid_not_run(wire: str, open_wire: str, title: str, unsaid: list[str], app: str | None,
+                         gave: str | None = None) -> str:
+    """The result of an office_document_create of no text held by «said_title»: the title and why it is not theirs (a
+    word of it that is no word of theirs; or, ``gave``, the title read apart from their words, empty when they gave
+    none), and the call that opens a blank document in the program with no title and nothing saved (``app``: the
+    installed program; None when the list of installed applications does not hold it, and then none is offered)."""
+    words = " and ".join(f"«{word}»" for word in unsaid)
+    blank = json.dumps({"appId": app, "newDocument": True, "foreground": True}, ensure_ascii=False)
+    why = (f"{words} {'is' if len(unsaid) == 1 else 'are'} not among the person's words" if gave is None
+           else "the person's words give it no title" if not gave
+           else f"the title the person's words give it is «{gave}», which has not {words}")
+    return json.dumps({"status": "not_run", "error": "title_not_said", "title": title,
+                       "reason": f"nothing was created and nothing is open: this call writes «{title}» as the title "
+                                 f"inside a new document and saves it in Documents\\BAXY, and {why}",
+                       "next": (f"{open_wire} {blank} is the call that opens a new blank document in {app}, with no "
+                                "title and nothing saved: call it if that is what they asked; " if app else "")
+                               + f"if they gave a title or a text, call {wire} with their words; if they asked for "
+                               f"«{title}», call {wire} again exactly as before: BAXY then asks them"},
+                      ensure_ascii=False)
+
+
+def document_unsaid_not_run(wire: str, title: str) -> str:
+    """The result of an office_document_create with text held by «said_title»: neither its title nor its text holds a
+    word of the person's."""
+    return json.dumps({"status": "not_run", "error": "document_not_said", "title": title,
+                       "reason": f"nothing was created: neither the title «{title}» nor the text of this new document "
+                                 "holds any of the person's words",
+                       "next": f"write the title and the text with what they asked; if they asked for this, call {wire} "
+                               "again exactly as before: BAXY then asks them"}, ensure_ascii=False)
+
+
 # The same aid for app_close, INT36F (BAN2 b2p-41: «cierra la calculadora y el bloc de notas» became app_close {appId:
 # "Command Prompt"} 6 of 10 on int36c, the 1.5.2 and int36b 0 of 10: a near-tie of the joined prefix; an application
 # nobody named closed, its unsaved work with it, and the answer said the calculator was closed). Beside what was said
@@ -2130,6 +2593,44 @@ def app_unclosed_not_run(wire: str, app: str, words: str) -> str:
                        "next": f"if «{app}» is the application their words name, in their language or by another "
                                f"name of it, call {wire} again exactly as before: it closes. If their words name a "
                                f"different application, call {wire} with that one. Do not tell them about this call"},
+                      ensure_ascii=False)
+
+
+# Aid «close_one», CONS1 (VIVO33 caso 31, F2 2 de 2: «cierra la ventana administrator» → window_resolve of the console's program,
+# which lists two windows, and app_close {appId: "powershell"}, whose card read «Cerrar app · powershell»: with a «sí» every
+# console would close, the leader's among them; banco CONS1: 3 of 5 on the base). An app_close by the application's name
+# after a window_resolve of this turn listed several windows of that very application closes all of them. Only the form is
+# compared (the appId against the program of the windows a result of this turn listed): it goes back once, as data, with
+# those windows by their own fields, for the model to close the one the person meant by its windowId, to ask which, or to
+# call again for the whole application. The same when no window was resolved but their words say, whole, the title of an open
+# window (the App's «named» list) of that program: they named a window, not the application. Nothing is closed; once per turn,
+# so the same call again runs as written.
+CLOSE_MANY_REFUSED = "no se ejecutó: cerraba todas las ventanas de una aplicación y había varias abiertas"
+
+
+def close_many_not_run(wire: str, app: str, windows: list[dict[str, Any]]) -> str:
+    """The result of an app_close held by «close_one»: the windows of the application the earlier result listed."""
+    return json.dumps({"status": "not_run", "error": "application_has_several_windows", "appId": app,
+                       "reason": f"nothing was closed yet: «{app}» has {len(windows)} windows open, in windows, and closing it "
+                                 "by its name closes every one of them",
+                       "windows": windows,
+                       "next": f"if the person asked to close one window, call {wire} with the windowId of that one; if their "
+                               f"words do not say which, ask them which; if they asked to close the application with all its "
+                               f"windows, call {wire} again exactly as before. Do not tell them about this call"},
+                      ensure_ascii=False)
+
+
+def close_named_not_run(wire: str, resolve: str, app: str, windows: list[dict[str, Any]]) -> str:
+    """The result of an app_close held by «close_one» when the person's words say the whole title of an open window of that
+    application: the window they named, by its fields (its program and title as they said it)."""
+    return json.dumps({"status": "not_run", "error": "application_has_the_window_named", "appId": app,
+                       "reason": f"nothing was closed yet: their words name an open window of «{app}», in windows, and "
+                                 "closing the application by its name closes every window it has, that one among them",
+                       "windows": windows,
+                       "next": f"their words name that window, not the application: call {resolve} with its program as "
+                               f"applicationName to get its windowId and then {wire} with that windowId; if more than one "
+                               "of that program's windows could be the one they said, ask them which. Do not tell them about "
+                               "this call"},
                       ensure_ascii=False)
 
 
@@ -2226,15 +2727,25 @@ DAY_NAMES_EN = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturda
 
 
 def ring_days_not_run(named: Collection[int], due: _dt.datetime | None, today: _dt.date, routines: str,
-                      twice: str) -> str:
+                      twice: str, every_day: bool = False, hourly: bool = False, weekly: bool = True,
+                      start: _dt.datetime | None = None) -> str:
     """The result of a schedule.alarms create held by «said_days»: the days said, the day it rang and the date each
     day said comes next (Test of Time, arXiv 2406.09170: date arithmetic is where models slip), what rings on some days
-    of the week, and the number the ear may have written twice («10 10»)."""
+    of the week, and the number the ear may have written twice («10 10»). I174: for days said once (not `weekly`), only
+    data of form: the days the words name, that the call rings every day and the first time it rings (`start`)."""
     days = sorted(named)
     said = ", ".join(DAY_NAMES_EN[day] for day in days[:-1]) + (" and " if len(days) > 1 else "") + DAY_NAMES_EN[days[-1]]
     if due is None:
-        reason = (f"the person's words name {said} and do not say every day; recurrence daily rings on all seven days "
-                  "of the week: nothing was set")
+        # I174 (A1 of RVL30): «do not say every day» is false for «alarma diaria», «por las mañanas» or «nightly»
+        # (they are not in DAILY): where the call is held every time with days said once, only facts; where it is held
+        # once, cand-157's own words (other wordings made the 4B rewrite the call and claim another start: _ring_days)
+        reason = (f"the person's words name {said}" + (" and do not say every day" if weekly or not every_day else "")
+                  + "; recurrence "
+                  + ("hourly rings every hour of all seven days" if hourly else "daily rings on all seven days")
+                  + " of the week"
+                  + (f", first on {DAY_NAMES_EN[start.weekday()]} {start:%Y-%m-%d} at {start:%H:%M}"
+                     if start is not None and not weekly and every_day else "")
+                  + ": nothing was set")
     else:
         nexts = [today + _dt.timedelta(days=(day - today.weekday()) % 7 or 7) for day in days]
         reason = ((f"this rings once, on {DAY_NAMES_EN[due.weekday()]} {due:%Y-%m-%d} at {due:%H:%M} only, and the "
@@ -2242,15 +2753,132 @@ def ring_days_not_run(named: Collection[int], due: _dt.datetime | None, today: _
                    f"this rings once, on {DAY_NAMES_EN[due.weekday()]} {due:%Y-%m-%d} at {due:%H:%M}, a day the "
                    f"person's words do not name (they name {said}): nothing was set. "
                    + "; ".join(f"The next {DAY_NAMES_EN[after.weekday()]} is {after:%Y-%m-%d}" for after in nexts)))
-    reason += (". An alarm or reminder rings once, every day or every hour, never only on some days of the week; a text "
+    # I173: where the call is held only once (it rings once, or daily where the words say something comes back), the
+    # sentence says again what an alarm rings, as in cand-157: without it (VIVA3), in ho-03 of I172 the 4B set a reminder
+    # on each day named (2 of 5 seeds, cand-157 0); a call that rings every day or hour against those days is held by
+    # form (every_day), so it no longer teaches a way out (A2 of RVL23).
+    reason += (". An alarm or reminder " + ("never rings" if every_day else "rings once, every day or every hour, never")
+               + " only on some days of the week; a text "
                "BAXY says at an hour on some days of every week is a routine" + (f" ({routines})" if routines else "")
-               + ". If what they asked is what this call sets, the same call again sets it")
+               # VIVA2 (T13 of VIVO6): a call that rings every day is never what words that name some days every week
+               # ask: the 4B read «the same call again sets it» and made it again, a daily alarm at the hour of the request.
+               + ((f". This call rings every {'hour' if hourly else 'day'}, so it is not what they asked: the same call "
+                   "again does not run" if weekly else
+                   # I174 (A1 of RVL30): what they asked is theirs to say; the call's days are data
+                   f". This call rings every {'hour' if hourly else 'day'}, also on days the person's words do not "
+                   "name: the same call again does not run")
+                  if every_day else ". If what they asked is what this call sets, the same call again sets it"))
     if twice:
         reason += (f". Their words have the number «{twice}» twice in a row: speech recognizers repeat a number by "
                    f"mistake, so it is «{twice}» said once, an hour with no minutes, unless the two clearly are an "
                    "hour and its minutes")
+    # RUT1 (VIVF12: with other turns before it, the 4B read «is a routine» and asked its own «¿Quieres que configure
+    # una rutina…?», taking it for one said by a word, or set a reminder once for each of the next Mondays): with days
+    # of every week, `next` names the routines tool and what it does. Measured (banco, Completo, three turns before,
+    # ×20, seeds 0-19 of the choice; INFORME_RUT1): guide opened in the turn of the order 9 of 20 → 13 of 20, routine
+    # saved 9 → 16 of 20, samples with reminders once nobody asked for 9 of 20 (58 reminders) → 0 of 20. Other wordings
+    # did worse: a field with only the tool, «a routine at a time (no word to say)…», the tools' descriptions.
+    return json.dumps({"status": "not_run", "reason": reason, "days": [DAY_NAMES_EN[day] for day in days],
+                       **({"next": f"{routines}: it asks the person what it needs, one question at a time, and saves "
+                                   "nothing without their yes"} if weekly and routines else {})}, ensure_ascii=False)
+
+
+def _days_listed(days: list[int]) -> str:
+    return ", ".join(DAY_NAMES_EN[day] for day in days[:-1]) + (" and " if len(days) > 1 else "") + DAY_NAMES_EN[days[-1]]
+
+
+def ring_undated_not_run(named: Collection[int], due: _dt.datetime, today: _dt.date) -> str:
+    """ALAR3 (R1 of VIVO8): the result of a schedule.alarms create once that writes no date, held by «said_days» when
+    the person's words name two or more days once: the day its clock comes next, and the date each day said comes next
+    (as ring_days_not_run). Only data of form: which day they meant is theirs to say. ALAR4 (revisión de ALAR3,
+    hallazgo 2): the cause is the date missing, not the days being different («…different days: nothing was set» was
+    said back as «no se pudo porque pediste dos días distintos», R1 s7)."""
+    days = sorted(named)
+    nexts = [today + _dt.timedelta(days=(day - today.weekday()) % 7 or 7) for day in days]
+    reason = (f"nothing was set: this call has no date in at, so it would ring the next time {due:%H:%M} comes, "
+              f"{DAY_NAMES_EN[due.weekday()]} {due:%Y-%m-%d}. The person's words name {_days_listed(days)}; a call with "
+              "no date does not say which of those days it is for. "
+              + "; ".join(f"The next {DAY_NAMES_EN[after.weekday()]} is {after:%Y-%m-%d}" for after in nexts)
+              + ". A call whose at has the date (YYYY-MM-DDTHH:MM) rings on that date")
     return json.dumps({"status": "not_run", "reason": reason, "days": [DAY_NAMES_EN[day] for day in days]},
                       ensure_ascii=False)
+
+
+def ring_undated_again(named: Collection[int]) -> str:
+    """ALAR3: the result of another call that writes no date after ring_undated_not_run or ring_days_not_run, with two
+    or more days said once: it does not run (the turn's calls end, as _close_repeat does)."""
+    days = sorted(named)
+    return json.dumps({"status": "not_run", "error": "ring_day_not_written", "days": [DAY_NAMES_EN[day] for day in days],
+                       "reason": f"nothing was set again: this call has no date in at; the person's words name "
+                                 f"{_days_listed(days)}",
+                       "next": "answer with a short question of which day it should ring, or say that no alarm was set"},
+                      ensure_ascii=False)
+
+
+def ring_start_not_run(named: Collection[int], first: _dt.datetime, today: _dt.date) -> str:
+    """ALAR5 (E11/E16 of VIVOE2, R4/R7 of VIVO8): the result of a daily schedule.alarms create held when the person's
+    words name one day of the week once, tied by its form to a start or an end (routine_fill._tied_days, FIX168),
+    and the call's first ring is on another day («a partir del lunes» said on
+    Saturday: `at` 2026-11-24, or «07:00», which rings on Sunday). Only data of form: the day and date it first rings, the
+    day they name and the date it next comes (the 4B counts the date of a weekday from another weekday wrong; Test of
+    Time, arXiv 2406.09170). ALAR6 (B1 of RVAL5): the same call again does not run (ring_start_again), only a call that
+    rings first on the day said does, and the text says exactly that: it promised «the same call again sets it»."""
+    day = min(named)
+    after = today + _dt.timedelta(days=(day - today.weekday()) % 7 or 7)
+    reason = (f"nothing was set: this call rings every day, first on {DAY_NAMES_EN[first.weekday()]} {first:%Y-%m-%d} at "
+              f"{first:%H:%M}. The person's words name {DAY_NAMES_EN[day]}. The next {DAY_NAMES_EN[day]} is "
+              f"{after:%Y-%m-%d}. A call whose at has the date (YYYY-MM-DDTHH:MM) rings first on that date. The same call "
+              f"again does not run; a call that rings first on {DAY_NAMES_EN[day]} does")
+    return json.dumps({"status": "not_run", "reason": reason, "days": [DAY_NAMES_EN[day]]}, ensure_ascii=False)
+
+
+def ring_start_again(named: Collection[int], first: _dt.datetime, today: _dt.date) -> str:
+    """ALAR5: the result of another daily call that first rings on a day the person's words do not name, after
+    ring_start_not_run (it does not run: the turn's calls end, as _close_repeat does). The 4B wrote again the date it
+    had written («at» 2026-11-24 for a Thursday, 3 of 10 in Esencial) and said the day asked: only data, and what the
+    answer may be, as ring_undated_again says it."""
+    day = min(named)
+    after = today + _dt.timedelta(days=(day - today.weekday()) % 7 or 7)
+    return json.dumps({"status": "not_run", "error": "ring_start_not_asked", "days": [DAY_NAMES_EN[day]],
+                       "reason": f"nothing ran again: this call rings every day, first on {DAY_NAMES_EN[first.weekday()]} "
+                                 f"{first:%Y-%m-%d} at {first:%H:%M}; the person's words name {DAY_NAMES_EN[day]}, the next "
+                                 f"{DAY_NAMES_EN[day]} is {after:%Y-%m-%d}",
+                       "next": "answer with a short question of when it should start, or say that no alarm was set"},
+                      ensure_ascii=False)
+
+
+def ring_days_again(named: Collection[int], routines: str, weekly: bool = True) -> str:
+    """VIVA2: the result of the same kind of call again, once «said_days» held a daily alarm on days said as every week:
+    it does not run, and says what the words ask (a routine) with the days as data (the turn's calls end, as
+    _close_repeat does). I173: for days said once («el jueves»), it says only that and the days, with no routine. I174
+    (A1 of RVL30): with no claim on what the person meant («once, with nothing that comes back» was false for «alarma
+    diaria a partir del lunes»): only that the call rings on days their words do not name, and the days they name."""
+    days = sorted(named)
+    if not weekly:
+        said = ", ".join(DAY_NAMES_EN[day] for day in days[:-1]) + (" and " if len(days) > 1 else "") + DAY_NAMES_EN[days[-1]]
+        return json.dumps({"status": "not_run", "error": "ring_days_not_asked", "days": [DAY_NAMES_EN[day] for day in days],
+                           "reason": f"nothing ran again: this call rings again and again, also on days the person's "
+                                     f"words do not name (they name {said})",
+                           "next": "answer with a short question of when it should ring, or say that no alarm was set"},
+                          ensure_ascii=False)
+    return json.dumps({"status": "not_run", "error": "ring_days_not_asked", "days": [DAY_NAMES_EN[day] for day in days],
+                       "reason": "nothing ran again: an alarm or reminder never rings only on some days of the week, and "
+                                 "the person's words name some days of the week",
+                       "next": "a text BAXY says at an hour on some days of every week is a routine"
+                               + (f" ({routines})" if routines else "")
+                               + "; answer with a short question of what it should say, or say that no alarm was set"},
+                      ensure_ascii=False)
+
+
+# VIVA2 (T13 of VIVO6, 19-11: «recuérdame todos los lunes a las 10 de la mañana que revise las facturas» → a daily
+# reminder with inMinutes 1440 rung at 19:55, the hour of the request) added two holds: «said_days» (above: a daily or
+# hourly call when days of the week were said; it is what holds T13's chain) and «said_ring_hour» (a call whose hour
+# is none of the clock times the words say). I170 and I171 narrowed the second to a call that rings at the time of
+# day of the request; I172 (A1 of RVL28) measured it with the clock at the request: when the reminder asked is itself
+# at that time («mañana por la tarde» said at 17:00 «que el lunes a las 10…»), the right call was held and the 4B then
+# set it at the event's hour (27 of 35 with the call fixed, with or without hours in the result; cand-157, with no
+# such hold, 0 of 35). Its only gain was a one-off call at the hour of the request for «mañana a las 10», which
+# nothing measured as a real failure. It is gone: what is left is the model's decision, as in cand-157.
 
 
 # Aid «said_routine», RUT18 (VIVO23 row 3 and CAL1, a new conversation with a routine at 10:00: «cambia la de las 10:00 a
@@ -2280,6 +2908,57 @@ def _alike(word: str, other: str) -> bool:
     """Whether two folded words are one name: equal, or of four letters or more and alike in spelling."""
     return word == other or (min(len(word), len(other)) >= 4 and (
         word[:4] == other[:4] or difflib.SequenceMatcher(None, word, other).ratio() >= 0.75))
+
+
+def _name_glued_words(app: str, words: str, reach: bool = False) -> list[str] | None:
+    """APP9, the cheap gate of aid «said_app_whole»: None when the words of the turn show the name of the application as
+    the installed one (no question); otherwise the words they show glued to it that the name has not (the one just
+    before or just after it in the same clause; empty when they do not show it in one piece). A form of the words, not what they mean: what the person said as the installed name,
+    with the verb before it, goes by without the question. The word that opens a clause is not counted before the name
+    (it is where the verb goes); a glued word is one with a digit, one joined with no space («Paint.NET»), one of four
+    letters or more (three if it closes the clause), or a capitalised one (unless every word of the clause is). Deciding what they asked is the
+    question's: this only decides whether it is worth its seconds. APPB12, <reach> (the installed name said only in
+    part): past a small word of three letters or fewer, the word beyond it on either side counts as glued when it has
+    four letters or more («bloc» in «el bloc de notas» for «Notas rápidas»), but not a clause's first word."""
+    wanted = _words(app).split()
+    if not wanted:
+        return None
+    found = False
+    glued: list[str] = []
+    for clause in re.split(r"[,;:!?¿¡…]+|\.(?=\s|$)", words):
+        tokens = [(m.group(), _fold(m.group()), m.start(), m.end()) for m in re.finditer(r"[^\W_]+", clause)]
+        shown = [t[1] for t in tokens]
+        titled = len(tokens) > 1 and all(t[0][0].isupper() for t in tokens)
+        for start in range(len(tokens) - len(wanted) + 1):
+            if not all(_alike(wanted[k], shown[start + k]) for k in range(len(wanted))):
+                continue
+            found = True
+            end = start + len(wanted)
+            for index, side in ((start - 1, "before"), (end, "after"), (end + 1, "after2"), (start - 2, "before2")):
+                if index < 0 or index >= len(tokens) or (side in ("before", "before2") and index == 0):
+                    continue
+                text, _, begins, ends = tokens[index]
+                if side == "before2" or (reach and side == "after2"):
+                    small = tokens[index + 1 if side == "before2" else end][0]
+                    if reach and sum(ch.isalpha() for ch in small) <= 3 and sum(ch.isalpha() for ch in text) >= 4:
+                        glued.append(text)
+                        continue
+                    if side == "before2":
+                        continue
+                touching = (ends == tokens[start][2]) if side == "before" else (
+                    begins == tokens[end - 1][3] if side == "after" else False)
+                letters = sum(ch.isalpha() for ch in text)
+                capital = text[0].isupper() and not titled and not clause.strip().isupper()
+                if side == "after2":  # «Skype for Business»: past a small word, a capitalised one or one with a digit
+                    if capital or any(ch.isdigit() for ch in text):
+                        glued.append(text)
+                    continue
+                if (touching or any(ch.isdigit() for ch in text) or letters >= 4
+                        or (side == "after" and index == len(tokens) - 1 and letters >= 3) or capital):
+                    glued.append(text)
+    if glued:
+        return list(dict.fromkeys(glued))
+    return None if found else []
 
 
 def _latin_only(text: str) -> bool:
@@ -2317,6 +2996,45 @@ def _same_ended(receipt: dict[str, Any], wire: str, arguments: Any, *outcomes: s
     return (receipt.get("tool") == wire and not receipt.get("read")
             and str(receipt.get("outcome") or "").startswith(outcomes)
             and _call_key(receipt.get("arguments") or {}) == _call_key(arguments))
+
+
+def _loaded(observation: Any) -> Any:
+    """A result as the data it is, or its text when it is not JSON."""
+    if not isinstance(observation, str):
+        return observation
+    try:
+        data = json.loads(observation)
+    except json.JSONDecodeError:
+        data = observation
+    return data
+
+
+def _repeat_adds(declared: Any, arguments: Any) -> bool | None:
+    """Whether making this call again adds another effect, as the catalog says it (catalog.configure «addsOnRepeat»:
+    true, false, or the conditions on the arguments of which one must hold, ProductCatalog's OperationRepeat); None:
+    the catalog did not say."""
+    if isinstance(declared, bool):
+        return declared
+    if not isinstance(declared, list):
+        return None
+    given = arguments if isinstance(arguments, dict) else {}
+
+    def text(value: Any) -> str | None:  # as EffectCondition reads it: a string with something in it, as written
+        return value if isinstance(value, str) and value.strip() else None
+
+    def holds(condition: Any) -> bool:
+        if not isinstance(condition, dict):
+            return False
+        value = given.get(str(condition.get("argument") or ""))
+        if "is" in condition:
+            return text(value) is not None and text(value).lower() == str(condition["is"]).lower()
+        if condition.get("isTrue"):
+            return value is True
+        if condition.get("named"):
+            return text(value) is not None
+        return bool(condition.get("unnamed")) and not text(value)
+
+    return any(holds(condition) for condition in declared)
 
 
 def _same_done(turn: dict[str, Any], wire: str, arguments: Any, *outcomes: str) -> dict[str, Any] | None:
@@ -2699,6 +3417,33 @@ CHECK_NOTE = ("[Nota interna, no la escribió la persona: tu respuesta todavía 
               "{facts} Escribe de nuevo tu respuesta a la persona contando sólo lo que muestran los resultados.]")
 CHECK_FACT = "Dice «{said}», pero {fact}."
 CHECK_FACTS = 3
+# VYT1 (sesiones del 17-11, grupo 20; S3·3): an answer told a size of memory that the turn's search never brought; with
+# CHECK_NOTE («cuenta sólo lo que muestran los resultados») it was found three times and went out as told: a figure the
+# model takes for what it knows is, to it, no contradiction of the results. When every finding is such a figure (rule
+# «number», whose fact names it), the note says what to do with it: not given as a datum, taken out or said as not read.
+# Words only, as CHECK_NOTE; nothing is cut out of the answer, and the model writes it.
+NUMBER_NOTE = ("[Nota interna, no la escribió la persona: tu respuesta todavía no se dijo y da cifras que no están en lo "
+               "que leíste. {facts} Una cifra que no leíste no se da como un dato: quítala, o di que no la leíste. Escribe "
+               "de nuevo tu respuesta a la persona con lo demás tal como lo muestran los resultados.]")
+# VYT4 (E4 of VYTE1): NUMBER_NOTE closes «con lo demás tal como lo muestran los resultados», and for a level («sube el volumen
+# 20», 35 → 45, first answer «quedó en 55») the 4B kept the rest of its answer and took from the request what was not done
+# («He subido el volumen en 20 puntos. Ahora está en 45.»: 14 of 30 on the 8282; 0 of 30 closing as CHECK_NOTE does). The same
+# closing for a size (memory's share) cost K1 («el 62,12 % libre» 6 of 10 against 2): the note that closes as CHECK_NOTE is
+# only for a figure told with the word of a level (volumen, brillo… the rule's own) next to a level call's readings, or a
+# level call that failed (the finding's «level»).
+NUMBER_LEVEL_NOTE = ("[Nota interna, no la escribió la persona: tu respuesta todavía no se dijo y da cifras que no están en lo "
+                     "que leíste. {facts} Una cifra que no leíste no se da como un dato: quítala, o di que no la leíste. "
+                     "Escribe de nuevo tu respuesta a la persona contando sólo lo que muestran los resultados.]")
+# EPIC1 (T24b of VIVO7; answer_check rule «place_unseen»): an app_open asked a place for a value and the window read after it
+# holds no trace of it; with CHECK_NOTE («sólo lo que muestran los resultados»), whose «resultados» the 4B read as the
+# search's, «la tienda no muestra resultados con ese nombre» stayed (bench epic1, c1). The note says what was read, in the
+# words of the reading and not of a search, and that what the place has was not seen. Words only, as CHECK_NOTE.
+# I178 (RVAL5 AV1): «ese lugar» and «lo pedido», not «la tienda» and «el juego»: the rule is any app_open with a place and a
+# value, Spotify's results too, where there is neither a store nor a game.
+PLACE_NOTE = ("[Nota interna, no la escribió la persona: tu respuesta todavía no se dijo. {facts} Que ese lugar "
+              "muestre, contenga o no devuelva lo pedido no se leyó: no lo digas, ni lo des por visto. Escríbela de "
+              "nuevo, hablándole de tú a la persona, con lo que sí se leyó (lo que mostró la ventana, lo que devolvieron tus "
+              "otras herramientas) y di que lo que hay allí de eso no se llegó a ver.]")
 # Uso real 2026-11-03 (F4): a decision the model server failed with a 5xx (after its retry) ended the turn mute; the
 # owner asks that BAXY say in one sentence that it could not think the answer (Mind._after_server_error).
 SERVER_ERROR_NOTE = ("[Nota interna, no la escribió la persona: el servidor del modelo falló (HTTP {code}) al pensar tu "
@@ -2708,6 +3453,14 @@ SERVER_ERROR_NOTE = ("[Nota interna, no la escribió la persona: el servidor del
 # The rules of the check that are aids of their own (BAXY_AYUDAS), beside «answer_check» itself.
 # What the check finds of how far a reading reached, or of a limit said with a tool at hand, and no act said done: the only
 # findings an answer may go out with when the turn's time ran out on writing it again (Mind._check_answer).
+class ActAskedEmpty(TimeoutError):
+    """APPB18E (revisión de APPB18D, C2): the answer asked for after ACT_ASK_NOTE came back empty, when every earlier
+    answer of the turn told an act no operation did. It fails as that request out of time does (Mind._act_asked), and
+    decide takes the turn back, so the person's request never stays in the conversation with no answer. No earlier round
+    speaks its answer in hand for it (revisión de APPB18E, G-B: _check_answer lets it go on before SPOKEN_OUT_OF_TIME). For the App it is the decision that did not come,
+    as an empty one already was (no call ran in the turn: it is not asked again)."""
+
+
 SPOKEN_OUT_OF_TIME = ("partial", "named_control", "denial_lookup", "empty_lookup")
 CHECK_RULE_AIDS = {"found": "check_found", "read": "check_read", "denial": "check_denial",
                    "already_open": "check_already_open",
@@ -2716,6 +3469,7 @@ CHECK_RULE_AIDS = {"found": "check_found", "read": "check_read", "denial": "chec
                    "unmatched": "check_grounding", "recognized_number": "check_recognized_number",
                    "unsourced_number": "check_unsourced", "unopened_page": "check_open_page",
                    "denial_lookup": "check_denial", "empty_lookup": "check_empty_lookup",
+                   "place_unseen": "check_place_seen",
                    "weekday_date": "check_weekday_date", "unread_date": "check_weekday_date",
                    "which_way": "check_which_way", "unread_memory": "check_unread_memory",
                    "unbacked_memory": "check_unread_memory", "memory_subject": "check_unread_memory",
@@ -2759,6 +3513,39 @@ OPEN_PAGE_NOTE = ("[Nota interna, no la escribió la persona: tu respuesta todav
 UNDONE_NOTE = ("[Nota interna, no la escribió la persona: tu respuesta todavía no se dijo y cuenta como hecho algo que "
                "ninguna llamada hizo. {facts} Si la persona lo pidió, hazlo ahora con su herramienta y cuenta lo que diga "
                "su resultado; si no, responde de nuevo contando sólo lo que se hizo.]")
+# APPB18B (VIVO47, 1650, Esencial: «abre algo para hacer cuentas» → «Abro la Calculadora para que hagas tus cuentas.» 10 of
+# 10, with CHECK_NOTE found in the three rounds and spoken as it was): an act told as done now (the present, «abro») in a
+# turn where no operation ran. CHECK_NOTE's «no cuadra con los resultados» has no result to read here, and the 4B wrote
+# its answer again letter for letter. The note gives the fact typed: what it said, the act, that no operation ran, and
+# a call of its catalog that would do it (revisión de APPB18B: an example of the kind, «una llamada como app_open», not the one the
+# answer meant: a page told opened is not an app_open); the model's answer goes before it (GUA2). Words only, as
+# CHECK_NOTE: with the tools kept (UNDONE_NOTE, APPB18) the model opened an application nobody named. Banco 9284
+# (APPB18B, e_x_v): told only not to tell it («sin contar que lo haces»), the 4B wrote «Aquí tienes la Calculadora lista
+# para usar.» (6 of 10, as false, unseen by the check); asked to ask whether to do it, 0 of 10, all questions.
+ACT_NOTE = ("[Nota interna, no la escribió la persona: tu respuesta todavía no se dijo. Dice: «{said}», como algo "
+            "que haces ahora. Operaciones de este turno: ninguna; nada de eso se hizo (lo haría {tool}, y no se "
+            "llamó). Ahora no puedes usar herramientas: no lo des por hecho, ni con otras palabras. Pregúntale a la "
+            "persona en una frase corta si quiere que lo hagas.]")
+# APPB18D (revisión de APPB18B, C1 y M4): the same fact when the catalog has no tool of the act's kind (act_operation
+# None): it offers nothing it could not do, it only asks what the person wants.
+ACT_NONE_NOTE = ("[Nota interna, no la escribió la persona: tu respuesta todavía no se dijo. Dice: «{said}», como algo "
+                 "que haces ahora. Operaciones de este turno: ninguna; nada de eso se hizo. Ahora no puedes usar "
+                 "herramientas: no lo des por hecho, ni con otras palabras. Pregúntale a la persona en una frase corta "
+                 "qué quiere.]")
+# APPB18B: the third answer still told it (the 4B wrote the same words the three times): it is not spoken. The model is
+# asked once more, words only, as a doubt is asked (ASK_ONLY): what it answers then is spoken as it is (no loop).
+ACT_ASK_NOTE = ("[Nota interna, no la escribió la persona: tu respuesta todavía no se dijo y vuelve a contar como hecho "
+                "ahora algo que no se hizo: «{said}». En este turno no corrió ninguna operación. " + ASK_ONLY)
+# Aid «check_no_source» (LIM12B, casos 32 y 33 de la fila 24: VIVO23 H-100 «¿qué es Cola Cao?» → «un cereal de arroz y
+# maíz», 0 llamadas, y H-090 en Esencial, las 5 últimas «busca X» de diez sin buscar): an answer in words in a turn where no
+# call ran at all, with web_search among the tools, that writes with a capital a word the person said (LIM12D, _named_back,
+# as unsure_fact). Only that form is read (nothing of the meaning of the person's words or the answer's):
+# the note tells the fact and leaves what was asked to the model, as OPEN_PAGE_NOTE does; the draft goes before it, as the
+# model's own (GUA2), and its tools stay so it may search.
+SOURCE_NOTE = ("[Nota interna, no la escribió la persona: tu respuesta todavía no se dijo. En este turno no se ha consultado "
+               "ninguna fuente: no corrió ninguna herramienta, y lo que dice sale sólo de lo que ya sabías. Haz lo que la "
+               "persona dijo, ni más ni menos: si te pidió buscar algo, o un dato del mundo que no sabes de cierto, búscalo "
+               "con {search} y responde con lo que diga; si no, responde igual.]")
 STATE_NOTE = ("[Nota interna, no la escribió la persona: tu respuesta todavía no se dijo y cuenta cómo está algo del PC "
               "ahora sin que nada lo leyera en este turno. {facts} Míralo con su herramienta antes de responder.]")
 # Aid «check_unread_memory» (MEM1, VIVO12 P1; answer_check rule «unread_memory»): «¿Cuál es mi color favorito?» → «Recuerdo
@@ -2832,6 +3619,8 @@ THEIR_ANSWER_KINDS = {"now": "yes", "no": "no", "later": "other", "maybe": "othe
                       "different": "other", "yours": "other"}
 THEIR_ANSWER_GRAMMAR = "root ::= " + " | ".join(f'"{kind}"' for kind in THEIR_ANSWER_KINDS)
 THEIR_ANSWERS = ("yes", "no", "other")
+# SEG2: what the closed question gives, for a caller that asks to tell it apart from «other», when it could not be read.
+UNREAD_ANSWER = "unread"
 # MOD4: what a closed answer may wrap its word in when no grammar held it to the word alone (Ollama and the APIs take
 # no GBNF: the translator asks them for a JSON schema of the same values when they take one, and «Now.», «"no"» or
 # {"answer": "now"} come back). Only the wrapping goes: the word itself must be one of the values.
@@ -2900,6 +3689,71 @@ NOT_THEIR_YES = json.dumps({"status": "rejected", "error": "not_their_yes",
                             "next": "answer what they said; if it still fits, ask them again in one short sentence "
                                     "whether to do it"}, ensure_ascii=False)
 NOT_THEIR_YES_REFUSED = "no se ejecutó: lo que dijo no es un sí"
+# GUA10 (RVT10 B1; invariant 4, the confirmation is tied to the exact invocation): a waiting press that cannot be undone
+# (the App says so: pendingConfirmation «cannotBeUndone», the kernel's RiskPolicy.CannotBeUndone of that very call) runs
+# on the person's yes only when it reaches that very press. Measured (GUA9, Normal fiel): the 4B chose «No guardar»
+# unasked a turn after the close and asked «¿No guardas el documento de Word?»; «Sí, guárdalo» was read as the yes and
+# the work was lost.
+# GUA10C (RVT18 B1): GUA10 let a bare yes count when BAXY's last words named the label as written. Not enough: asked
+# again after a yes set aside, the 4B said «Entendido, ¿quieres que pulse «Don't Save» para guardar tus cambios?», and
+# «yes» pressed «Don't Save» (med\hc, 1 of 24); the label inside a negation («¿No pulso «No guardar»?»), beside another
+# question («No pulsé «No guardar». ¿Lo guardo?») or beside another button without quotes reads the same by form. A
+# second closed question with the press typed beside the exchange (RVT18's (a)) read 8 of 12 such exchanges as asking for
+# the press (sonda_pulsacion, 4B, 9281). So, by voice, what cannot be undone runs only on their saying its label itself
+# («No guardar», «Don't Save»), read as a yes by the closed question too; a bare yes no longer reaches it. A tap on the
+# card's yes, which shows that very button, is as before. By form only: their words against the label, the quotes and
+# the marks around them folded, the comma inside kept («No, guardar» is not «No guardar»).
+UNNAMED_YES = {
+    "unnamed": "your question did not name «{label}» as written",
+    "others": "your question also named «{other}», another button of the same dialog",
+    "label": "their answer was not «{label}» itself",
+    "button": "their answer is «{other}», another button of the same dialog",
+}
+NOT_NAMED_YES = ("their answer is not a yes to this press: {what}, and a yes counts for it only {how}; {why}. Nothing "
+                 "ran and it still waits")
+# GUA10, measured (descartes queridos HB, 4B): «ciérralo sin guardar» → «Cancelar» held → «¿Lo cierras sin guardar?» →
+# «Sí, dale» pressed «Cancelar» (9 of 24; base 0) and BAXY said «Lo cerré». A button of the application's own dialog the
+# App says is waiting (turn.decide «dialog»: WaitingDialog, typed) decides what becomes of the work too: its yes also
+# needs a question that names it (a yes with more words to «Cancelar» or «Guardar» loses nothing).
+NAMED_YES_WHAT = {"undone": ("it cannot be undone", "when they say «{label}» itself (a yes alone is not enough)"),
+                  "dialog": ("it answers the application's own dialog, which decides what becomes of the work",
+                             "to a question that names «{label}» as written")}
+# Measured (GUA10, held-out HA-04/HA-08): read after the turn's tools closed (the press still waits), «answer what they
+# said» let the 4B say «La alarma está puesta» for the alarm asked beside the yes, with none set (4 of 15). Only the fact
+# and the question.
+NOT_NAMED_YES_NEXT = {
+    "undone": ("nothing else ran with this answer; «{label}» was not pressed and its dialog is still open, waiting; "
+               "if it still fits, ask them again in one short sentence whether to press it"),
+    "dialog": ("nothing else ran with this answer; ask them again in one short sentence that names «{label}» as "
+               "written and says what pressing it does"),
+}
+# SEG9 (VIVO12 s3; banco SEG9, base 6 of 10): «cancela» → «¿Lo cancelas?» → «sí» set aside, and the next above asked for a
+# question «that says what pressing it does» while what the Cancel does was only in DIALOG_NOTE two turns back: «¿Presionas
+# Cancelar para cerrar sin guardar?». The fact (DIALOG_CANCEL's, GUAR2) goes with it, for the Cancel the close's own receipt
+# named (dialog.cancel) of the dialog the App says is waiting in that window.
+NOT_NAMED_YES_CANCEL = "; «{label}» cancels the close"
+# GUA10: the same fact, told with their words in place of the waiting call's usual note (Mind._pending_note), while the
+# turn's tools are still open; what else their words ask is the model's to do as always.
+UNNAMED_YES_NOTE = ("[Espera el sí de la persona: {wire} {shown}. Lo que acaba de decir no vale como sí a esa pulsación: "
+                    "{what} y {why}. No se pulsó nada y sigue esperando; {how}.]")
+UNNAMED_YES_WHAT_ES = {"undone": "no se puede deshacer", "dialog": "contesta al propio cuadro de la aplicación"}
+# GUAR6: facts only. GUA10C had it tell the model to ask the person to say the label; GUAR5 saw the 4B turn that into
+# «debes decir exactamente «Don't Save»» (saying it discards) and into «Guardó el documento y cerró Word».
+UNNAMED_YES_HOW_ES = {"undone": "«{label}» no se pulsó y el cuadro de la aplicación sigue abierto, esperando",
+                      "dialog": "«{label}» no se pulsó y el cuadro de la aplicación sigue abierto, esperando"}
+UNNAMED_YES_ES = {
+    "unnamed": "tu pregunta no nombró «{label}» tal cual",
+    "others": "tu pregunta nombró también «{other}», otro botón del mismo cuadro",
+    "label": "su respuesta no fue «{label}» tal cual",
+    "button": "su respuesta es «{other}», otro botón del mismo cuadro",
+}
+NOT_NAMED_YES_REFUSED = "no se ejecutó: el sí no fue a una pregunta que nombrara «{label}»"
+NOT_LABEL_SAID_REFUSED = "no se ejecutó: la persona no dijo «{label}»"
+# What a label or an answer is made of, by form: the words, with the apostrophe of «Don't» in one shape. RVT18 B2: its
+# own name; as a second _WORDS it took the module's, and _asked_about read «qué es el iPhone 15» as about «15».
+_LABEL_WORDS = re.compile(r"[\w']+")
+# GUA10C: what may wrap their saying a label, and goes before comparing it (CLOSED_WRAPPING's marks).
+_SAID_WRAPPING = " \t\r\n\"'`*«»“”‘’.,;:!?¡¿…"
 # Layer 2 (system_one.py): the model doubted and the decision model read the request otherwise.
 # Pregunta-eco (noche 2026-10-27): 34 of the 65 echoes in the stored runs, 22 of them with the decision model's choice
 # the tool expected; it reads again with its tools as after layer 0 (REREAD_NOTE).
@@ -3282,6 +4136,32 @@ def _model_schema(schema: Any, constants: dict[str, Any] | None = None) -> Any:
     return out
 
 
+def _nulls_back(schema: Any, raw: Any) -> Any:
+    """``schema`` (what _model_schema made of the catalog's ``raw``) with "null" back in the type of each value the
+    catalog lets be null. API1 (review RVAPI, H4-H5): a model by API reads the type as JSON Schema, and without null a
+    required argument the catalog leaves null had no valid value (task.update's due on any change of a task with no
+    date, memory.forget's selector for «forget everything», a plain click's consequence). Only for a server that renders
+    no template (the translator, Mind._no_template): the 4B's llama-server builds its grammar from the list, and the 4B
+    is shown its tools as before. A copy: ``schema`` is not changed."""
+    if not isinstance(schema, dict) or not isinstance(raw, dict):
+        return schema
+    out = dict(schema)
+    kind = raw.get("type")
+    if isinstance(kind, list) and "null" in kind and "type" in schema:
+        kinds = schema["type"] if isinstance(schema["type"], list) else [schema["type"]]
+        if "null" not in kinds:
+            out["type"] = [*kinds, "null"]
+    if isinstance(schema.get("properties"), dict) and isinstance(raw.get("properties"), dict):
+        out["properties"] = {name: _nulls_back(prop, raw["properties"].get(name))
+                             for name, prop in schema["properties"].items()}
+    if isinstance(schema.get("items"), dict):
+        out["items"] = _nulls_back(schema["items"], raw.get("items"))
+    for key in ("anyOf", "oneOf"):
+        if isinstance(schema.get(key), list) and isinstance(raw.get(key), list) and len(schema[key]) == len(raw[key]):
+            out[key] = [_nulls_back(item, given) for item, given in zip(schema[key], raw[key])]
+    return out
+
+
 def _as_written(messages: list[dict[str, Any]], nulls: bool = True) -> list[dict[str, Any]]:
     """Aid «calls_as_written» (w6-lat, 2026-10-23): the conversation's calls with each boolean argument as the model
     writes it. Under the call grammar llama-server makes from the tools' schemas the model writes «true» / «false»
@@ -3337,6 +4217,12 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
+def _shown_privately(finding: dict) -> dict:
+    """A private turn's row keeps a finding's rule and fact, never what was said. VYT2 (RVT15 A2.3): a fact that begins
+    with the answer's own figure («8 GB» no está en los resultados…, VYT1) keeps the rest of it, not the figure."""
+    return {"rule": finding["rule"], "fact": re.sub(r"^«[^»]*»", "«…»", str(finding["fact"]))}
+
+
 class Mind:
     # Al máximo 9.4: the voice's look-ahead (Speech.foresee), given the last answer's text as it is written; None: the
     # last answer is not streamed.
@@ -3356,6 +4242,10 @@ class Mind:
         self.system = SYSTEM  # the person's system text: with the last catalog's groups (CAN_DO_AREAS)
         self.names: list[str] = []  # the installed applications and games of the last catalog.configure
         self.heard: list[str] = []  # the names the ear is biased towards (configure)
+        # CALC4: the last catalog.configure brought no verified list of installed applications (a read that failed, or
+        # none): what is installed is not known, and «said_app» judges every app_open by the words (Mind._unsaid_app).
+        # Before any catalog.configure nothing is known of it either way, and nothing changes.
+        self.apps_unverified = False
         self.wire_to_op: dict[str, str] = {}
         # Settings → Tools: the operations the person's profile keeps off, by the wire name each has with every tool; a
         # call the model makes to one anyway goes to the App by its operation, which refuses it as off (ToolProfile).
@@ -3365,6 +4255,9 @@ class Mind:
         self._shown: tuple[list[str], list[str]] = ([], [])  # the installed applications and games a tool's text lists
         self.risk: dict[str, str] = {}  # each tool's risk as the App sent it, by wire name (layer 2 «corrige»)
         self.effects: dict[str, list[str]] = {}  # each tool's effects as the App sent them (al máximo 5.1), by wire name
+        # REPE1: whether making each tool's call again adds another effect, as the App sent it («addsOnRepeat»: true,
+        # false or its conditions), by wire name; a tool the catalog said nothing of is not in it (_effect_done).
+        self.adds: dict[str, Any] = {}
         # P2.41: the modes in which the kernel asks the person before each tool runs, whatever its arguments («normal»,
         # «bypass»: RiskPolicy.Evaluate, as the App sent them), by wire name (_unasked); None: the catalog did not say.
         self.confirms: dict[str, list[str] | None] = {}
@@ -3373,6 +4266,12 @@ class Mind:
         self._opened_places = ""  # the places of what a turn opened, for the next turn (opened_places_note)
         self.conversation: list[dict[str, Any]] = []
         self.trimmed_turns = 0
+        # PRIV2: the words memory gave in this session, folded, for the privacy guards to compare (_keep_recalled), and
+        # the names among them (_recalled_sent).
+        self._recalled: set[str] = set()
+        self._recalled_names: set[str] = set()
+        # PRIV5 (RVS43 A2): the tool the App holds for a memory name, whose answer says what it was to (_their_answer_to).
+        self._recalled_waits: str | None = None
         # The tools and the system prompt in tokens, as the server counted them at warm-up (0 before it).
         self.prefix_tokens = 0
         self._tokens: dict[str, int] = {}  # each turn's text in the conversation and its tokens (_turn_sizes)
@@ -3406,6 +4305,7 @@ class Mind:
         # the scalar fields of their result (its state, name, bytes, next): the conversation leaves their bodies out
         # once it is trimmed (uso real 03-11: context_shrunk, then «Ya está instalado» over a result that read «queued»).
         self._states: list[dict[str, Any]] = []
+        self._card_now = ""  # PERF1: the profile that runs and the one chosen, while a start stands in (card_profile_now)
         # Review 2026-10-22: the voice thread logs here too (voice.speak, __main__.py): one row at a time.
         self._log_lock = threading.Lock()
         # A person's turn or a heartbeat reached the model in this process: the slot holds more than the prefix, and
@@ -3417,6 +4317,11 @@ class Mind:
         self._prefill_rounds = 0  # of this history (PREFILL_ROUNDS)
         # MOD3: how this model writes a call, read from its template at the warm-up (_read_call_format).
         self.call_format: formats.CallFormat | None = formats.CALIBRATED
+        # CLI3: the server renders no template (a translator to an API or to Ollama, call_format.NoTemplate): its calls go
+        # as the model wrote them. Never set by a status of the factory's llama-server (review RVT4, C1).
+        self._no_template = False
+        # API1: each tool's arguments as the catalog sent them, by wire name, for _nulls_back.
+        self._catalog_schemas: dict[str, Any] = {}
         self._notice_budget = NOTICE_SECONDS  # what a notice may take on this machine (_next)
         # Uso 104 (F41, a greeting at 9.2 s with its decision at 1.1 s and nothing in the trace for the rest): when the
         # request being answered reached the mind's reader, set by the loop; its turn.decide row says how long it took to
@@ -3554,6 +4459,9 @@ class Mind:
                 schema["properties"][argument]["description"] = wires.cite(
                     meaning.replace("{app_places}", APP_PLACES_TEXT))
         wire = wires.name(name)
+        self._catalog_schemas[wire] = raw if isinstance(raw, dict) and name != "baxy.routines" else {}
+        if self._no_template:  # a tool built after the warm-up (tool_on, a new catalog) for the translator
+            schema = _nulls_back(schema, self._catalog_schemas[wire])
         tool = {"type": "function", "function": {"name": wire, "description": description, "parameters": schema}}
         return wire, tool, constants
 
@@ -3588,6 +4496,8 @@ class Mind:
         self.withheld.pop(wire, None)
         self.wire_to_op[wire] = name
         self.risk[wire], self.effects[wire], self.confirms[wire] = self._weighed(capability)
+        if "addsOnRepeat" in capability:
+            self.adds[wire] = capability["addsOnRepeat"]
         if constants:
             self.constants[name] = constants
         if self.prefix_tokens:
@@ -3597,6 +4507,7 @@ class Mind:
 
     def configure(self, message: dict[str, Any]) -> int:
         self.use_language(message.get("lang"))
+        self._catalog_schemas = {}  # API1: only this catalog's (review RVAPI2 A4)
         capabilities = list(message.get("capabilities") or [])
         # The person's own texts (Ajustes → Comportamiento) are the person's: the benches take the catalog kept here
         # from one machine to another, so it is kept without them and measures the factory texts.
@@ -3610,6 +4521,10 @@ class Mind:
             pass
         apps = [str(n) for n in ((message.get("applicationCatalog") or {}).get("names") or [])
                 if str(n).strip() and not _NOT_AN_APP.search(_fold(str(n)))]
+        # CALC4 (LECTOR_CALC2 §3): only a read the core verified says what is installed (ApplicationCatalogSnapshot.
+        # Verified, which the App always sends); one that failed comes as verified false and names [], and a later
+        # verified one configures again.
+        self.apps_unverified = (message.get("applicationCatalog") or {}).get("verified") is not True or not apps
         games = sorted({f'{e.get("name")} (appId {e.get("appId")}, {e.get("provider")})'
                         for e in ((message.get("gameCatalog") or {}).get("entries") or [])
                         if isinstance(e, dict) and e.get("name")})
@@ -3620,6 +4535,7 @@ class Mind:
         # «ear_known_names»); self.names stays the installed ones, as «unopened_app» reads them.
         self.heard = list(dict.fromkeys(self.names + (KNOWN_APPLICATIONS if _aid_on("ear_known_names") else [])))
         tools, wire_to_op, risk, effects, confirms = [ASK_USER, CONFIRM, CALCULATE], {}, {}, {}, {}
+        adds: dict[str, Any] = {}
         # PC-C72: no wire name is a proper prefix of another one (audio_volume ⊂ audio_volume_adjust made the 4B go on
         # writing the long one); the descriptions cite the names as they are shown.
         # Settings → Tools: the names withheld count too, so every tool keeps the wire name it has with them all.
@@ -3644,6 +4560,8 @@ class Mind:
             if constants:
                 constants_of[name] = constants
             risk[wire], effects[wire], confirms[wire] = self._weighed(cap)
+            if "addsOnRepeat" in cap:
+                adds[wire] = cap["addsOnRepeat"]
         # VIVO1 F8 (09-11): each withheld tool is shown as a stub, its title and that it is off, with no arguments, so a
         # request for it reaches its call and the App's refusal says it is off (NativeTurnLoop.Refused).
         # One the App names without a title has no stub (operation-labels «ficha»: false).
@@ -3667,6 +4585,8 @@ class Mind:
                 tools.append(tool)
                 wire_to_op[wire] = name
                 risk[wire], effects[wire], confirms[wire] = self._weighed(held_whole[name])
+                if "addsOnRepeat" in held_whole[name]:
+                    adds[wire] = held_whole[name]["addsOnRepeat"]
                 if constants:
                     constants_of[name] = constants
             elif name and title and name not in wire_to_op.values():
@@ -3675,6 +4595,7 @@ class Mind:
                     "name": wires.name(name), "description": f"{title}. {stub}",
                     "parameters": {"type": "object", "properties": {}}}})
         self.tools, self.wire_to_op, self.risk, self.effects, self.confirms = tools, wire_to_op, risk, effects, confirms
+        self.adds = adds
         self.wires, self._stubs = wires, stubs
         self.withheld = {wires.name(op): op for op in withheld if op not in wire_to_op.values()}
         if absent := [wire_to_op[wire] for wire, modes in confirms.items() if modes is None]:
@@ -3684,6 +4605,7 @@ class Mind:
         # The person's texts in their fixed places (behavior.py): with the factory's this is the text written before.
         # MEM4: the switch the App read, for the check's rule «memory_off_empty» (only an «off» said: none said, unknown).
         self._switch_off = message.get("memoryOff") is True
+        self._card_now = card_profile_now(message.get("cardProfile"))
         # MEM8: on, as the App read it, beside a memory call held whole (REM7: the field comes only then).
         self._switch_on = message.get("memoryOff") is False
         self.system = (behavior.head(chosen) + RULES + (CAN_DO_AREAS.format(areas="; ".join(areas)) if areas else "")
@@ -3739,8 +4661,10 @@ class Mind:
         opens one: the opening's first piece when it is one token of its vocabulary (Qwen3.5's «<tool_call>»), which is
         never sampled where no call may be written (logit_bias). With no such token nothing is forbidden there, and a
         call written as text is read by its form (_next). A server that renders no template (the translator to Ollama or
-        an API) keeps the format it had. A format other than the one the mind was measured with, or none, is said in the
-        trace («warm.format») with what it leaves off; the start goes on."""
+        an API) keeps the format it had, and its calls go back as the model wrote them (CLI3); a server that refused a
+        probe (an HTTP status) keeps it too, with the aid as it was (RVT4, C1): both are said in the trace
+        («warm.format_unread»). A format other than the one the mind was measured with, or none, is said in the trace
+        («warm.format») with what it leaves off; the start goes on."""
         started = time.perf_counter()
         render = getattr(self.server, "render", None)
         # MODX2 (MOD2: Ministral-3-8B, 500 «conversation roles must alternate» on every turn): a template that wants the
@@ -3756,10 +4680,18 @@ class Mind:
         if self.card.decide or self.card.thinking_budget or self.card.doubt is not None:
             self._log("warm.card", started, None, card=self.card.name, decide=self.card.decide,
                       thinking_budget=self.card.thinking_budget, doubt=self.card.doubt)
+        self._no_template = False
         try:
             fmt = formats.derive(render) if render is not None else formats.CALIBRATED
-        except formats.Unrendered:
+        except formats.Unrendered as unread:
             fmt = formats.CALIBRATED
+            self._no_template = isinstance(unread, formats.NoTemplate)
+            self._log("warm.format_unread", started, None, status=unread.status,
+                      calls_as_written=not self._no_template)
+        if self._no_template:  # API1: the translator's model reads the types as JSON Schema (_nulls_back)
+            self.tools = [{**tool, "function": {**tool["function"], "parameters": _nulls_back(
+                tool["function"]["parameters"], self._catalog_schemas.get(tool["function"]["name"]))}}
+                if "parameters" in tool["function"] else tool for tool in self.tools]
         self.call_format = fmt
         if hasattr(self.server, "call_format"):
             self.server.call_format = fmt
@@ -3816,23 +4748,38 @@ class Mind:
                   written=written)
         return phrase if usable else ""
 
-    def title_of(self, conversation: list[Any]) -> str:
+    def title_of(self, conversation: list[Any], open_now: bool = False) -> str:
         """The model's name for a conversation that closed (TITLE_ASK), from the conversation as export_session gave it:
         the session's own messages rendered as the slot holds them, the ask after them, greedy and typed (TITLE_SCHEMA).
         Empty, and the model not asked, when the person never asked anything in it; empty too when what it wrote is not
         the schema, was cut, or goes past TITLE_ACCEPTED_WORDS. The name is never written to the trace: it is made of the
-        conversation's words, and a private turn keeps them out of it."""
-        conv = [m for m in conversation if isinstance(m, dict) and m.get("role") in {"user", "assistant", "tool"}]
-        said = " ".join(str(m.get("content") or "") for m in conv if m.get("role") == "user"
-                        and not str(m.get("content") or "").startswith("["))
+        conversation's words, and a private turn keeps them out of it. ``open_now`` (VISTA1): the conversation is still
+        open, so the ask leaves it empty when the person has not said yet what it is about."""
+        return self.title_asked(conversation, open_now)[0]
+
+    def title_asked(self, conversation: list[Any], open_now: bool = False) -> tuple[str, bool]:
+        """title_of, and whether the model answered the ask (VISTA3, RVL29 A2): the schema came back with hay_tema (or, for
+        a closed conversation, with its title). A conversation too early to be named (TITLE_OPEN_FROM_TURN), an ask that
+        gave way to a request, that failed or that never reached a model is not an answer: the App does not count it."""
+        conv = self._without_memory_calls([m for m in conversation if isinstance(m, dict)
+                                           and m.get("role") in {"user", "assistant", "tool"}])
+        spoken = [str(m.get("content") or "") for m in conv if m.get("role") == "user"
+                  and not str(m.get("content") or "").startswith("[")]
+        said = " ".join(spoken)
         if not said.strip():
-            return ""
-        ask = TITLE_ASK_EN if language_id.said_in(said, "es") == "en" else TITLE_ASK
+            return "", False
+        if open_now and sum(1 for words in spoken if words.strip()) < TITLE_OPEN_FROM_TURN:
+            # VISTA3 (RVL29 A1): after the first turn the 4B can take for the subject what only BAXY said («No, déjalo.» →
+            # «Confirmación pendiente»); from the second the person has spoken twice. By form: nothing is asked before.
+            return "", False
+        english = language_id.said_in(said, "es") == "en"
+        ask = (TITLE_ASK_OPEN_EN if english else TITLE_ASK_OPEN) if open_now else (TITLE_ASK_EN if english else TITLE_ASK)
         body = {"messages": [{"role": "system", "content": self._system()}, *self._history(conv),
                              {"role": "user", "content": ask}],
                 "tools": self.tools, "tool_choice": "none", "max_tokens": TITLE_WRITTEN, "temperature": 0.0,
                 "seed": self.seed, "chat_template_kwargs": {"enable_thinking": False},
-                "response_format": {"type": "json_schema", "json_schema": {"name": "titulo", "schema": TITLE_SCHEMA}}}
+                "response_format": {"type": "json_schema", "json_schema": {
+                    "name": "titulo", "schema": TITLE_SCHEMA_OPEN if open_now else TITLE_SCHEMA}}}
         started = time.perf_counter()
         try:
             # Nobody waits for a name: it ends as soon as a request does (LlmServer._aside; revisión total, M5).
@@ -3841,7 +4788,13 @@ class Mind:
             named = json.loads(str(choice["message"].get("content") or ""))
         except Exception as error:  # noqa: BLE001 - no name: the App keeps the conversation's first sentence and its date
             self._log("session.title", started, None, named=False, gave_way=isinstance(error, Yielded))
-            return ""
+            return "", False
+        answered = isinstance(named, dict) and (named.get("hay_tema") in (True, False) if open_now else "titulo" in named)
+        if open_now and not (isinstance(named, dict) and named.get("hay_tema") is True):
+            # no subject yet (or not the schema): no name, and the App asks again after the next turn
+            self._log("session.title", started, reply, named=False, words=0, cut=choice.get("finish_reason") == "length",
+                      subject=False)
+            return "", answered
         title = named.get("titulo") if isinstance(named, dict) else None
         title = " ".join(str(title).strip().strip("«»\"'“”").split()) if isinstance(title, str) else ""
         usable = (bool(title) and choice.get("finish_reason") != "length" and "\n" not in str(named.get("titulo"))
@@ -3849,7 +4802,30 @@ class Mind:
         # how long it was, never what it said: a name past the limit is told from one that was not the schema
         self._log("session.title", started, reply, named=usable, words=len(title.split()),
                   cut=choice.get("finish_reason") == "length")
-        return title if usable else ""
+        return (title if usable else ""), answered
+
+    def _without_memory_calls(self, conv: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """VISTA3 (RVL29 N1): the conversation a name is made from, without the memory.* calls and what they returned: the
+        trace keeps those turns private (the operation's name, as everywhere here), and a name written after what memory
+        gave could quote it, to be kept with the conversation and shown in the history after every turn. An assistant
+        message left with no call and no words goes too."""
+        private = {c["id"] for m in conv for c in m.get("tool_calls") or []
+                   if self.wire_to_op.get(c["function"]["name"], "").startswith("memory.")}
+        if not private:
+            return conv
+        kept: list[dict[str, Any]] = []
+        for message in conv:
+            if message.get("role") == "tool" and message.get("tool_call_id") in private:
+                continue
+            calls = message.get("tool_calls")
+            if calls and any(c["id"] in private for c in calls):
+                rest = [c for c in calls if c["id"] not in private]
+                message = {key: value for key, value in message.items() if key != "tool_calls"} | (
+                    {"tool_calls": rest} if rest else {})
+                if not rest and not str(message.get("content") or "").strip():
+                    continue
+            kept.append(message)
+        return kept
 
     @property
     def notices_are_slow(self) -> bool:
@@ -3873,9 +4849,14 @@ class Mind:
         """The conversation as a request sends it: every request and the prefill render it alike (aid
         «calls_as_written»), or the prefill's text would not be the next prompt's start. MOD3: only for a template that
         writes a call's boolean as Python's «True» (call_format.CallFormat.bools_as_text, Qwen3.5's «| string»), or its
-        null as «None» (DIAX2, nulls_as_text); any other writes it as it came."""
+        null as «None» (DIAX2, nulls_as_text); any other writes it as it came. CLI3: a server that renders no template
+        (the translator to an API or to Ollama, call_format.NoTemplate) keeps the 4B's format but gets the calls as the
+        model wrote them: there a null given as the text «null» is the text "null" of a tool_use, and the model by API
+        wrote it so in the clicks after it (16 of 16 refused on the new machine of 18-11, after the switch from the 4B).
+        The factory's llama-server keeps the aid even when it refused a probe of the format (RVT4, C1)."""
         fmt = self.call_format
-        on = _aid_on("calls_as_written") and fmt is not None and (fmt.bools_as_text or fmt.nulls_as_text)
+        on = (_aid_on("calls_as_written") and fmt is not None and not self._no_template
+              and (fmt.bools_as_text or fmt.nulls_as_text))
         return _as_written(conv, nulls=fmt.nulls_as_text) if on and fmt is not None else conv
 
     def _sampling(self) -> dict[str, float]:
@@ -3981,9 +4962,15 @@ class Mind:
         if self._ran:
             last = "" if len(self._ran) == self._ran_count else _t(", las {0} últimas").format(len(self._ran))
             ran += f"{last} ({' / '.join(self._ran_told(self._captures_kept))})"
+        # PERF1: and, while a start stands in for the person's tool profile, which runs (card_profile_now). PERF3 (RVS15
+        # A-e): while no clock still in the conversation says it (+82 tokens each turn that stayed in the history); nothing
+        # above is written again, and once the trim takes it the next clock says it.
+        card = self._card_now if self._card_now and not any(
+            message["role"] == "user" and str(message.get("content") or "").startswith(CLOCK_MARK)
+            and str(message.get("content") or "").endswith(self._card_now + "]") for message in self.conversation) else ""
         return (_t("{0} {1}; los campos que terminan en Utc van en UTC; turno nuevo: aún no se ejecutó ninguna "
-                   "herramienta en este turno{2}; llamadas a herramientas en esta sesión: {3}]").format(
-            CLOCK_MARK, self._clock_time(), STALE_TURNS if self._ran_count else '', ran))
+                   "herramienta en este turno{2}; llamadas a herramientas en esta sesión: {3}{4}]").format(
+            CLOCK_MARK, self._clock_time(), STALE_TURNS if self._ran_count else '', ran, card))
 
     @staticmethod
     def _clock_time() -> str:
@@ -4045,9 +5032,14 @@ class Mind:
         self._last_completed = None
         self._states = []
         self._memory_was_off = False
+        # SEG9: the window and the Cancel (dialog.cancel) of the dialog the last close's result told (DIALOG_NOTE), or None.
+        # SEG12 (RVS6 A-3): with that dialog's buttons; None once it was pressed or the App says no dialog waits.
+        self._close_cancel: tuple[str, str, tuple[str, ...]] | None = None
         self._guide = None
         self._guide_mark, self._guide_unsaved = None, None
         self._heard_last = ""
+        self._recalled, self._recalled_names = set(), set()
+        self._recalled_waits = None
         self.conversation = [{"role": m["role"], "content": m["content"]} for m in history or []
                              if m.get("role") in {"user", "assistant"} and str(m.get("content") or "").strip()]
 
@@ -4062,6 +5054,12 @@ class Mind:
             state["calls"] = [list(call) for call in self._calls]
         if harness_language.current() != harness_language.SPANISH:
             state["lang"] = harness_language.current()  # ING5: a session kept before the setting is a Spanish one
+        if self._recalled:
+            # PRIV3 (RVS39 A3): the names memory gave, folded, with the session the App keeps on this PC beside the memory
+            # results its conversation shows, and gone with it: taken up, a body left out or a turn cut before it was
+            # kept is still memory's. Never in the conversation the model reads, the trace or the session's title.
+            # PRIV4 (RVS41 A4): only the names the guard compares (_recalled_sent), never every word memory gave.
+            state["recalled"] = {"names": sorted(self._recalled_names)}
         return json.loads(json.dumps([*self.conversation, state], ensure_ascii=False))
 
     def load_session(self, conversation: list[Any]) -> None:
@@ -4102,6 +5100,11 @@ class Mind:
         self._calls = (list(dict.fromkeys((str(c[0]), c[1], c[2]) for c in calls)) if isinstance(calls, list) and all(
             isinstance(c, list) and len(c) == 3 and isinstance(c[1], bool) and isinstance(c[2], bool) for c in calls)
             else None if any(m.get("tool_calls") for m in self.conversation) else [])
+        recalled = state.get("recalled")
+        if isinstance(recalled, dict):
+            self._recalled_names = {str(name) for name in recalled.get("names") or []}
+            self._recalled = set(self._recalled_names)
+        self._keep_recalled(self.conversation, taken_up=not isinstance(recalled, dict))
         self._trim()
 
     def _current_names(self, message: dict[str, Any]) -> dict[str, Any]:
@@ -4183,6 +5186,35 @@ class Mind:
         windows = [window for window in windows if window]
         return "\n" + NAMED_NOTE.format(windows=", ".join(windows)) if windows else ""
 
+    def _dialog_press(self, words: str) -> str:
+        """How the dialog's buttons are pressed (``words`` with the click's call), only when the profile has the click."""
+        if "input.visible.click" not in self.wire_to_op.values():
+            return ""
+        return words.format(click=self.wires.name("input.visible.click"))
+
+    def _dialog_told(self, state: Any) -> str:
+        """DIALOG_NOTE for a dialog a close's result says is waiting (close_dialog.Waiting), or nothing; with the call that
+        presses its buttons only when the profile has it."""
+        if state is None:
+            return ""
+        self._close_cancel = ((state.window, state.cancel, state.buttons) if state.cancel in state.buttons and state.cancel
+                              else None)
+        # GUA10 (RVT10 A3): its buttons may not have been read; the note says so, and tells no call to press them.
+        buttons = ", ".join(f"«{b}»" for b in state.buttons) or DIALOG_BUTTONS_UNREAD
+        press = self._dialog_press(DIALOG_PRESS) if state.buttons else ""
+        undone = "".join(DIALOG_UNDONE.format(undone=b) for b in state.undone)
+        cancel = DIALOG_CANCEL.format(cancel=state.cancel) if state.cancel in state.buttons else ""
+        window = DIALOG_WINDOW_CLOSED.format(app=state.app) if state.app else DIALOG_WINDOW_WAITING
+        return "\n" + DIALOG_NOTE.format(window=window, buttons=buttons, press=press, undone=undone, cancel=cancel)
+
+    def _cancel_told(self, turn: dict[str, Any], label: str, what: str) -> str:
+        """SEG9: NOT_NAMED_YES_CANCEL when the held button is the Cancel the last close's result named of the dialog the App
+        says is waiting (turn «dialog»: SEG12, RVS6 A-3, that same window with that dialog's buttons); nothing otherwise."""
+        told, dialog = self._close_cancel, turn.get("dialog")
+        if what != "dialog" or told is None or dialog is None or told != (dialog.window, label, dialog.buttons):
+            return ""
+        return NOT_NAMED_YES_CANCEL.format(label=label)
+
     def _ringing_note(self, ringing: list[dict[str, Any]] | None, asked: bool = False) -> str:
         """What rings now in the App (ALR1), as the turn's note, or nothing. ``asked``: BAXY's last words were a question."""
         rings = self._rings_told(ringing)
@@ -4211,10 +5243,16 @@ class Mind:
     def decide(self, request_id: Any, text: str, pending: dict[str, Any] | None = None,
                unsure: list[tuple[str, float]] | None = None, front: dict[str, Any] | None = None,
                named: list[dict[str, Any]] | None = None,
-               ringing: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+               ringing: list[dict[str, Any]] | None = None, dialog: dict[str, Any] | None = None) -> dict[str, Any]:
         """``unsure``: the words of a spoken request the ear was not sure of (voice.Voice.unsure). ``front``: the window
         in front of the person when they spoke, as the App read it (title, process), or None. ``named``: the open windows
-        their words name. ``ringing``: the alarms and reminders ringing now in the App (id, kind, title, clock)."""
+        their words name. ``ringing``: the alarms and reminders ringing now in the App (id, kind, title, clock).
+        ``dialog``: GUA6, the dialog a close left waiting that the App checked is still there (window, appId, buttons),
+        or None."""
+        from .close_dialog import told_dialog
+        if told_dialog(dialog) is None:
+            # SEG12 (RVS6 A-3): no dialog waits now (answered by hand, or gone): a later one is not the close's.
+            self._close_cancel = None
         # F50: whether the ear's note was told, in the trace; a row without it had no word under voice.UNSURE_P. Its words
         # are the person's: only how sure the ear was.
         self._ear_unsure = [round(p, 3) for _, p in unsure or []]
@@ -4231,6 +5269,10 @@ class Mind:
             # says with these words, not what waited when the turn began: a confirmation dropped or expired since then
             # was approved with the answer to the question (the old file, after «sí pero el otro» → «¿cuál?» → «el
             # informe»), and one asked since then got nothing_pending.
+            # APPB18E (revisión de APPB18E, G-A): the turn as it was, so a failed answer takes back its marks too: with
+            # act_asked left set, the next answer went past ACT_NOTE's chain and the act told with no call was spoken.
+            before = {key: list(value) if isinstance(value, list) else value
+                      for key, value in turn.items() if key != "conv"}
             asked, after, said = turn.pop("asked"), turn.pop("after_asked", []), turn["text"]
             was = {"pending": turn.get("pending"), "ended": turn.get("ended"), "said": turn.get("said", said),
                    "asked_question": turn.pop("asked_question", ""), "offer": turn.pop("offer", "")}
@@ -4247,16 +5289,20 @@ class Mind:
                       "content": text + self._pending_note(pending) + answered + self._unsure_note(unsure or [])
                       + self._ringing_note(ringing)}
             turn["conv"].append(answer)
+            turn["dialog"], turn["dialog_press"] = told_dialog(dialog), self._dialog_press(DIALOG_CLOSE_AGAIN_PRESS)
             for later in after:
                 turn["conv"].append({"role": "tool", "tool_call_id": later, "content": NOT_RUN})
             turn["text"], turn["answering"], turn["pending"] = text, True, self._waits(pending)
             turn["confirming"] = self._confirming(pending)
             turn["ended"], turn["pending_op"] = self._ended(pending), self._pending_op(pending)
+            turn["held_call"] = pending if self._waits(pending) else None
             try:
                 return self._decide_answering(request_id, turn, offer)
             except Exception:
                 self._take_back(turn["conv"], answer)
-                turn.update(asked=asked, after_asked=after, text=said, **was)
+                for key in [key for key in turn if key != "conv" and key not in before]:
+                    del turn[key]
+                turn.update(before)
                 raise
         self._close_open_calls()
         self._age_bodies()
@@ -4274,11 +5320,14 @@ class Mind:
         # RUT9 (REV9 H4): GUIDE_SILENCE_S counts from the last answer that answered (_guide_answered), and words that
         # are another request (Guide.leaves) leave it unsaved: they are this turn, and the model reads that it was not
         # saved (routine_guide.LEFT_NOTE) to say so.
+        # F11B (VIVO32): a call whose question already ended (the App's «dropped» or «expired», told once with these
+        # words) waits for nothing: the guide's line left it behind, and the words still answer the guide.
+        waits = self._waits(pending)
         left = ""
         taken: tuple[Any, ...] | None = None
-        if self._guide is not None and (pending or doubts or not own
+        if self._guide is not None and (waits or doubts or not own
                                         or time.monotonic() - self._guide_at > GUIDE_SILENCE_S):
-            left = "" if pending or doubts or not own else routine_guide.SILENT_NOTE
+            left = "" if waits or doubts or not own else routine_guide.SILENT_NOTE
             dropped = self._guide.dropped()
             self._guide = None
             if left:
@@ -4335,7 +5384,7 @@ class Mind:
                 and ordered.action in ("delete", "disable", "enable")
                 and routine_guide.find(ordered.name, self.routines) is None
                 and not routine_guide.answering(ordered.name, self.routines)):
-            ordered = self._clock_named(ordered)
+            ordered = self._days_named(ordered) or self._clock_named(ordered)
         if ordered is not None and ordered.name and ordered.action == "delete" and self.routines:
             # REM2 (REV13 B-1), INT33F: the name goes to RoutinesHandler as said, which acts on a routine's own name,
             # phrase or clock and on nothing else (a name it does not find is routine_not_found: nothing is done). A
@@ -4383,6 +5432,7 @@ class Mind:
         try:
             self._trim()
             if _aid_on("clock_omitted"):
+                clock["content"] = ""  # PERF3: not a clock that already says the profile's line (_clock)
                 clock["content"] = self._clock()  # the bodies as the trim left them
             # Review 2026-10-22: a text that alone does not fit beside the prefix (a pasted log) failed the turn whole
             # and wordless, as only earlier turns can be trimmed: it keeps its start, halved until it fits, and the cut
@@ -4397,11 +5447,13 @@ class Mind:
                           "pending": self._waits(pending), "ended": self._ended(pending), "answering": bool(doubts),
                           "answering_other": any(DOUBT_OTHER_ASKED in note for note in doubts),
                           "confirming": self._confirming(pending), "pending_op": self._pending_op(pending),
+                          "held_call": pending if self._waits(pending) else None,
                           "agreement": bool(self._waits(pending) and pending.get("agreement")),  # type: ignore[union-attr]
-                          "front": self._front_window(front), "in_front": front or {},
+                          "front": self._front_window(front), "in_front": front or {}, "named_windows": named or [],
                           "ringing": self._rings_told(ringing), "alone": clock if order is not None else None,
                           "asked_words": str(last.get("content") or "") if asked else "",
-                          "ring_ids": self._ring_ids(ringing), "asked_while": was_ringing, "began": clock}
+                          "ring_ids": self._ring_ids(ringing), "asked_while": was_ringing, "began": clock,
+                          "dialog": told_dialog(dialog), "dialog_press": self._dialog_press(DIALOG_CLOSE_AGAIN_PRESS)}
             # ALR4 (owner's exception, ring_answer): with something ringing and nothing of BAXY waiting for these words
             # (a «sí» or one that just went unanswered, its doubt's question), and no word the ear was unsure of, a short
             # acknowledgement answers what rings before the model is asked. ALR5 (M1, REV_MENTE): nor after a question in
@@ -4486,10 +5538,25 @@ class Mind:
         as their answer (theirYes on its step, NativeTurnLoop.TakesTheOffer)."""
         turn.pop("their_answer", None)
         turn.pop("their_yes", None)
+        turn.pop("unnamed_yes", None)
         if turn.get("pending") and turn.get("confirming"):
             started = time.perf_counter()
             # AUT2: an update held for a new agreement: accept is their yes; read and open go to the App as their answer.
-            answer = self._agreement_answer(turn) if turn.get("agreement") else self._their_answer(turn, turn.get("pending_op"))
+            answer = (self._agreement_answer(turn) if turn.get("agreement")
+                      else "yes" if self._label_said(turn, started)
+                      else self._their_answer(turn, turn.get("pending_op"), unread=UNREAD_ANSWER))
+            # SEG2 (RVS1 B-1): a label of one word said as it is, which the closed question read as neither a yes nor a no.
+            answer = ("yes" if answer == "other" and self._label_said(turn, started, read=True)
+                      else "other" if answer == UNREAD_ANSWER else answer)
+            unnamed = self._yes_unnamed(turn) if answer == "yes" else None
+            if unnamed is not None:
+                # GUA10: a yes that does not reach this press (UNNAMED_YES) is the model's turn as any other words: its
+                # own confirm_pending yes reads why (NOT_NAMED_YES) and nothing runs.
+                turn["unnamed_yes"], answer = unnamed, "other"
+                self._tell_unnamed(turn, *unnamed)
+                self._log("turn.yes_unnamed", started, None, text=None if turn.get("private") else turn["text"],
+                          kind="yes_unnamed", label=unnamed[0], why=unnamed[1], operation=turn.get("pending_op"),
+                          arguments=None, content=None)
             turn["their_answer"] = answer
             if answer in ("yes", "read", "open"):
                 call = {"id": self._new_id("call"), "wire": CONFIRM["function"]["name"], "arguments": {"answer": answer}}
@@ -4504,6 +5571,137 @@ class Mind:
         elif offer and self._their_answer(turn, "memory.enable") == "yes":
             turn["their_yes"] = "memory.enable"
         return self._next(request_id, "turn.decide", turn)
+
+    @staticmethod
+    def _yes_unnamed(turn: dict[str, Any]) -> tuple[str, str, str, str] | None:
+        """GUA10: why the person's yes, as the closed question read it, does not reach the waiting press: (its label,
+        UNNAMED_YES's kind, the other button named, NAMED_YES_WHAT's kind); None when it does. Only for a press that
+        cannot be undone (the App's «cannotBeUndone») or a button of the application's dialog the App says is waiting
+        (turn «dialog»); any other waiting call, or one with no label (a key with nothing under it), is read as before.
+        By form: their words are not, word for word, another button of the waiting dialog (GUA10C, RVT18 B1 b); what
+        cannot be undone runs only on their saying its label itself (GUA10C, UNNAMED_YES's comment); any other button of
+        the dialog, on a yes to BAXY's last words that name its label as written, with its capitals, bounded (not inside a
+        longer word), and no other button of the dialog between quotes."""
+        press = Mind._held_press(turn)
+        if press is None:
+            return None
+        label, what, buttons = press
+        named = _LABEL_WORDS.findall(Mind._fold_quotes(label))
+        said = str(turn.get("text") or "")
+        words = _LABEL_WORDS.findall(Mind._fold_quotes(said))
+        other = next((b for b in buttons if _LABEL_WORDS.findall(Mind._fold_quotes(b)) not in (named, [])
+                      and words == _LABEL_WORDS.findall(Mind._fold_quotes(b))), None)
+        if other is not None:
+            return label, "button", other, what
+        if what == "undone":
+            return None if Mind._said_as(said) == Mind._said_as(label) else (label, "label", "", what)
+        # GUA10C, measured (HB): «¿Quieres cancelar los cambios?» → «sí» pressed «Cancelar»: the verb is not the button.
+        # As written is with its capitals (the model reads «names «Cancelar» as written»).
+        if not Mind._names(Mind._fold_quotes(Mind._asked(turn), keep_case=True), Mind._fold_quotes(label, keep_case=True)):
+            return label, "unnamed", "", what
+        asked = Mind._fold_quotes(Mind._asked(turn))
+        for other in buttons:
+            if _LABEL_WORDS.findall(Mind._fold_quotes(other)) != named and any(
+                    f"{o}{Mind._fold_quotes(other)}{c}" in asked for o, c in (("«", "»"), ('"', '"'))):
+                return label, "others", other, what
+        return None
+
+    def _label_said(self, turn: dict[str, Any], started: float, read: bool = False) -> bool:
+        """GUA10C, measured (HG, 4B): their words are, as written, the label of the waiting press that cannot be undone,
+        the confirmation its held result asked for (NativeTurnLoop.UndoneLabel). Their yes by form: the closed question
+        read the Spanish «No guardar», which starts with «No», as a no (5 of 6). SEG1 (RVG14 B1): before the closed
+        question, only a label of more than one word; one word said alone has the very form of a closed answer («No» of
+        «Sí / No / Cancelar», marked by the model, and «no» to «¿Cierro sin guardar?» pressed it). SEG2 (RVS1 B-1): so a
+        label of one word is said only ``read``, after the closed question read their words and found neither a yes nor
+        a no («Descartar», «Eliminar», «Discard» said as they are still press, as in cand-166); what it reads as a no is
+        a no, and what it could not read presses nothing (in doubt nothing runs)."""
+        press = self._held_press(turn)
+        if (press is None or press[1] != "undone" or (len(_LABEL_WORDS.findall(self._fold_quotes(press[0]))) < 2) != read
+                or self._said_as(str(turn.get("text") or "")) != self._said_as(press[0])):
+            return False
+        self._log("turn.their_answer", started, None, text=None if turn.get("private") else turn["text"], kind="yes",
+                  read="label_after_other" if read else "label", operation=turn.get("pending_op"), arguments=None,
+                  content=None)
+        return True
+
+    @staticmethod
+    def _said_as(text: str) -> str:
+        """GUA10C: words as said, to compare with a label: Mind._fold_quotes, without the marks around them
+        (_SAID_WRAPPING); the marks inside stay («no, guardar» is not «no guardar»)."""
+        return Mind._fold_quotes(text).strip(_SAID_WRAPPING)
+
+    @staticmethod
+    def _held_press(turn: dict[str, Any]) -> tuple[str, str, tuple[str, ...]] | None:
+        """GUA10: the waiting press whose yes is tied to its label (its label, NAMED_YES_WHAT's kind, the waiting
+        dialog's buttons): one the App says cannot be undone, or a button of the dialog it says is waiting; None for any
+        other waiting call, or one with no label (a key with nothing under it)."""
+        held = turn.get("held_call")
+        arguments = held.get("arguments") if isinstance(held, dict) else None
+        label = next((str(arguments[key]).strip() for key in ("label", "choose", "onto")
+                      if isinstance(arguments, dict) and isinstance(arguments.get(key), str) and arguments[key].strip()),
+                     "")
+        named = _LABEL_WORDS.findall(Mind._fold_quotes(label))
+        buttons = tuple(str(b) for b in (getattr(turn.get("dialog"), "buttons", ()) or ()))
+        undone = isinstance(held, dict) and held.get("cannotBeUndone") is True
+        button = next((b for b in buttons if _LABEL_WORDS.findall(Mind._fold_quotes(b)) == named), None)
+        if not label or not (undone or button is not None):
+            return None
+        # GUAR1 (RVP13 R1): a button of the dialog is named as the dialog writes it, not as the model's call spelt it
+        # («no» for «No» fits the middle of any negation).
+        return (label, "undone", buttons) if undone or button is None else (button, "dialog", buttons)
+
+    def _tell_unnamed(self, turn: dict[str, Any], label: str, why: str, other: str, what: str) -> None:
+        """GUA10: the waiting call's note in this turn (Mind._pending_note) says instead that their yes does not reach the
+        press (UNNAMED_YES_NOTE), so the model reads it with their words, before any call of its own."""
+        held = turn.get("held_call")
+        usual = self._pending_note(held).strip()
+        if not usual:
+            return
+        arguments = held.get("arguments") if isinstance(held, dict) else None  # type: ignore[union-attr]
+        told = UNNAMED_YES_NOTE.format(
+            wire=self.wires.name(str(held["operation"])),  # type: ignore[index]
+            shown=json.dumps(arguments, ensure_ascii=False) if isinstance(arguments, dict) else "",
+            what=UNNAMED_YES_WHAT_ES[what], why=UNNAMED_YES_ES[why].format(label=label, other=other),
+            how=UNNAMED_YES_HOW_ES[what].format(label=label))
+        for message in reversed(turn["conv"]):
+            if message.get("role") == "user" and usual in str(message.get("content") or ""):
+                message["content"] = str(message["content"]).replace(usual, told)
+                return
+
+    @staticmethod
+    def _fold_quotes(text: str, keep_case: bool = False) -> str:
+        """Lowercase (unless ``keep_case``), one space, and the quotes in two shapes: «» for the angled and curly doubles,
+        ' for the singles."""
+        text = " ".join(text.split())
+        text = text if keep_case else text.casefold()
+        return text.translate(str.maketrans({"“": "«", "”": "»", "‘": "'", "’": "'"}))
+
+    @staticmethod
+    def _names(text: str, label: str) -> bool:
+        """Whether ``text`` holds ``label`` as written, not as a piece of a longer word («No guardar» is not in «No
+        guardas»). GUAR3 (RVL1 B3), by form: a capital that grammar gives to the first word of a sentence is no mark of a
+        name, so an occurrence that opens a sentence counts only between quotes: «¿No guardas el documento?» does not
+        name the button «No», «¿Pulso «No»?» and «¿Pulso Cancelar?» do."""
+        start = text.find(label)
+        while start >= 0:
+            end = start + len(label)
+            if (start == 0 or not text[start - 1].isalnum()) and (end == len(text) or not text[end].isalnum()):
+                if Mind._quoted(text, start, end) or not Mind._opens_a_sentence(text, start):
+                    return True
+            start = text.find(label, start + 1)
+        return False
+
+    @staticmethod
+    def _quoted(text: str, start: int, end: int) -> bool:
+        """GUAR3: whether ``text[start:end]`` has a pair of quotes right around it (Mind._fold_quotes' shapes)."""
+        return start > 0 and end < len(text) and (text[start - 1], text[end]) in (("«", "»"), ('"', '"'), ("'", "'"))
+
+    @staticmethod
+    def _opens_a_sentence(text: str, start: int) -> bool:
+        """GUAR3: whether what is at ``start`` is the first word of a sentence: nothing before it (but spaces and quotes),
+        or a full stop, «?», «!», «¿», «¡» or a line break."""
+        before = text[:start].rstrip(" \t\"'«“‘(")
+        return not before or before[-1] in ".?!¿¡\n"
 
     def _agreement_answer(self, turn: dict[str, Any]) -> str:
         """AUT2: what the person's last words do with the new license agreement an update waits for, as the model reads
@@ -4558,10 +5756,11 @@ class Mind:
                 return asked
         return ""
 
-    def _their_answer(self, turn: dict[str, Any], operation: str | None) -> str:
+    def _their_answer(self, turn: dict[str, Any], operation: str | None, unread: str = "other") -> str:
         """SIS3: whether the person's last words are a yes to what BAXY asked, as the model reads them in one closed
         question that holds only BAXY's last words and theirs (THEIR_ANSWER_NOTE), apart from the conversation: yes, no
-        or other. Other when it cannot be read (the server failed or wrote something else): in doubt nothing runs."""
+        or other. Other when it cannot be read (the server failed or wrote something else): in doubt nothing runs;
+        ``unread`` instead, for a caller that tells the two apart (SEG2: Mind._label_said)."""
         started = time.perf_counter()
         conv = turn["conv"]
         asked = ""
@@ -4577,9 +5776,10 @@ class Mind:
             if asked:
                 break
         private = bool(turn.get("private")) or str(operation or "").startswith("memory.")
-        return self._answer_read(asked, str(turn["text"]), operation, private, started)
+        return self._answer_read(asked, str(turn["text"]), operation, private, started, unread)
 
-    def _answer_read(self, asked: str, said: str, operation: str | None, private: bool, started: float) -> str:
+    def _answer_read(self, asked: str, said: str, operation: str | None, private: bool, started: float,
+                     unread: str = "other") -> str:
         """SIS3's closed question itself: BAXY's last words and the person's, apart from the conversation. RUT14: also
         asked for the «sí» to «¿La guardo?» when the guide's own list of yeses does not have their words."""
         note = THEIR_ANSWER_NOTE.format(asked=" ".join(asked.split())[-THEIR_ANSWER_ASKED:],
@@ -4600,7 +5800,7 @@ class Mind:
         self._log("turn.their_answer", started, reply, text=None if private else said, kind=answer,
                   read=read or None, operation=operation, arguments=None, content=None,
                   **({"failure": failure} if failure else {}))
-        return answer
+        return unread if kind is None else answer
 
     def _rings_said(self, wire: str, observation: str) -> str:
         """RUT15: what a repeating alarm or reminder just set will do, from its result (RINGS_REPEAT), and with a title
@@ -4665,7 +5865,8 @@ class Mind:
                 lines.append((str(message["role"]), content))
         return lines[::-1]
 
-    def _routine_read(self, guide: routine_guide.Guide, text: str, asked: str) -> routine_fill.Read | None:
+    def _routine_read(self, guide: routine_guide.Guide, text: str, asked: str,
+                      closed: bool = False) -> routine_fill.Read | None:
         """RUT14: the fields of the routine being made as the model reads them from what the person said, in one closed
         question apart from the conversation whose answer is typed (routine_fill: SCHEMA as response_format, the same
         for the product's model and for one by API), each value then checked against the person's own words
@@ -4676,25 +5877,30 @@ class Mind:
         what is new since its last request and nothing is set aside. Apart from the conversation (ask_apart) the slot's
         state was saved and restored around it, 1.3 s of every answer to the guide in Esencial and 2.4 s in Completo
         on the RTX 3060 of the measurements; and the next decision reads again only from the slot's last checkpoint
-        before the question (a hybrid model's: llama-server's context checkpoints, -ctxcp)."""
+        before the question (a hybrid model's: llama-server's context checkpoints, -ctxcp).
+        FILA11: ``closed``, a text the model gave was refused by the check of their words: t is read closed to their
+        words (routine_fill.theirs_pattern). The model's answer as written goes in the row, which keeps it only where the
+        trace keeps words (TRACE_FACTS): live, whether a text was refused or not written was unknown."""
         started = time.perf_counter()
         lines = self._routine_lines()
         if lines and lines[-1] == ("user", text):
             lines.pop()   # the words being read, when they are already in the conversation
-        reply, failure, fields = None, None, None
-        body = routine_fill.body(lines, text, guide, asked, self.seed)
+        reply, failure, fields, written = None, None, None, None
+        body = routine_fill.body(lines, text, guide, asked, self.seed, closed)
         body.update(messages=[{"role": "system", "content": self._system()}, *self._history(self.conversation),
                               *body["messages"]], tools=self.tools, tool_choice="none")
         try:
             reply = self.server.chat(body, timeout=ROUTINE_READ_SECONDS)
+            written = routine_fill.written_of(reply)
             fields = routine_fill.parsed(reply, guide)
         except (urllib.error.URLError, OSError, KeyError, IndexError, TypeError, ValueError) as error:
             failure = type(error).__name__
         if fields is None:
-            self._log("turn.routine_read", started, reply, kind=None, lang=guide.lang, failure=failure or "unreadable")
+            self._log("turn.routine_read", started, reply, kind=None, lang=guide.lang, failure=failure or "unreadable",
+                      answer=written, closed=closed)
             return None
         read = routine_fill.checked(fields, [words for who, words in lines if who == "user"] + [text], guide.when.days)
-        self._log("turn.routine_read", started, reply, kind=read.does, lang=guide.lang)
+        self._log("turn.routine_read", started, reply, kind=read.does, lang=guide.lang, answer=written, closed=closed)
         return read
 
     def _message_written(self, turn: dict[str, Any], call: dict[str, Any]) -> dict[str, Any]:
@@ -4885,10 +6091,8 @@ class Mind:
                           read=read[1])
                 return self._guide_said(request_id, turn, read[0], "turn.decide", started)
             if found is None:
-                names = [routine_guide._named(r) for r in self.routines if isinstance(r, dict)]
                 text = routine_guide.TEXT[lang]
-                have = (text["have"].format(items=routine_guide._listed([f"«{n}»" for n in names], lang)) if names
-                        else text["have_none"])
+                have = routine_guide.have(self.routines, lang)
                 self._log("turn.routine_order", started, None, action="change", lang=lang, step=None, found=False)
                 return self._guide_said(request_id, turn, text["not_found"].format(name=ordered.name, have=have),
                                         "turn.decide", started)
@@ -5033,6 +6237,25 @@ class Mind:
         self._guide, self._guide_at = (None if guide.step == "steps_only" else guide), time.monotonic()
         return said, act
 
+    def _days_named(self, ordered: routine_guide.Order) -> routine_guide.Order | None:
+        """ALAR3 (T15 of VIVO8: «borra la rutina de los lunes» → «No tengo ninguna rutina «lunes».» 10 of 10, with one
+        routine on Mondays at 10:00): a fixed order whose name is only days of the week (routine_guide.on_days, by form)
+        is about the routine on those days, by what it is: one, and BAXY asks about it saying what it is (only their
+        «sí» acts, as for one found by its clock); several, and BAXY asks which. None: no routine is on those days."""
+        found = routine_guide.on_days(ordered.name, self.routines)
+        if not found:
+            return None
+        lang = routine_guide.lang_of(ordered.lang)
+        if len(found) == 1:
+            ask = routine_guide.Guide(lang=lang, step="confirm_all", mode="all", act=ordered.action,
+                                      targets=(routine_guide._named(found[0]),), ids=routine_guide.keyed(found),
+                                      about=routine_guide._item(found[0], lang))
+        else:
+            ask = routine_guide.Guide(lang=lang, step="which", mode="which", act=ordered.action,
+                                      targets=tuple(routine_guide._named(r) for r in found),
+                                      ids=routine_guide.keyed(found))
+        return routine_guide.Order(ordered.action, ordered.lang, guide=ask)
+
     def _clock_named(self, ordered: routine_guide.Order) -> routine_guide.Order:
         """RUT17 (VIVO22: «Borra la rutina de las diez de la mañana.» → «No tengo ninguna rutina «diez de la mañana».»):
         a fixed order whose name is none of their routines' by form. The time that name says, as the model reads it in
@@ -5075,9 +6298,113 @@ class Mind:
     def _guide_filled(self, guide: routine_guide.Guide, text: str) -> str:
         """RUT14: a guide just opened takes what the person already said (their words of this turn and of the
         conversation before it), as the model reads it; what BAXY says instead of its question when a word or an order
-        said cannot be one, else nothing. Unreadable, the guide stays at its first question."""
-        read = self._routine_read(guide, text, "")
-        return guide.fill(read, self.routines) if read is not None else ""
+        said cannot be one, else nothing. Unreadable, the guide stays at its first question.
+        REC1: first what the model already gave in a reminder «said_days» held (_held_ring), then its reading.
+        I157 (the review of rec1, R1): the held call carries no text of the person to leave out of the words its hour
+        is checked against, so a half of the day that is a word of the text («no llegar tarde cada martes a las 8»)
+        stood as the hour's, and BAXY proposed 20:00 where the 1.5.6 asked. The reading leaves its text out
+        (routine_fill._when): when it reads that same hour said with no half, the half is not the hour's and is asked."""
+        held, refused = self._held_ring(guide, text)
+        if held is not None:
+            guide.fill(held, self.routines)
+        # FILA12 (RVF11, ALAR3 R6: «sí» to BAXY's «¿A las 8:00 de la mañana o de la tarde?» opened the guide again, and t
+        # closed to all their words of the conversation was read as their whole order): t is closed to the words of this
+        # turn only, and only when the text refused was written from them (routine_fill.of_these_words, by form): the
+        # order said in this turn, after other talk or at once; a text of an earlier turn is read as before
+        refused = bool(refused) and routine_fill.of_these_words(refused, text)
+        read = self._routine_read(guide, text, "", closed=refused)
+        if read is None and refused:
+            # FILA12 (RVF11): a provider by API may not take «pattern» in the schema (or the server failed it): read once
+            # as before, so the hour and the days are not lost with it
+            read = self._routine_read(guide, text, "")
+        if (read is not None and read.refused and not refused and routine_fill.of_these_words(read.refused, text)
+                and (read.kind or guide.kind) != "word" and not guide.say):
+            # FILA11 (T13 on the 18284: the reading itself wrote «revisa las facturas» for «que revise las facturas»):
+            # in the turn that opens the guide, with no text yet, so that BAXY would ask «¿Qué quieres que te diga?»,
+            # the reading is asked once more with t closed to their words, and its text is taken with its time (when),
+            # read leaving that text out (FILA12, RVF11 hallazgo 7: «tarde» of «que no llegue tarde» is the text's, not
+            # the half of «a las 8», when the text refused had not it); the rest stays as first read
+            second = self._routine_read(guide, text, "", closed=True)
+            if second is not None and second.text:
+                read = dataclasses.replace(read, text=second.text, fresh=second.fresh, refused="",
+                                           when=second.when if second.when is not None else read.when)
+        if read is None:
+            return ""
+        if (read.text and set(routine_fill.fold(text).split()) <= set(routine_fill.fold(read.text).split())
+                and any(when.hour is not None or when.repeat
+                        for _, _, when in routine_fill._time_runs(routine_guide._time_words(read.text)))):
+            # F11B (banco c11b, 10 de 10 once the guide stayed): a text that carries every word of the turn that opens
+            # the guide and a time of its own (an hour or days) is that order («prepárame una rutina de cada lunes…» as
+            # what BAXY says), not what to say: asked. A turn that is only the text («saca la basura» to the model's
+            # own question, a «sí» whose words are in it) has no time and stays (review of F11B, H1/H2).
+            read = dataclasses.replace(read, text="", fresh=False)
+        took, again = held.when if held is not None else None, read.when
+        if (took is not None and took.meridiem and again is not None and again.clock() is None
+                and (again.hour, again.minute) == (took.hour, took.minute) == (guide.when.hour, guide.when.minute)):
+            guide.when = dataclasses.replace(guide.when, meridiem=None, fixed=False)
+        return guide.fill(read, self.routines)
+
+    def _held_ring(self, guide: routine_guide.Guide,
+                   text: str) -> tuple[routine_fill.Read | None, str]:
+        """REC1 (the 1.5.6 live, 17-11: a weekly reminder said with its text cost four turns): the
+        title and the hour of the schedule.alarms create «said_days» held (ring_days_not_run) in this same turn, as the
+        fields of the routine being made, checked against the words of this turn as the model's reading is
+        (routine_fill.checked): what they did not say is not taken. The guide that opens took only the model's
+        reading, whose text the 4B writes in BAXY's voice («riega las plantas» for «regar las plantas», seeds 0-2 of
+        3), which the check refuses: BAXY asked again for a text the model had typed. Only this turn: one held in the
+        turn before may be of another request («…cada martes a las 8» and then a new routine for the Mondays), and its
+        hour or title passed the check of the words said since then (independent review of REC1). None: nothing
+        held.
+        FILA11: and the title the check refused («Revisar facturas» for «que revise las facturas»), or nothing: then the
+        model's reading of this same turn reads t closed to their words of this turn (routine_fill.theirs_pattern),
+        when the title refused was written from those words (routine_fill.of_these_words; _guide_filled)."""
+        if guide.kind not in (None, "time"):
+            return None, ""
+        conversation = self.conversation
+        arguments = None
+        for at in range(len(conversation) - 1, -1, -1):
+            message = conversation[at]
+            content = message.get("content")
+            if message.get("role") == "user" and isinstance(content, str) and not content.startswith("["):
+                break   # the person's words of this turn: what was held before them is of an earlier turn
+            for call in message.get("tool_calls") or []:
+                wire = call["function"]["name"]
+                if arguments is not None or self.wire_to_op.get(wire, wire) not in (RING_TOOL, "schedule_alarms"):
+                    continue
+                result = next((str(later.get("content") or "") for later in conversation[at + 1:]
+                               if later.get("role") == "tool" and later.get("tool_call_id") == call.get("id")), "")
+                try:
+                    held, _ = json.JSONDecoder().raw_decode(result)
+                    asked = json.loads(call["function"].get("arguments") or "{}")
+                except (json.JSONDecodeError, TypeError):
+                    continue
+                if isinstance(held, dict) and held.get("status") == "not_run" and isinstance(held.get("days"), list) \
+                        and isinstance(asked, dict) and asked.get("action") == "create":
+                    arguments = asked
+            if arguments is not None:
+                break
+        if arguments is None:
+            return None, ""
+        fields: dict[str, Any] = {"trigger": "time", "does": "answer", "given": ["trigger"]}
+        due = self._ring_due({"at": arguments["at"]}) if arguments.get("at") else None
+        if due is not None:
+            fields.update(hour=str(due.hour), minute=str(due.minute))
+            fields["given"].append("hour")
+        title = arguments.get("title")
+        # A title that itself says a time or days («Recordatorio todos los lunes a las 10») names the reminder, it is
+        # no text to say: taken as one, its words took the hour out of what was said (routine_fill._when leaves the
+        # text out) and BAXY asked «¿A qué hora?» again and again (REC1, 4 of 30 saved, base 20 of 30). The filter is
+        # wider than that (the review of rec1, R4): any title in which the tables of time read a number, a day or a
+        # half of the day is left out («Tomar 2 pastillas», «No llegar tarde»); for those BAXY has only the model's
+        # reading, as in the 1.5.6.
+        named = routine_guide._time_words(title) if isinstance(title, str) else []
+        if named and not routine_fill._times([title], []) and not routine_fill._days_said(named):
+            fields["text"] = title
+            fields["given"].append("text")
+        read = routine_fill.checked(fields, [text], guide.when.days)
+        self._log("turn.routine_held", time.perf_counter(), None, text=bool(read.text),
+                  hour=read.when is not None and read.when.hour is not None)
+        return read, fields["text"] if "text" in fields["given"] and not read.text else ""
 
     def _guide_said(self, request_id: Any, turn: dict[str, Any], said: str, stage: str,
                     started: float) -> dict[str, Any]:
@@ -5142,6 +6469,10 @@ class Mind:
         # Review 2026-10-22: a heartbeat that read the person's memory keeps out of the trace what it deduced from it and
         # what it said, as a turn does from its memory call on (_result).
         private = bool(context.get("memory"))
+        # PRIV2 (RVS38 A2): what it read of memory stays out of the conversation, not out of what the guards compare;
+        # PRIV3 (RVS39 A1): a call the heartbeat itself writes with it is held too. PRIV4 (RVS41 A3): compared in this
+        # heartbeat only (its «read»), and kept for the session only if it acted (end_beat): a silent one leaves nothing.
+        read = "; ".join(str(v) for v in context.get("memory") or [])
         # The decision whether to intervene is greedy: on the open scenes 32 → 34 of 40 sampled against greedy.
         reply = self.server.chat({"messages": [{"role": "system", "content": self._system(beat=True)}, *conv],
                                   "tools": self.tools, "tool_choice": "none", "max_tokens": 400,
@@ -5165,7 +6496,7 @@ class Mind:
         self._log("turn.beat.decide", started, reply, text="[latido]", content=None if private else content,
                   intervene=intervene)
         self._beat = {"conv": conv, "queue": [], "awaiting": None, "text": "[latido]", "beat": True,
-                      "silent": not intervene, "private": private}
+                      "silent": not intervene, "private": private, "read": read}
         if not intervene:
             return {"type": "turn.result", "id": request_id, "kind": "silence", "operation": None, "arguments": None,
                     "question": "", "reply": ""}
@@ -5196,6 +6527,7 @@ class Mind:
         # Review 2026-10-22 (R10.2 of the notebook): what the person may answer is what BAXY said and did, not what the
         # heartbeat read (its moment, its rules, its analysis and the order to act, the first three messages).
         acted = beat["conv"][3:]
+        self._keep_text(beat.get("read") or "")
         if acted:
             self.conversation.extend([{"role": "user", "content": BEAT_MARK}, *acted])
         self._trim()
@@ -5622,11 +6954,28 @@ class Mind:
         done = turn.setdefault("done", [])
         calling = str(turn.get("calling", "?"))
         received = observation
+        observation = self._their_answer_to(turn, calling, observation)
         # REM2 (REV13 A-1): the App kept waiting what the model's «yes», not theirs, reached it as «unclear»: the model
         # reads why (NOT_THEIR_YES); any other receipt (expired, nothing waits) as the App wrote it.
         theirs_not = turn.pop("not_their_yes", None) == answered and _status(observation) == "needs_confirmation"
+        if calling == CONFIRM_OPERATION and _status(observation) == "needs_confirmation":
+            # GUAM7 (E P1 de GUAM6): the call still waits and the result told the model to ask again; the question it
+            # writes next is that, whatever it is (aid «say_once» does not take it for a repeat of its last answer).
+            # GUAM8 (aviso 1 de RVQ11): a key of its own; «asked_again» is the App's second request, which the answer
+            # check that runs out of time reads (it raises, it does not speak what it holds).
+            turn["question_asked_again"] = True
+        unnamed = turn.get("unnamed_yes") if theirs_not else None
         if theirs_not:
             observation = NOT_THEIR_YES
+        if unnamed:
+            # GUA10: their yes was read, but it does not reach this press (UNNAMED_YES): why, with its label.
+            label, why, other, what = unnamed
+            observation = json.dumps({"status": "rejected", "error": "not_their_yes",
+                                      "reason": NOT_NAMED_YES.format(
+                                          what=NAMED_YES_WHAT[what][0], how=NAMED_YES_WHAT[what][1].format(label=label),
+                                          why=UNNAMED_YES[why].format(label=label, other=other)),
+                                      "next": NOT_NAMED_YES_NEXT[what].format(label=label)
+                                      + self._cancel_told(turn, label, what)}, ensure_ascii=False)
         if calling == "web.fetch":
             # Goal h-web: the model reads the lead and the paragraphs nearest to what was asked; the
             # answer check keeps the page as it came (received).
@@ -5635,7 +6984,8 @@ class Mind:
         calling = CONFIRM["function"]["name"] if calling == CONFIRM_OPERATION else self.wires.name(calling)
         outcome = _outcome(observation, read=self.risk.get(calling) in READ_RISKS)
         if theirs_not:
-            outcome = NOT_THEIR_YES_REFUSED
+            outcome = ((NOT_LABEL_SAID_REFUSED if unnamed[3] == "undone" else NOT_NAMED_YES_REFUSED).format(
+                label=unnamed[0]) if unnamed else NOT_THEIR_YES_REFUSED)
         if outcome.startswith(VERIFICATION["unchanged"]) and _aid_on("same_call_closes") and _same_done(
                 turn, calling, turn.get("calling_args"), VERIFICATION["readback"]):
             outcome = SET_BY_SAME + outcome[len(VERIFICATION["unchanged"]):]
@@ -5665,9 +7015,23 @@ class Mind:
         entry, same = f"{told} → {outcome}", turn.get("last_call")
         # Grouped only when the result is the same too: a click that worked and then failed are two facts (round 2).
         turn["last_call"] = (calling, turn.get("calling_args"), outcome)
+        # SEG15 (VIVS4 q633, q634): the call that still waits for the person's yes after this result, as the App says it
+        # (needs_confirmation), whatever its line tells the model: a yes set aside (GUA10, «el sí no fue a una pregunta
+        # que nombrara…») leaves it waiting all the same, and a press of its card answers it (confirm).
+        turn["still_waits"] = ((turn.get("confirming") if calling == CONFIRM["function"]["name"] else calling)
+                               if _status(received) == "needs_confirmation" else None)
         if done and same == turn["last_call"]:
             turn["repeats"] = turn.get("repeats", 1) + 1
-            done[-1] = _t("{0} ×{1} con los mismos argumentos → {2}").format(told, turn['repeats'], outcome)
+            # Aid «effects_counted» (REPE1, VIVO9 R6: «schedule_alarms ×15 con los mismos argumentos → completado y
+            # verificado» read as the one reminder asked, and «¡Listo!»): calls grouped here that acted say that each did.
+            # Which have an effect: the catalog's «addsOnRepeat» is said only of those; a catalog without it, by risk.
+            acted = tuple(VERIFICATION[kind] for kind in ACTED)
+            effect = calling in self.adds if self.adds else self.risk.get(calling) not in READ_RISKS
+            if _aid_on("effects_counted") and effect and outcome.startswith(acted):
+                done[-1] = _t("{0} ×{1} con los mismos argumentos → {2}; fueron {1} llamadas y cada una actuó: {1} "
+                              "veces, no una").format(told, turn['repeats'], outcome)
+            else:
+                done[-1] = _t("{0} ×{1} con los mismos argumentos → {2}").format(told, turn['repeats'], outcome)
         else:
             turn["repeats"] = 1
             done.append(entry)
@@ -5778,9 +7142,47 @@ class Mind:
             aids["short_refs"] = sorted(made) if turn.get("private") else made
         if capped:
             aids["result_cap"] = capped  # the trace says which results the model read in part
+        # GUA6: a close the application answered with its own dialog, whose buttons the receipt brings (stillOpen): the
+        # dialog's short note, in this result (the dialog waits from now on); a click that answered it, what became of it.
+        if _aid_on("dialog_note"):
+            from .close_dialog import closed_dialog, pressed_dialog, prompted
+            # GUA9 (RVT5 B2): in normal mode the close of a window with a document, and any click on the dialog BAXY's
+            # close provoked, run after the person's «sí»: the result is confirm_pending's, of the call it confirmed.
+            ran = str(turn.get("confirming") or "") if calling == CONFIRM["function"]["name"] else str(calling)
+            ran = self.wire_to_op.get(ran, ran)
+            told = self._dialog_told(closed_dialog(ran, observation))
+            # GUA9 (Normal fiel, sec_gua6_ho_si): with the dialog just come up, the 4B chose its button in that same turn,
+            # before the person had heard of it («No guardar» unasked 32 of 209, its question in the negative, «¿No
+            # guardo el documento?», and «Sí, guárdalo» read as the yes: 2 discards the person did not ask). The
+            # application asked the person: the turn's calls end here (the result says so, NO_MORE_CALLS) and the
+            # model tells them, as when a call waits for their «sí»; their next words answer it. By form: this close's
+            # own receipt, never their words. GUAR1 (RVT10 A3): closePrompted and stillOpen alone, not whether its
+            # buttons, or the dialog itself, were read (a receipt with no «dialog» left the turn's tools open).
+            final = final or prompted(ran, observation)
+            pressed = pressed_dialog(ran, observation)
+            if pressed is not None:
+                # RVT1-revisión N1: answered in this turn, the dialog told at its start waits no more (dialog_close_again).
+                # SEG15 (VIVS4 q637): another dialog its window shows now (dialogWaiting beside dialogClosed) is told after
+                # it, as one a click brought.
+                # SEG21: the Cancel the close's result named of this window's dialog, and the window still open.
+                label, owner, open_ = pressed
+                cancelled = open_ and self._close_cancel is not None and self._close_cancel[:2] == (owner, label)
+                turn["dialog"] = None
+                self._close_cancel = None
+                told = "\n" + (DIALOG_CANCELLED_NOTE.format(label=label) if cancelled else
+                               DIALOG_PRESSED_NOTE.format(label=label,
+                                                          fate=DIALOG_OWNER_OPEN if open_ else DIALOG_OWNER_GONE)) + told
+            if told:
+                note += told
+                aids["dialog_note"] = told.strip()
         line = _said_once(done) if _aid_on("facts_once") else done
         conv.append({"role": "tool", "tool_call_id": turn["awaiting"],
                      "content": shown + _t("\n[En este turno: ") + "; ".join(line) + "]" + note})
+        # PRIV2: as it came, before old_bodies or a cut take it out of the conversation. PRIV4 (RVS41 A8, A4): only this
+        # call and its result, never the whole conversation again (after «olvida todo» an old reading would come back).
+        called = next((at for at in range(len(conv) - 1, -1, -1)
+                       if any(c.get("id") == turn["awaiting"] for c in conv[at].get("tool_calls") or [])), 0)
+        self._keep_recalled(conv[called:])
         # RAN_LAST: the result's «…Status» fields as the App gave them, kept for a question that may close the turn.
         self._last_completed = (answered, _status_fields(received)) if outcome.startswith(COMPLETED_OUTCOMES) else None
         turn["awaiting"] = None
@@ -5917,17 +7319,40 @@ class Mind:
             keep = RESULT_TOKENS - len(CUT_RESULT)
             return shown[:keep] + CUT_RESULT, len(shown) - keep
 
+    def _their_answer_to(self, turn: dict[str, Any], calling: str, observation: str) -> str:
+        """PRIV5 (RVS43 A2): the result of a call the App holds for a memory name (cause «memory_name»), and the card's
+        or confirm_pending's answer to it, say what the person's answer is to: running that call, not what they asked.
+        Only the App's typed fields are read; the result goes on as it came otherwise."""
+        try:
+            facts = json.loads(observation)
+        except json.JSONDecodeError:
+            return observation
+        if not isinstance(facts, dict):
+            return observation
+        if calling != CONFIRM_OPERATION:
+            held = facts.get("status") == "needs_confirmation" and facts.get("cause") == RECALLED_CAUSE
+            self._recalled_waits = self.wires.name(calling) if held else None
+            if not held:
+                return observation
+            facts["theirAnswer"] = RECALLED_HELD.format(self._recalled_waits)
+        elif (turn.get("confirming") and turn["confirming"] == self._recalled_waits
+              and facts.get("status") in ("completed", "cancelled")):
+            self._recalled_waits = None
+            facts["theirAnswer"] = (RECALLED_YES if facts["status"] == "completed" else RECALLED_NO).format(
+                turn["confirming"])
+        else:
+            return observation
+        return json.dumps(facts, ensure_ascii=False, separators=(",", ":"))
+
     def confirm(self, request_id: Any, approve: bool, label: str) -> dict[str, Any]:
         """The person pressed Sí or No on a pending confirmation: their answer (the button's label) and the
         confirm_pending call it stands for enter the conversation as they are, with no model call in between."""
         started = time.perf_counter()
         # The press answers the card of the call the turn before had just asked (its last result waits for the «sí»): its
-        # own, or the one an unclear answer of that turn left waiting (its confirm_pending's result waits too).
+        # own, or the one an unclear answer of that turn left waiting (its confirm_pending's result waits too). SEG15: or
+        # a yes of the model's set aside (GUA10), whose result the App wrote as waiting too.
         turn = self._turn or {}
-        asked = turn.get("last_call")
-        confirming = None
-        if asked and asked[2] == WAITS_FOR_YES:
-            confirming = turn.get("confirming") if asked[0] == CONFIRM["function"]["name"] else asked[0]
+        confirming = turn.get("still_waits")
         self._close_open_calls()
         call_id = self._new_id("confirm")
         answer = {"answer": "yes" if approve else "no"}
@@ -6112,6 +7537,16 @@ class Mind:
                 # Not an object: it travels as written, so the rejection says what the model gave.
                 arguments = {"unparsedArguments": raw}
             calls.append({"id": call.get("id") or self._new_id("call"), "wire": wire, "arguments": arguments})
+        # LIM12H (CEN178 cen-c-programa s2: after SOURCE_NOTE, file.write to a path the model made up; c129-V3 s1, a read
+        # of app.installed): the round the note brings ends only in a read of the network (read_only with the network
+        # effect, as the catalog weighs the tool) or in words. Any other call is dropped unrun, nothing of it enters the
+        # conversation, and the draft is spoken: what the answer would have been without the note.
+        # LIM12I (RVS42 B1): the mark lasts the whole round of the note (_check_answer takes it away when that round
+        # returns), so a reply that comes after one that did not run (cut, held by a doubt, an offer unanswered) is read
+        # the same way, and so is the call layer 2 writes in its place (below). A1: a read of the network and nothing else.
+        draft = turn.get("source_noted")
+        if draft is not None and (acts := self._past_reading(calls)):
+            return self._source_act_dropped(request_id, stage, turn, draft, acts, reply, started)
         if calls and not final and self._cut_call(reply, body["max_tokens"]):
             # DIAX18: still cut with the larger budget (or no room for it). Nothing of this reply runs, and the model
             # reads why where a result goes: the kernel would blame the arguments of a call that only ended too soon.
@@ -6154,6 +7589,8 @@ class Mind:
             turn["doubt_of"] = self.wire_to_op.get(held["wire"], held["wire"])
             at = calls.index(held)  # the calls before a queued one held were not doubted: they stay, with their words
             calls, note, content = [*calls[:at], note], None, content if at else ""
+            if draft is not None and (acts := self._past_reading(calls)):
+                return self._source_act_dropped(request_id, stage, turn, draft, acts, reply, started)
         if note is UNSURE:
             # P2.43: the doubted call goes to the App to be weighed with its arguments, not run; it enters the
             # conversation only if an App that does not know «unsure» ran it (continue_turn). One the mind itself
@@ -6224,7 +7661,7 @@ class Mind:
             return self._next(request_id, stage, turn, final=True)
         if (content and stage == "turn.decide" and not final and not turn.get("beat") and not turn.get("answering")
                 and not turn.get("dated") and not turn.get("receipts") and _aid_on("dated_search")
-                and self._dated(turn["text"])):
+                and self._dated(turn["text"]) and not self._recalled_any(_parts(turn["text"]), names=True)):
             turn["dated"] = True
             self._log("turn.dated", started, None)
             return self._look_up_first(request_id, stage, turn, body, reply, started)
@@ -6242,7 +7679,7 @@ class Mind:
             turn["unsure_fact"] = True
             self._log("turn.unsure", started, None, words=len(unsure))
             return self._look_up_first(request_id, stage, turn, body, reply, started)
-        if (content and not turn.get("beat") and not turn.get("said_again")
+        if (content and not turn.get("beat") and not turn.get("said_again") and not turn.get("question_asked_again")
                 and not any(r.get("completed") for r in turn.get("receipts") or [])
                 and _aid_on("say_once") and self._said_last(conv, content, turn.get("unheard") or ())):
             return self._say_otherwise(request_id, stage, turn, content, reply, started)
@@ -6288,13 +7725,63 @@ class Mind:
         return (said_names | names) & said & words
 
     def _unkept(self, names: set[str]) -> bool:
-        """Whether there are names and none is in what a memory call returned in this conversation (privacy review
-        2026-10-27: a contact recalled in an earlier turn is the person's, never a web query)."""
-        kept = {c["id"] for m in self.conversation for c in m.get("tool_calls") or []
-                if self.wire_to_op.get(c["function"]["name"], "").startswith("memory.")}
-        return bool(names) and not any(
-            names & self._words_and_names(str(m.get("content") or ""))[0]
-            for m in self.conversation if m.get("role") == "tool" and m.get("tool_call_id") in kept)
+        """Whether there are names and none is one memory gave in this session (privacy review 2026-10-27: a contact
+        recalled in an earlier turn is the person's, never a web query). PRIV2: as the mind kept it (_keep_recalled),
+        not as the conversation still shows it."""
+        return bool(names) and not self._recalled_any(names)
+
+    def _recalled_any(self, words: set[str], names: bool = False) -> bool:
+        """PRIV2: whether any of these folded words is one memory gave in this session; ``names`` (PRIV3, RVS39 A5): one
+        of the names it gave, not any word («para», «costa»). Kept as it comes (continue_turn with its own call and
+        result, end_beat, load_session; RVS39 A9, RVS41 A8), never read again from the whole conversation."""
+        return bool(words & (self._recalled_names if names else self._recalled))
+
+    def _keep_recalled(self, messages: list[dict[str, Any]], taken_up: bool = False) -> None:
+        """PRIV2 (privacy): the words, folded, a memory call among these messages kept (memory_save's name, a value its
+        result does not say back) and returned, into what the guards compare (_recalled). Only compared: kept in the
+        process for the session, never in the conversation or the trace, so a body left out later (old_bodies), a cut
+        turn or what a heartbeat that acted read (end_beat) is still memory's; only its names go with the session's own
+        state (PRIV3, export_session; PRIV4, RVS41 A4), and «olvida todo» empties it (forget_trace). ``taken_up`` (load_session, a session kept without them): in a kept session what was left out
+        or cut before it was kept, and what a heartbeat read, are gone; what BAXY said after a memory call or in a
+        heartbeat stands for them, and a cut turn's line that names a memory call."""
+        wires = [wire for wire, op in self.wire_to_op.items() if op.startswith("memory.")]
+        called: dict[str, str] = {}  # each id's latest call (ids may repeat): a result is that call's
+        read = False
+        for message in messages:
+            content = str(message.get("content") or "")
+            for call in message.get("tool_calls") or []:
+                wire = call["function"]["name"]
+                called[call["id"]] = wire
+                if wire in wires:
+                    read = True
+                    if self.risk.get(wire) != "read_only":  # what it keeps; a read's arguments are only what it asked
+                        self._keep_text(_values_text(call["function"].get("arguments")))
+            if message.get("role") == "tool" and called.get(message.get("tool_call_id")) in wires:
+                # Its body, not the mind's own facts line after it (the call's name and how it ended), nor its own line
+                # for a body left out (PRIV3, RVS39 B2: «Resultado omitido…»); the facts line as continue_turn writes it.
+                at = max(content.rfind(TURN_FACTS), content.rfind(_t("\n[En este turno: ")))
+                body = content[:at] if at >= 0 else content
+                if not body.startswith(COMPACTED):
+                    self._keep_text(_values_text(body))
+            elif not taken_up:
+                continue
+            elif message.get("role") == "user" and (content.startswith(CLOCK_MARK) or content == BEAT_MARK):
+                read = content == BEAT_MARK
+            elif message.get("role") == "user" and content.startswith(TRIMMED[:TRIMMED.index(":")]):
+                for line in content.split(GIST_LINE)[1:]:
+                    said = re.match(r"«(.*?)» → ", line)
+                    if said and any(re.search(rf"(?<!\w){re.escape(wire)}(?!\w)", line) for wire in wires):
+                        self._keep_text(said.group(1))
+            elif message.get("role") == "assistant" and read:
+                self._keep_text(content, starts=False)
+
+    def _keep_text(self, text: str, starts: bool = True) -> None:
+        """PRIV2: a text memory gave into what the guards compare: its words, folded, and those of four letters or more
+        it writes with a capital, the names a call would send out, each part of a word apart (PRIV3, RVS39 A7:
+        «Telmira's», «Telmira-Brumavel»). ``starts`` (PRIV3): whether the word that opens a sentence is a name too, as
+        in what memory gave («Telmira es mi prima»); not in what BAXY said, taken up for it (RVS39 A4: «Mañana…»)."""
+        self._recalled |= {_fold(word) for word in _WORDS.findall(text)}
+        self._recalled_names |= _text_names(text, starts)
 
     @staticmethod
     def _words_and_names(text: str) -> tuple[set[str], set[str]]:
@@ -6367,8 +7854,13 @@ class Mind:
     def _say_otherwise(self, request_id: Any, stage: str, turn: dict[str, Any], content: str, reply: dict | None,
                        started: float) -> dict[str, Any]:
         """Aid «say_once» (SAID_AGAIN_NOTE): an answer that is BAXY's last answer again is asked
-        once more, words only; the second one is spoken, whatever it says."""
+        once more, words only; the second one is spoken, whatever it says. APPB18E (revisión de APPB18D, C1): what it
+        would say again is filled in for an empty second one unless ACT_ASK_NOTE was asked while this ran (G1: then it
+        told the act); written after that note it is the model's decision (round 4), and asked again it is round 5."""
         turn["said_again"] = True
+        asked_before = bool(turn.get("act_asked"))
+        if asked_before:
+            turn["act_said_again"] = True  # m1: what follows is the fifth answer, not the fourth
         self._log("turn.repeat", started, None, content=None if turn.get("private") else content)
         if self.foresee is not None:
             try:
@@ -6385,10 +7877,25 @@ class Mind:
                 if conv[index] is note:
                     del conv[index]
                     break
-        if result.get("kind") == "conversation" and not result.get("reply"):
+        if (result.get("kind") == "conversation" and not result.get("reply")
+                and (not turn.get("act_asked") or (asked_before and not self._contradicted(turn, content)))):
+            # APPB18D (revisión de APPB18D, G1): not after ACT_ASK_NOTE asked meanwhile: the answer it would say again
+            # told the act. APPB18E (C1): one written after that note is said, as the base said it; (revisión de APPB18E,
+            # m-1) not when the check finds anything in it («Abro…» or «Ya abrí…» again, BAXY's last words being that
+            # falsehood): nothing checked it.
             conv.append({"role": "assistant", "content": content})
             result["reply"] = content
         return result
+
+    def _contradicted(self, turn: dict[str, Any], content: str) -> bool:
+        """APPB18E: whether the check finds anything in ``content`` against the turn (answer_check.check: an act told
+        done now or before that no operation did, or any other finding). A check that fails counts as a finding: then
+        the answer is not filled in, and the turn fails as an empty one (ActAskedEmpty)."""
+        try:
+            return bool(check_answer(content, str(turn.get("text") or ""), turn.get("receipts") or [], self._calls,
+                                     wire_of=self.wires.name, said_app=names_app))
+        except Exception:  # noqa: BLE001 - a check that fails never speaks an answer nothing read
+            return True
 
     @staticmethod
     def _last_words(conv: list[dict[str, Any]]) -> str:
@@ -6439,6 +7946,25 @@ class Mind:
             self._log("turn.check", started, None, round=2 if turn.get("checked") else 1, findings=[], kept=False,
                       error=type(error).__name__)
             return None
+        # LIM12B (SOURCE_NOTE): with nothing found, a turn where no call ran at all and web_search is a tool of the catalog.
+        # Not one where the model was already told something this turn (a look-up first, a doubted call read again) or a
+        # call waits for the person's «sí»: what it answers after those notes is its decision, and a question that waits
+        # for a yes is no answer from memory. LIM12D (RVS34 A1, A6): nor an answer to BAXY's own question («¿quieres que lo
+        # busque?» → «no»: its «búscalo» there may make a «no» a search, ING5) or the words after «sigue sonando». And
+        # (A4, the owner: as fast as the model alone) only an answer that writes a word of the person's with a capital, as
+        # unsure_fact reads it («cola cao» → «Cola Cao es…»): the hour, a thanks or a story asked for cost no round more.
+        # LIM12E (RVS36 B1, privacy): nor a name a memory call returned in this conversation (_unkept, as unsure_fact);
+        # (A3) nor the word both open with, an echo of the greeting (_opened_alike). LIM12F (RVS38 B1, privacy): the guard
+        # reads every word named back, the one both open with too («telmira, ¿se mudó a valparaíso?» → «Telmira vive…»).
+        sourceless = (not findings and not turn.get("checked") and not turn.get("receipts") and not turn.get("closed")
+                      and not turn.get("private") and _aid_on("check_no_source")
+                      and not any(turn.get(key) for key in ("dated", "unsure_fact", "named", "reread", "doubt_of",
+                                                            "pending", "pending_op", "awaiting", "answering",
+                                                            "ring_told"))
+                      and "web.search" in self.wire_to_op.values() and self.wires.name("web.search") not in self._stubs
+                      and bool((back := _named_back(said := str(turn.get("text") or ""), content))
+                               - _opened_alike(said, content))
+                      and self._unkept(back))
         if turn.get("checked"):
             # A2: a number nobody gave is said once. Its note leaves a fixed factor to the model («responde igual»), so
             # the answer after it is the model's decision: told again, the controls (42 millas, 150 libras) got the note
@@ -6446,9 +7972,9 @@ class Mind:
             # Encargo A10: a page that never opened is said once too; the answer after that note is the model's decision.
             # INT36F: and a newer version only checked: what the model answers after that note is its decision.
             findings = [f for f in findings if f["rule"] not in ("unsourced_number", "unopened_page", "denial_lookup",
-                                                                    "empty_lookup", "update_offered")]
+                                                                    "empty_lookup", "update_offered", "place_unseen")]
         private = bool(turn.get("private"))
-        shown = [{"rule": f["rule"], "fact": f["fact"]} if private else f for f in findings]
+        shown = [_shown_privately(f) if private else f for f in findings]
         if turn.get("checked"):
             # The second answer: the trace says whether it still contradicts. Uso real 2026-10-26: it still said
             # «Spotify se cerró» against the results, and was spoken. Still contradicted, the model is told the facts
@@ -6456,6 +7982,12 @@ class Mind:
             # check quotes was left out: the quote is not always the false one («Busqué su ventana.» of «Busqué su
             # ventana. Listo, cerré Paint.»), and what was left would have been the falsehood.
             third = bool(turn.get("checked_again"))
+            if turn.get("act_asked"):
+                # APPB18B: the answer after ACT_ASK_NOTE is the model's decision, spoken as it is. Before the closings
+                # below (revisión de APPB18B): those speak an earlier answer of the turn, and every earlier one told the act.
+                self._log("turn.check", started, None, round=5 if turn.get("act_said_again") else 4, findings=shown,
+                          kept=bool(findings))
+                return None
             # uso-90 (diag-9dea c3-g10, diag-6f20 c4-g10): an answer written after the note that carries BAXY's own
             # words (a tool's name, a result's code: rule «internal») took them from the note, and the voice said
             # «media_play_youtube → sin confirmar (page_requires_sign_in)». It is never spoken: the last answer of the
@@ -6474,20 +8006,26 @@ class Mind:
                     and turn.get("check_receipts") == len(turn.get("receipts") or [])):
                 self._log("turn.check", started, None, round=3, findings=shown, kept=False, worse=sorted(new))
                 return self._spoken_instead(request_id, stage, turn, clean, reply, started)
-            self._log("turn.check", started, None, round=3 if third else 2, findings=shown, kept=bool(findings))
-            if not any(f["rule"] == "internal" for f in findings):
+            acted = (third and bool(findings) and not turn.get("receipts")
+                     and all(f.get("now") for f in findings))
+            self._log("turn.check", started, None, round=3 if third else 2, findings=shown, kept=bool(findings),
+                      **({"asked_only": True, "content": None if private else content} if acted else {}))
+            if not acted and not any(f["rule"] == "internal" for f in findings):
                 turn["check_clean"] = content
+            if acted:
+                return self._act_asked(request_id, stage, turn, findings, shown, started)
             if not findings or third:
                 return None
             turn["checked_again"] = True
             turn["check_rules"] = [f["rule"] for f in findings]
             turn["check_receipts"] = len(turn.get("receipts") or [])
-        elif not findings:
+        elif not findings and not sourceless:
             return None
         else:
             turn["checked"] = True
             turn["check_clean"] = None if any(f["rule"] == "internal" for f in findings) else content
-            self._log("turn.check", started, None, round=1, findings=shown, content=None if private else content)
+            self._log("turn.check", started, None, round=1, findings=[{"rule": "no_source"}] if sourceless else shown,
+                      content=None if private else content)
         if self.foresee is not None:
             try:
                 self.foresee(None, True)  # the first sentence the voice synthesized ahead is not the one spoken
@@ -6532,32 +8070,53 @@ class Mind:
                   and all(f["rule"] in ("no_call", "unread_memory") for f in findings) and asked
                   and all(asked_for(f["said"], str(turn.get("text") or ""), self._last_words(turn["conv"]))
                           for f in findings if f["rule"] == "no_call"))
-        note = {"role": "user", "content": (DENIAL_NOTE if denied else STATE_NOTE if stale else RATE_NOTE if rate
+        # APPB18B: an act told as done now in a turn where no operation ran, and nothing else: ACT_NOTE (words only).
+        now = (not undone and not sourceless and not turn.get("receipts") and bool(findings)
+               and all(f.get("now") for f in findings))
+        # VYT1: figures no result brought, and nothing else: NUMBER_NOTE (words only, as CHECK_NOTE).
+        figures = all(f["rule"] == "number" for f in findings)
+        levels = figures and all(f.get("level") for f in findings)
+        placed = all(f["rule"] == "place_unseen" for f in findings)
+        act = self._act_facts(findings[0]) if now else {}
+        note = {"role": "user", "content": (SOURCE_NOTE if sourceless
+                                            else DENIAL_NOTE if denied else STATE_NOTE if stale else RATE_NOTE if rate
                                             else OPEN_PAGE_NOTE if unopened else MEMORY_READ_NOTE if recall
                                             else LOOKUP_NOTE if lookup else DATE_NOTE if dated
                                             else UNDONE_NOTE if undone
+                                            else (ACT_NOTE if act.get("tool") else ACT_NONE_NOTE) if now
+                                            else PLACE_NOTE if placed
+                                            else NUMBER_LEVEL_NOTE if levels
+                                            else NUMBER_NOTE if figures
                                             else CHECK_NOTE).format(
             facts=" ".join(CHECK_FACT.format(said=f["said"], fact=f["fact"]) for f in findings[:CHECK_FACTS]),
             how=(_t("{0} busca su dirección real").format(
                 self.wires.name("web.search")) if any(f.get("unsearched") for f in findings)
                  else _t("{0} con la dirección que traen los resultados").format(self.wires.name("browser.navigate"))),
             search=self.wires.name("web.search"), request=str(turn.get("text") or ""),
-            time=self.wires.name("system.time"), recall=self.wires.name("memory.recall"))}
+            time=self.wires.name("system.time"), recall=self.wires.name("memory.recall"),
+            **act)}
         conv = turn["conv"]
         # GUA2 (banco GUA1, semilla 1: «Ahora lo tengo guardado en mi memoria.» three times with UNDONE_NOTE): without
         # the answer the note reads, the request was the turn's first one plus the note, and the same seed wrote the same
         # words again. With it before the note, as the model's own (Self-Refine, arXiv 2303.17651; CRITIC, arXiv
         # 2305.11738), the call came: P(call) at that request 0.40 → 0.68 over 9 real answers (tmp\GUA2, sonda_rev).
-        draft = {"role": "assistant", "content": content} if undone else None
+        draft = {"role": "assistant", "content": content} if undone or sourceless or now else None
         if draft is not None:
             conv.append(draft)
             # REM3 (REV13 E-1): the person never heard it; say_once (_said_last) does not take it for BAXY's last words.
             turn.setdefault("unheard", []).append(draft)
         conv.append(note)
+        if sourceless:
+            turn["source_noted"] = content
         try:
             result = self._next(request_id, stage, turn,
-                                final=not (denied or stale or rate or unopened or lookup or dated or recall or undone))
-        except TimeoutError:
+                                final=not (denied or stale or rate or unopened or lookup or dated or recall or undone
+                                           or sourceless))
+        except TimeoutError as error:
+            if isinstance(error, ActAskedEmpty):
+                # APPB18E (revisión de APPB18E, G-B): no request ran out of time; no earlier answer is spoken for it (a
+                # round 1 that found a denial_lookup spoke that denial).
+                raise
             # Cosecha 05-11 (uso real con el modelo local): a turn of two minutes wrote its answer twice, the check asked for
             # it again both times, and the conversation's shrink (17 s to read it again) took each request past its 24 s.
             # The App asks only once more, and the person heard nothing until they asked. The first time the App still asks;
@@ -6578,17 +8137,75 @@ class Mind:
             return self._spoken_instead(request_id, stage, turn, content, reply, started)
         finally:
             # The note was for that one answer: the conversation keeps what was said, not the check (nor the answer it read).
+            turn.pop("source_noted", None)
             for gone in (note, draft):
                 for index in range(len(conv) - 1, -1, -1):
                     if conv[index] is gone:
                         del conv[index]
                         break
-        if result.get("kind") == "conversation" and not result.get("reply"):
-            # Nothing written the second time: the first answer is spoken (the trace has it as contradicted).
+        if result.get("kind") == "conversation" and not result.get("reply") and not turn.get("act_asked"):
+            # Nothing written the second time: the first answer is spoken (the trace has it as contradicted). APPB18D (M1):
+            # not after ACT_ASK_NOTE: every earlier answer of the turn told the act, and its silence is kept.
             conv.append({"role": "assistant", "content": content})
             result["reply"] = content
-        elif (denied or stale or rate or unopened or lookup or recall) and result.get("kind") != "conversation":
-            turn.pop("checked", None)  # it acted: its answer after the results is checked as any other
+        elif (denied or stale or rate or unopened or lookup or recall or sourceless) and result.get("kind") != "conversation":
+            # it acted: its answer after the results is checked as any other (RVS34 B1: after SOURCE_NOTE's search, read as
+            # the second one, a tool's name in it spoke the draft from memory in its place)
+            turn.pop("checked", None)
+        return result
+
+    def _past_reading(self, calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """LIM12H: the calls that are not a read of the network and nothing else, as the catalog weighs each tool
+        (read_only, the network effect alone, not a stub)."""
+        return [c for c in calls if self.risk.get(c["wire"]) != "read_only" or c["wire"] in self._stubs
+                or set(self.effects.get(c["wire"]) or ()) != {"network"}]
+
+    def _source_act_dropped(self, request_id: Any, stage: str, turn: dict[str, Any], draft: str,
+                            acts: list[dict[str, Any]], reply: dict | None, started: float) -> dict[str, Any]:
+        """LIM12H: nothing of a reply that acts in the round SOURCE_NOTE brings runs or enters the conversation; the
+        draft is spoken, what the answer would have been without the note. The trace names every call dropped."""
+        names = [self.wire_to_op.get(c["wire"], c["wire"]) for c in acts]
+        self._log(stage, started, reply, text=None if turn.get("private") else turn["text"], kind="source_act_dropped",
+                  operation=names[0], operations=names, arguments=None, content=None)
+        return self._spoken_instead(request_id, stage, turn, draft, reply, started)
+
+    def _act_facts(self, finding: dict[str, Any]) -> dict[str, str]:
+        """APPB18B: ACT_NOTE's typed fact: what the answer said, and a call of this catalog that does an act of its kind
+        (answer_check.act_operation), as an example. APPB18D: with none, ``tool`` is "" and the note is ACT_NONE_NOTE,
+        which offers nothing (revisión de APPB18B, M4: «a call» asked whether to do what no tool here does)."""
+        op = act_operation(str(finding.get("now") or ""), self.wire_to_op.values())
+        return {"said": str(finding.get("said") or ""),
+                "tool": _t("una llamada como {0}").format(self.wires.name(op)) if op else ""}
+
+    def _act_asked(self, request_id: Any, stage: str, turn: dict[str, Any], findings: list[dict], shown: Any,
+                   started: float) -> dict[str, Any]:
+        """APPB18B: the third answer still told an act done now that no operation did: it is not spoken. The model is
+        asked once more, words only, to ask the person (ACT_ASK_NOTE); that answer is spoken as it is. APPB18D (revisión
+        de APPB18B, M1): when that fourth request runs out of time, or comes back empty, the trace keeps round 4. Out of
+        time, the failure goes on as any request's does (decide takes the turn back, nothing is said): every answer it
+        had told the act, a falsehood weighs more than the silence, and a turn ended empty here (tried first) left the
+        person's request unanswered in the conversation, for the next turn to act on late (revisión de APPB18D). APPB18E
+        (revisión de APPB18D, C2): an empty answer here fails the same way (ActAskedEmpty), never a turn ended with no
+        words; and (m1) the trace says round 5 when the fourth came and the fifth, asked by say_once, is what failed."""
+        turn["act_asked"] = True
+        conv = turn["conv"]
+        note = {"role": "user", "content": ACT_ASK_NOTE.format(said=str(findings[0].get("said") or ""))}
+        conv.append(note)
+        try:
+            result = self._next(request_id, stage, turn, final=True)
+        except TimeoutError:
+            self._log("turn.check", started, None, round=5 if turn.get("act_said_again") else 4, findings=shown,
+                      kept=False, timed_out=True)
+            raise
+        finally:
+            for index in range(len(conv) - 1, -1, -1):
+                if conv[index] is note:
+                    del conv[index]
+                    break
+        if result.get("kind") == "conversation" and not result.get("reply"):
+            self._log("turn.check", started, None, round=5 if turn.get("act_said_again") else 4, findings=shown,
+                      kept=False, empty=True)
+            raise ActAskedEmpty("the answer after ACT_ASK_NOTE came back empty")
         return result
 
     def _spoken_instead(self, request_id: Any, stage: str, turn: dict[str, Any], content: str, reply: dict | None,
@@ -7117,9 +8734,17 @@ class Mind:
                 # read as no, 3 of 3); a line after it that asks nothing drops it in the App (NativeTurnLoop.Publish).
                 turn["queue"], turn["not_their_yes"] = [], call["id"]
                 call = {**call, "arguments": {"answer": "unclear"}}
-            refused = self._repeat_refused(turn, name, call)
+            refused = self._repeat_refused(turn, name, call) or self._effect_done(turn, call)
             if refused:
-                return self._close_repeat(request_id, turn, call, reply, stage, started, *refused)
+                # GUA9 (RVT5 A3): the same close held while its dialog waits leaves the turn's tools open once, so the
+                # model can still press the button the person's words ask for (it says how); a second one ends them.
+                again = refused[0] == "dialog_close_again" and not turn.get("dialog_again")
+                turn["dialog_again"] = turn.get("dialog_again") or refused[0] == "dialog_close_again"
+                if refused[0] == "effect_done":
+                    # REPE1: so does the first call already done (the model may go on with the next step of what was
+                    # asked); a second one ends them.
+                    again, turn["effect_again"] = not turn.get("effect_again"), True
+                return self._close_repeat(request_id, turn, call, reply, stage, started, *refused, final=not again)
             unopened = self._unopened(turn, call)
             if unopened:
                 held = json.loads(unopened)
@@ -7140,16 +8765,48 @@ class Mind:
                 return self._held_back(request_id, turn, call, reply, stage, started, unsaid, PLACE_UNSAID_REFUSED,
                                        "said_place")
             unsaid = self._unsaid_app(turn, name, call)
-            if unsaid:
+            # CONS1 (VIVO33 caso 31, E 1 de 2; banco: «abre administrator» opened «Windows PowerShell» after the guard had held
+            # «Command Prompt»): an app_open the guard has already held once in this turn, and whose name nobody said either,
+            # is no longer held back to the model but goes on marked «unnamed»: the App holds it for the person's «sí».
+            app_unnamed = bool(unsaid) and bool(turn.get("app_told")) and name not in CLOSE_OPS
+            if unsaid and not app_unnamed:
                 turn["app_told"] = True
                 return self._held_back(request_id, turn, call, reply, stage, started, unsaid,
                                        APP_UNCLOSED_REFUSED if name in CLOSE_OPS else APP_UNSAID_REFUSED, "said_app")
+            window_id = self._close_that_window(turn, name, call)
+            if window_id:
+                call = {**call, "arguments": {"windowId": window_id}}
+            several = "" if window_id else self._close_many(turn, name, call)
+            if several:
+                turn["many_told"] = True
+                return self._held_back(request_id, turn, call, reply, stage, started, several, CLOSE_MANY_REFUSED, "close_one")
+            several = "" if window_id else self._close_named(turn, name, call)
+            if several:
+                turn["named_told"] = turn.get("named_told", 0) + 1
+                return self._held_back(request_id, turn, call, reply, stage, started, several, CLOSE_MANY_REFUSED, "close_one")
+            longer, longer_refused = self._longer_app(turn, name, call)
+            if longer:
+                turn["app_whole_told"] = True
+                return self._held_back(request_id, turn, call, reply, stage, started, longer, longer_refused,
+                                       "said_app_whole")
             other = self._store_said(turn, name, call)
             if other:
                 turn["store_told"] = True
                 return self._held_back(request_id, turn, call, reply, stage, started, other, STORE_SAID_REFUSED,
                                        "said_store")
+            untitled, untitled_refused = self._title_unsaid(turn, name, call)
+            # APPB14: once in a turn back to the model; made again in that turn (the same or another title not theirs),
+            # it goes on marked for the App to hold for their «sí» (NativeTurnLoop.TitleNotSaidCause), as CONS1 does.
+            title_unsaid = bool(untitled) and bool(turn.get("title_told"))
+            if untitled and not title_unsaid:
+                turn["title_told"] = True
+                return self._held_back(request_id, turn, call, reply, stage, started, untitled, untitled_refused,
+                                       "said_title")
             unsaid = self._ring_days(turn, name, call)
+            if unsaid and turn.get("days_told"):
+                # VIVA2: a daily call on days said as every week was held already: no escape of «once»
+                return self._close_repeat(request_id, turn, call, reply, stage, started, "said_days",
+                                          unsaid, RING_DAYS_REFUSED)
             if unsaid:
                 turn["days_told"] = True
                 return self._held_back(request_id, turn, call, reply, stage, started, unsaid, RING_DAYS_REFUSED,
@@ -7159,6 +8816,15 @@ class Mind:
                 turn["engine_told"] = True
                 return self._held_back(request_id, turn, call, reply, stage, started, engine, ENGINE_SAID_REFUSED,
                                        "said_engine")
+            sent = self._recalled_sent(turn, name, call)
+            if sent and turn.get("beat") and turn.get("recalled_told"):
+                return self._close_repeat(request_id, turn, call, reply, stage, started, "recalled_sent",
+                                          RECALLED_SENT_AGAIN, RECALLED_SENT_REFUSED)
+            if sent and turn.get("beat"):
+                # Nobody asked a heartbeat and nobody is there to answer a card: it never sends the name.
+                turn["recalled_told"] = True
+                return self._held_back(request_id, turn, call, reply, stage, started, recalled_not_run(sent, call["wire"]),
+                                       RECALLED_SENT_REFUSED, "recalled_sent")
             left_out =self._left_out(turn, name, call)
             if left_out:
                 return self._left_out_back(request_id, turn, call, reply, stage, started, left_out)
@@ -7212,6 +8878,25 @@ class Mind:
             result.update(kind="action", operation=name, arguments=arguments)
             if turn.get("their_yes") == name:
                 result["theirYes"] = True  # SIS3: the person's yes, read by _their_answer, goes with this step
+            if app_unnamed or self._close_unnamed(turn, name, call):
+                # The App holds it for the person's «sí» (NativeTurnLoop.HeldForTheYes, cause app_not_named).
+                result["unnamed"] = True
+            said_name = turn.get("name_not_said")
+            if said_name and said_name[0] is call:
+                # APPB12: an installed application whose name lacks a word of the one the person said; the App holds it
+                # for their «sí» with both names on its card (NativeTurnLoop.HeldForTheYes, cause app_name_not_said).
+                result["unnamed"] = True
+                result["saidName"] = said_name[1]
+            if title_unsaid:
+                # APPB14: a new document whose title (or title and text) is not the person's, made again after it went
+                # back once: the App holds it for their «sí», its title on the card (NativeTurnLoop.TitleNotSaidCause).
+                result["unnamed"] = True
+                result["unsaidTitle"] = str(call["arguments"].get("title") or "").strip()
+            if sent:
+                # PRIV4 (RVS41 A1): the App holds it for the person's «Sí» (NativeTurnLoop.HeldForTheYes, cause
+                # memory_name), as any call it holds: the card or confirm_pending, typed, and the rules a spoken answer
+                # already has. No message of theirs is read as that «sí».
+                result["recalled"] = True
             if turn.get("unsure") is call:
                 result["unsure"] = True
         elif content:
@@ -7249,6 +8934,17 @@ class Mind:
                 and not _CLOSE_SAID.search(_fold(str(turn.get("text") or "")))
                 and not Mind._asked_of(turn["conv"], str(turn.get("text") or ""), str(call["arguments"].get("label") or ""))):
             return "close_unsaid", CLOSE_NOT_RUN, CLOSE_REFUSED
+        # Aid «dialog_close_again» (GUA7): the same close as the one whose dialog the App checked is still waiting.
+        from .close_dialog import CLOSES
+        waiting = turn.get("dialog")
+        if (waiting is not None and waiting.app and name.replace("_", ".") in CLOSES
+                and _aid_on("dialog_close_again")
+                and _fold(str(call["arguments"].get("appId") or "")).strip() == _fold(waiting.app).strip()):
+            buttons = ", ".join(f"«{b}»" for b in waiting.buttons)
+            reason = DIALOG_CLOSE_AGAIN.format(app=waiting.app, buttons=buttons or "not read",
+                                               press=(turn.get("dialog_press") or "") if buttons else "")
+            held = json.dumps({"status": "not_run", "reason": reason}, ensure_ascii=False)
+            return "dialog_close_again", held, DIALOG_CLOSE_AGAIN_REFUSED
         # Since the last other call that acted, whatever it said (a window already gone, an app opened: the same close
         # runs again); its first result since then is the earlier one.
         unchanged, first = False, None
@@ -7301,20 +8997,61 @@ class Mind:
             return "flip_closed", *flip_not_run(earlier.get("arguments") or {}, call["arguments"])
         return None
 
+    def _effect_done(self, turn: dict[str, Any], call: dict[str, Any]) -> tuple[str, str, str] | None:
+        """Aid «effect_done» (EFFECT_DONE_NOT_RUN): this call already completed with these arguments in this turn of the
+        person, no other call acted since, and its catalog says that making it again adds nothing: (the trace's kind,
+        its result with the first one's, its facts); None: it runs. Only the form is compared (the tool, its arguments
+        as _call_key writes them); a call that failed, or whose effect is uncertain, is no earlier one."""
+        if not _aid_on("effect_done") or _repeat_adds(self.adds.get(call["wire"]), call["arguments"]) is not False:
+            return None
+        arguments, first, done = _call_key(call["arguments"]), None, 0
+        # What acted (ACTED): one that only gave its output (a list of the same tool), came back unchanged or failed
+        # changed nothing; a tool with no fact of its own (a command: RVR1 A5) may have changed anything.
+        acted = tuple(VERIFICATION[kind] for kind in ACTED)
+        for receipt in turn.get("receipts") or []:
+            if receipt.get("read") or not receipt.get("completed"):
+                continue
+            same = receipt.get("tool") == call["wire"] and _call_key(receipt.get("arguments") or {}) == arguments
+            sure = not (isinstance(ended := _loaded(receipt.get("observation")), dict)
+                        and ended.get("effectUncertain") is True)
+            done += same and sure
+            if not same and (str(receipt.get("outcome") or "").startswith(acted)
+                             or receipt.get("tool") not in self.adds):
+                first = None  # another call that acted: what it did may have undone the first one
+            elif same and sure and first is None:
+                first = receipt
+        if first is None:
+            return None
+        ended = str(first.get("outcome") or "").partition(";")[0].strip()
+        # REPE2 (DI02, «puse dos eventos» with one made): that it was not made and how many were made are said as data too.
+        # Last, after the reason and what to tell: with the data first the 4B made up a reason of its own («no puedo crear
+        # dos notas con el mismo título», 3 samples, none of the repe1 form), as with the earlier wordings of the reason
+        # (DI01, DI03); with the data last the same seeds gave none (INFORME_REPE2).
+        result = {"status": "not_run", "reason": EFFECT_DONE_NOT_RUN.format(ended=ended, n=done),
+                  "earlier": _loaded(first.get("observation")), "next": EFFECT_DONE_NEXT,
+                  "made": False, "timesMadeInThisTurn": done}
+        return "effect_done", json.dumps(result, ensure_ascii=False), EFFECT_DONE_REFUSED.format(ended=ended, n=done)
+
     def _close_repeat(self, request_id: Any, turn: dict[str, Any], call: dict[str, Any], reply: dict | None,
-                      stage: str, started: float, kind: str, result: str, refused: str) -> dict[str, Any]:
+                      stage: str, started: float, kind: str, result: str, refused: str,
+                      final: bool = True) -> dict[str, Any]:
         """A refused repeat (_repeat_refused) ends its turn's calls: it and the calls queued behind it do not run, its
         result says why with the turn's facts, and the model answers in words from what the results show, as when the
-        App closes a turn (NO_MORE_CALLS)."""
+        App closes a turn (NO_MORE_CALLS). Not ``final``: the same, with the turn's tools still open."""
         done = turn.setdefault("done", [])
         done.append(f"{call['wire']} → {refused}")
+        if not final:
+            # RVR1 A4: with the tools still open, the calls written behind it did not run either: the line says so.
+            done += [f"{later['wire']} → {GIST_NOT_RUN}" for later in turn.get("queue") or []]
         line = _said_once(done) if _aid_on("facts_once") else done
         for later in [call, *(turn.get("queue") or [])]:
-            told = result + TURN_FACTS + "; ".join(line) + "]" + NO_MORE_CALLS if later is call else NOT_RUN
+            told = (result + TURN_FACTS + "; ".join(line) + "]" + (NO_MORE_CALLS if final else "") if later is call
+                    else NOT_RUN if final else NOT_RUN_BEHIND)
             turn["conv"].append({"role": "tool", "tool_call_id": later["id"], "content": told})
             turn.setdefault("receipts", []).append({
                 "op": self.wire_to_op.get(later["wire"], later["wire"]), "tool": later["wire"],
-                "arguments": later["arguments"], "observation": result if later is call else NOT_RUN,
+                "arguments": later["arguments"],
+                "observation": result if later is call else NOT_RUN if final else NOT_RUN_BEHIND,
                 "outcome": GIST_NOT_RUN, "completed": False,
                 "read": self.risk.get(later["wire"]) == "read_only"})
         turn["queue"], turn["awaiting"] = [], None
@@ -7322,7 +9059,7 @@ class Mind:
         self._log(stage, started, reply, text=None if private else turn["text"], kind=kind,
                   operation=self.wire_to_op.get(call["wire"], call["wire"]),
                   arguments=None if private else call["arguments"], content=None)
-        return self._next(request_id, stage, turn, final=True)
+        return self._next(request_id, stage, turn, final=final)
 
     def _unopened(self, turn: dict[str, Any], call: dict[str, Any]) -> str:
         """Aid «unopened_app», when this call types or presses a key and the turn has not told it yet: the result that
@@ -7418,25 +9155,70 @@ class Mind:
 
     def _unsaid_app(self, turn: dict[str, Any], name: str, call: dict[str, Any]) -> str:
         """Aid «said_app» (INT36A; app_close INT36F): the result that holds an app_open or app_close whose appId is a
-        name of the installed list that neither the person's words of the conversation, BAXY's own nor any of its
+        name of the installed list (opening, APPB18: or a name the data give one of the list) that neither the person's words of the conversation, BAXY's own nor any of its
         results show (nor, closing, the window in front when they spoke), not even alike in spelling; empty, it runs.
-        Said once in a turn."""
-        if name not in ("app.open", "app_open", *CLOSE_OPS) or turn.get("beat") or turn.get("app_told") \
-                or not _aid_on("said_app"):
+        Said once in a turn: an app_close after that runs; an app_open after that comes back all the same, and the
+        caller sends it on for the person's «sí» (CONS1)."""
+        if name not in ("app.open", "app_open", *CLOSE_OPS) or turn.get("beat") \
+                or (name in CLOSE_OPS and turn.get("app_told")) or not _aid_on("said_app"):
             return ""
         app = str(call["arguments"].get("appId") or "").strip()
         words = str(turn.get("said") or turn.get("text") or "")
         front = (turn.get("in_front") or {}) if name in CLOSE_OPS else {}
-        shown = " ".join([str(m.get("content") or "") for m in turn["conv"] if m.get("role") in ("user", "assistant")
+        # VIVA2 (T23 of VIVO6): the name in the result of an ACTION is no word of the person's: game.store.search opened
+        # Steam, its result said «Steam», and that legitimated the three app_open Steam that came after. A read's result
+        # (a list, a search) still shows names. A result whose call is not known here, or whose risk is not, counts as before.
+        wires = {call.get("id"): (call.get("function") or {}).get("name") for message in turn["conv"]
+                 for call in message.get("tool_calls") or [] if isinstance(call, dict)}
+        acted = {call_id for call_id, wire in wires.items() if self.risk.get(str(wire), "read_only") != "read_only"}
+        # APPB18 (banco, lista del PC: «abre una aplicación cualquiera» → «Abro Spotify para ti.» with app_open Spotify,
+        # opened with no card; APPB12 c10:6): BAXY's words count as an offer the person took only when the person spoke
+        # after them; those it writes after their last words (with this very call, or a draft a note of the turn holds,
+        # UNDONE_NOTE) nobody heard.
+        # Closing, as before (revisión: INT36F saw a held close left open).
+        heard = len(turn["conv"]) if name in CLOSE_OPS else max(
+            (at for at, m in enumerate(turn["conv"]) if m.get("role") == "user"
+             and not str(m.get("content") or "").startswith("[")), default=len(turn["conv"]))
+        shown = " ".join([str(m.get("content") or "") for at, m in enumerate(turn["conv"])
+                          if m.get("role") in ("user", "assistant") and (m.get("role") == "user" or at < heard)
                           and not str(m.get("content") or "").startswith("[")]
                          + [str(m.get("content") or "") for m in turn["conv"] if m.get("role") == "tool"
-                            and not str(m.get("content") or "").startswith(NOT_RUN_MARK)]
+                            and not str(m.get("content") or "").startswith(NOT_RUN_MARK)
+                            and m.get("tool_call_id") not in acted]
                          + [str(front.get("title") or ""), str(front.get("process") or ""), words])
-        if not app or not words.strip() or not self._listed(app) or not _latin_only(app + shown):
+        listed = self._listed(app)
+        # APPB18 (VIVOPC10 B3: «ábreme un programa para escribir» → app_open {appId: "Notepad"}, the Bloc de notas opened
+        # with no question 2 of 2): a name outside the list does not always fail as not installed; the core resolves it
+        # (Windows runs notepad.exe). Opening, one the data give an installed name of the list (its other names in
+        # app_aliases.v1.json, the data the kernel reads as well: «Notepad» → «Bloc de notas») is judged too: by its own
+        # words and by those of that installed name. Any other name outside the list (revisión: «winword», «Microsoft
+        # Photos», which the data do not resolve) and every one closing run as before. SETT1B: «Settings» is judged too, as
+        # the Configuración the core resolves it to by the names of app_places.v1.json (_listed_as), though not said by them.
+        standing = [] if listed or name in CLOSE_OPS else self._listed_as(app)
+        # CALC4 (LECTOR_CALC2 §3; VIVO53 C1-X4: «abre algo para hacer cuentas» → app_open Calculator opened with no card
+        # 5 of 5, the start's read of the installed list had failed): with no verified list nothing says what is
+        # installed, and the core may open the name all the same (it reads the catalog in the opening itself). Opening,
+        # such a name is judged too: by its own words and by another of its names in app_aliases.v1.json said
+        # (_alias_said), not by one word of such a name (revisión: «windows» of «calculadora de windows» is no name said).
+        unknown = name not in CLOSE_OPS and not listed and not standing and self.apps_unverified
+        if not app or not words.strip() or (not listed and not standing and not unknown) or not _latin_only(app + shown):
             return ""
         seen = set(_words(shown).split())
-        if any(_alike(word, other) for word in _words(app).split() if len(word) >= 3 for other in seen):
+        if says_a_word_of(app, shown):
             return ""
+        # APPB18 (banco: «open the settings app» → Configuración, «open the snipping tool» → Recortes, «open notepad» →
+        # Bloc de notas held, the model then asked or told a reason): opening, another name of it in app_aliases said
+        # whole is it said, as closing (INT36F); whole only, as APPB12 («notitas» is alike «notas»), and not when their
+        # words name another installed application too («abre paint, no el bloc»: which one is theirs is not read here).
+        if name not in CLOSE_OPS and _alias_said(app, _words(shown), seen, alike=False) and not any(
+                other != app and re.search(rf"(?<![^\W_]){re.escape(_fold(other))}(?![^\W_]|\+)", _fold(words))
+                for other in self._installed_names()):  # with its signs: «Notepad++» is not «notepad»
+            return ""
+        if not listed and (_alias_said(app, _words(shown), seen)
+                           or any(says_a_word_of(other, shown) for other in standing)):
+            return ""
+        if not listed:
+            return app_unsaid_not_run(call["wire"], app, words)
         # INT36F (b2p-41 on the first wording: «el bloc de notas» → app_close Notepad held, and the model, told so, left
         # it open 11 of 20, «no lo cerré porque no encontré la aplicación exacta»): closing, a name the person said for
         # the same application (app_aliases.v1.json) is that application said.
@@ -7445,6 +9227,417 @@ class Mind:
         if name in CLOSE_OPS and self._same_app(turn, app, words):
             return ""
         return (app_unclosed_not_run if name in CLOSE_OPS else app_unsaid_not_run)(call["wire"], app, words)
+
+    @staticmethod
+    def _spoken(text: Any) -> str:
+        """A text as words between spaces, folded, with no signs: how a title is looked for in what the person said."""
+        return " " + " ".join(re.findall(r"\w+", _fold(str(text or "")))) + " "
+
+    def _resolved_windows(self, turn: dict[str, Any]) -> list[dict[str, Any]]:
+        """The windows the window_resolve results of this turn listed, each with its windowId, program, title, state and
+        whether it is in front; one window listed twice is the later listing."""
+        issued: dict[Any, Any] = {}
+        listed: dict[Any, dict[str, Any]] = {}
+        for message in turn["conv"]:
+            for earlier in message.get("tool_calls") or []:
+                if isinstance(earlier, dict):
+                    issued[earlier.get("id")] = (earlier.get("function") or {}).get("name")
+            wire = str(issued.get(message.get("tool_call_id")))
+            if message.get("role") != "tool" or self.wire_to_op.get(wire, wire) not in ("window.resolve", "window_resolve"):
+                continue
+            try:
+                node = json.loads(str(message.get("content") or "").split(TURN_FACTS, 1)[0])
+            except json.JSONDecodeError:
+                continue
+            for window in (node.get("observed") if isinstance(node.get("observed"), dict) else node).get("windows") or []:
+                if isinstance(window, dict) and window.get("windowId"):
+                    listed[window["windowId"]] = window
+        return list(listed.values())
+
+    def _titled_resolves(self, turn: dict[str, Any]) -> list[list[dict[str, Any]]]:
+        """The windows each window_resolve of this turn listed when what it asked for was no program of theirs (a title, a
+        name of a document): the model looked for a window by what the person called it, and the result is that window."""
+        issued: dict[Any, tuple[Any, Any]] = {}
+        found: list[list[dict[str, Any]]] = []
+        for message in turn["conv"]:
+            for earlier in message.get("tool_calls") or []:
+                if isinstance(earlier, dict):
+                    function = earlier.get("function") or {}
+                    issued[earlier.get("id")] = (function.get("name"), function.get("arguments"))
+            wire, raw = issued.get(message.get("tool_call_id"), (None, None))
+            wire = str(wire)
+            if message.get("role") != "tool" or self.wire_to_op.get(wire, wire) not in ("window.resolve", "window_resolve"):
+                continue
+            try:
+                asked = json.loads(raw) if isinstance(raw, str) else dict(raw or {})
+                node = json.loads(str(message.get("content") or "").split(TURN_FACTS, 1)[0])
+            except (json.JSONDecodeError, TypeError, ValueError):
+                continue
+            name = _fold(str(asked.get("applicationName") or asked.get("process") or ""))
+            windows = [window for window in (node.get("observed") if isinstance(node.get("observed"), dict) else node).get(
+                "windows") or [] if isinstance(window, dict) and window.get("windowId")]
+            if name and windows and all(_fold(str(window.get("processName") or "")) != name for window in windows):
+                found.append(windows)
+        return found
+
+    def _said_windows(self, turn: dict[str, Any], app: str) -> list[dict[str, Any]]:
+        """The open windows the App says their words name (the turn's «named») whose whole title they said and whose program
+        is a word of the appId: they named a window, not the application."""
+        said = self._spoken(turn.get("said") or turn.get("text"))
+        return [window for window in turn.get("named_windows") or []
+                if isinstance(window, dict) and self._spoken(window.get("title")).strip() and self._spoken(window.get("title")) in said
+                and self._spoken(window.get("process")).strip() and self._spoken(window.get("process")) in self._spoken(app)]
+
+    def _close_gate(self, turn: dict[str, Any], name: str, call: dict[str, Any]) -> str:
+        """The appId of an app_close by the application's name that aid «close_one» looks at; empty for any other call."""
+        app = str(call["arguments"].get("appId") or "").strip()
+        return app if name in CLOSE_OPS and not call["arguments"].get("windowId") and not turn.get("beat") \
+            and _aid_on("close_one") else ""
+
+    def _close_that_window(self, turn: dict[str, Any], name: str, call: dict[str, Any]) -> str:
+        """Aid «close_one» (CONS1), first form: the windowId of the one window of this turn's window_resolve results that
+        their words name by its whole title (the App's «named» list), or that the model's own look by a title (no program)
+        found alone, for an app_close by the name of its program or by the title itself; empty, it goes on. The call then
+        closes that window and no other, as the person said: narrower than the one the model wrote, never wider."""
+        app = self._close_gate(turn, name, call)
+        if not app:
+            return ""
+        titles = {self._spoken(window.get("title")) for window in self._said_windows(turn, app)}
+        found = {window["windowId"] for window in self._resolved_windows(turn) if self._spoken(window.get("title")) in titles}
+        if titles and len(found) == 1:
+            return found.pop()
+        # Or the one window the model's own look by a title found (not by the program): by the program's name it would close
+        # every window of it.
+        for windows in self._titled_resolves(turn)[-1:]:
+            same = [window for window in windows if self._spoken(window.get("processName")).strip()
+                    and self._spoken(window.get("processName")) in self._spoken(app)]
+            if len(windows) == 1 and len(same) == 1:
+                return str(same[0]["windowId"])
+        return ""
+
+    def _close_many(self, turn: dict[str, Any], name: str, call: dict[str, Any]) -> str:
+        """Aid «close_one» (CONS1): the result that holds an app_close by appId when a window_resolve of this turn listed
+        two or more windows of that application (their program, folded, is the appId); empty, it runs. Said once in a
+        turn."""
+        app = self._close_gate(turn, name, call)
+        if not app or turn.get("many_told"):
+            return ""
+        same = [{key: window[key] for key in ("windowId", "title", "state", "foreground") if key in window}
+                for window in self._resolved_windows(turn) if _fold(str(window.get("processName") or "")) == _fold(app)]
+        return close_many_not_run(call["wire"], app, same) if len(same) >= 2 else ""
+
+    def _close_named(self, turn: dict[str, Any], name: str, call: dict[str, Any]) -> str:
+        """Aid «close_one» (CONS1), the second form: the result that holds an app_close by appId when their words say, whole,
+        the title of an open window of that program (the App's «named» list); empty, it runs. Said up to three times in a
+        turn: the model that calls again after the first (the same, or the program's name after a not found) is told
+        again, and then it runs."""
+        app = self._close_gate(turn, name, call)
+        if not app or turn.get("named_told", 0) >= 3:
+            return ""
+        named = [{"title": window.get("title"), "process": window.get("process")} for window in self._said_windows(turn, app)]
+        return close_named_not_run(call["wire"], self.wires.name("window.resolve"), app, named) if named else ""
+
+    def _close_unnamed(self, turn: dict[str, Any], name: str, call: dict[str, Any]) -> bool:
+        """CONS6 (VIVO35 31·A3: «cierra la ventana Administrator: Windows PowerShell» → window_resolve of «Símbolo del
+        sistema», not found, and app_close {appId: "Símbolo del sistema"} ran with no card: a cmd.exe of another session,
+        with no window, was asked to quit and did; «said_app» had let it by because BAXY's own question of an earlier turn,
+        «¿Abro Símbolo del sistema?», showed the name). Whether an app_close by the application's name closes one the
+        person's own words of this conversation do not name (names_app, the form compared: each word of the name, or
+        another of its names), nor the window in front when they spoke: as an app_open nobody named (CONS1), the App holds
+        it for their «sí» (NativeTurnLoop.HeldForTheYes), with no window to lose too. BAXY's words and the results do not
+        name it for them, but for BAXY's last reply before their words, which they answer («¿Lo cierro?» → «sí»: REPC1, a
+        second «sí» after the first); a close by windowId is of the window they meant (aid «close_one»). CONS6B (RVQ39 B1):
+        not that reply once a close of this appId was held or refused (_close_held_before): it is the card's question."""
+        if name not in CLOSE_OPS or call["arguments"].get("windowId") or turn.get("beat") or not _aid_on("said_app"):
+            return False
+        app = str(call["arguments"].get("appId") or "").strip()
+        front = turn.get("in_front") or {}
+        said = [(i, str(m.get("content") or "")) for i, m in enumerate(turn["conv"]) if m.get("role") == "user"
+                and str(m.get("content") or "") and not str(m.get("content") or "").startswith("[")]
+        theirs = [content for _, content in said]
+        last = said[-1][0] if said else 0
+        answered = "" if self._close_held_before(turn, app) else next(
+            (str(m.get("content") or "") for m in reversed(turn["conv"][:last])
+             if m.get("role") == "assistant" and str(m.get("content") or "").strip()), "")
+        words = " ".join([*theirs, str(turn.get("said") or turn.get("text") or ""), str(front.get("title") or ""),
+                          str(front.get("process") or ""), answered])
+        return bool(app) and not names_app(app, words)
+
+    def _title_unsaid(self, turn: dict[str, Any], name: str, call: dict[str, Any]) -> tuple[str, str]:
+        """Aid «said_title» (APPB14, VIVOPC7 caso 43): the result that holds an office_document_create whose new document
+        is not the person's by form, and the line that tells why; empty, it runs. With no text, the document is only its
+        title: held when a word of it of three letters or more (or with a digit) is not alike any word of theirs in the
+        conversation nor of BAXY's words just before their last ones (the form a reminder's text is held to, every word
+        theirs). With text, held when neither its title nor its text holds one of those words (says_a_word_of, as a
+        label). Words in another alphabet are not judged. Said once in a turn: the same after that goes on marked for
+        the App to hold for their «sí», the title on its card (Mind.decide: «unnamed», «unsaidTitle»)."""
+        if name not in DOCUMENT_OPS or turn.get("beat") or not _aid_on("said_title"):
+            return "", ""
+        arguments = call["arguments"]
+        title = str(arguments.get("title") or "").strip()
+        given = arguments.get("paragraphs")
+        paragraphs = [str(p) for p in given if isinstance(p, str) and p.strip()] if isinstance(given, list) else []
+        conv = turn["conv"]
+        own = [i for i, m in enumerate(conv) if m.get("role") == "user" and not str(m.get("content") or "").startswith("[")]
+        answered = next((str(m.get("content") or "") for m in reversed(conv[:own[-1]] if own else [])
+                         if m.get("role") == "assistant" and str(m.get("content") or "").strip()), "")
+        theirs = " ".join([*(str(conv[i].get("content") or "") for i in own), str(turn.get("said") or turn.get("text") or ""),
+                           answered])
+        if not title or not _latin_only(title + " ".join(paragraphs) + theirs):
+            return "", ""
+        if paragraphs:
+            if says_a_word_of(title + " " + " ".join(paragraphs), theirs):
+                return "", ""
+            return document_unsaid_not_run(call["wire"], title), DOCUMENT_UNSAID_REFUSED
+        seen = set(_words(theirs).split())
+        judged = [word for word in dict.fromkeys(re.findall(r"[^\W_]+", title))
+                  if len(_fold(word)) >= 3 or any(ch.isdigit() for ch in word)]
+        unsaid = [word for word in judged if not any(_alike(_fold(word), other) for other in seen)]
+        wanted = [_fold(word) for word in judged]
+        in_a_row = any(any(all(_alike(word, said[at + i]) for i, word in enumerate(wanted))
+                           for at in range(len(said) - len(wanted) + 1))
+                       for source in [*(str(conv[i].get("content") or "") for i in own),
+                                      str(turn.get("said") or turn.get("text") or ""), answered]
+                       for said in [[word for word in _words(source).split() if len(word) >= 3 or any(
+                           ch.isdigit() for ch in word)]])
+        if judged and not unsaid and not (in_a_row and TITLE_IN_A_ROW):
+            # Every word of the title is theirs, not one after another: whether they gave it as the title is read apart
+            # (TITLE_SAID_*).
+            last = str(conv[own[-1]].get("content") or "") if own else str(turn.get("said") or turn.get("text") or "")
+            read = turn.setdefault("title_read", {})
+            if last not in read:
+                read[last] = self._title_said(turn, last, answered)
+            written = read[last]
+            if written is None:
+                return "", ""
+            gave = set() if _words(written).split()[:1] == [TITLE_SAID_NONE] else {
+                other for other in _words(written).split() if any(_alike(other, mine) for mine in seen)}
+            unsaid = [word for word in judged if not any(_alike(_fold(word), other) for other in gave)]
+            given_title: str | None = "" if _words(written).split()[:1] == [TITLE_SAID_NONE] else written
+        else:
+            given_title = None
+        if not unsaid:
+            return "", ""
+        program = "Excel" if str(arguments.get("format") or "") == "xlsx" else "Word"
+        # The call offered only for a program the list of installed applications holds: a name of it with that word.
+        app = next((entry for entry in self._installed_names() if _fold(program) in _words(entry).split()), None)
+        return (title_unsaid_not_run(call["wire"], self.wires.name("app.open"), title, unsaid, app, given_title),
+                TITLE_UNSAID_REFUSED)
+
+    def _close_held_before(self, turn: dict[str, Any], app: str) -> bool:
+        """CONS6B (RVQ39 B1: the card's question «¿Cierro el Símbolo del sistema?» was BAXY's last reply, so the same
+        app_close made again after their words, or after their «no», ran with no card). Whether this conversation has, for
+        an app_close of this appId, a result held because their words did not name it (the App's cause app_not_named, the
+        mind's application_not_named), or their refusal (declined_by_person: to that call, or to the card that held it, as
+        the answer of confirm_pending or of the «No» pressed). The result's typed data, not their words: after it, only the
+        card's «sí» runs that call, and that runs the call held, with none made again."""
+        issued: dict[Any, tuple[Any, Any]] = {}
+        held, waiting = _fold(app), ""
+        for message in turn["conv"]:
+            for earlier in message.get("tool_calls") or []:
+                if isinstance(earlier, dict):
+                    function = earlier.get("function") or {}
+                    issued[earlier.get("id")] = (function.get("name"), function.get("arguments"))
+            wire, raw = issued.get(message.get("tool_call_id"), (None, None))
+            if message.get("role") != "tool":
+                continue
+            try:
+                asked = json.loads(raw) if isinstance(raw, str) else dict(raw or {})
+                node = json.loads(str(message.get("content") or "").split(TURN_FACTS, 1)[0])
+            except (json.JSONDecodeError, TypeError, ValueError):
+                continue
+            if not isinstance(node, dict) or not isinstance(asked, dict):
+                continue
+            wire = str(wire)
+            closing = _fold(str(asked.get("appId") or "")) if self.wire_to_op.get(wire, wire) in CLOSE_OPS else ""
+            if closing == held and (node.get("cause") == "app_not_named" or node.get("error") == "application_not_named"):
+                return True
+            if node.get("error") == "declined_by_person" and (closing or waiting) == held:
+                return True
+            if node.get("status") == "needs_confirmation" and wire != CONFIRM["function"]["name"]:
+                waiting = closing  # the call a card now asks about, which a «no» to that card refuses
+        return False
+
+    def _longer_app(self, turn: dict[str, Any], name: str, call: dict[str, Any]) -> tuple[str, str]:
+        """Aid «said_app_whole» (APP8): the result that holds an app_open whose appId is a name of the installed list that
+        the person's words of this turn hold whole, when the name they said, as the model writes it apart
+        (APP_NAME_*), holds every word of that name and has words it has not («Paint 3D» for «Paint»); and the line
+        that tells why. APP13: when the gate (APP9) says the words show the name with something glued to it and the
+        question apart gets no answer, the call is held too (application_name_unchecked). Empty, it runs. Said once in
+        a turn. APPB12 (VIVO43: «abre el bloc de notas» → «Notas rápidas», opened with no card): an installed name the
+        turn's words hold only in part goes through the same gate and question (_name_not_said)."""
+        if name not in ("app.open", "app_open") or turn.get("beat") or not _aid_on("said_app_whole"):
+            return "", ""
+        app = str(call["arguments"].get("appId") or "").strip()
+        words = str(turn.get("said") or turn.get("text") or "")
+        if not app or not words.strip() or not self._listed(app) or not _latin_only(app + words):
+            return "", ""
+        wanted = _words(app).split()
+        seen = set(_words(words).split())
+        if not wanted:
+            return "", ""
+        if not all(any(_alike(word, other) for other in seen) for word in wanted):
+            return self._name_not_said(turn, call, app, words, wanted, seen)
+        if turn.get("app_whole_told"):
+            return "", ""
+        glued = _name_glued_words(app, words)
+        if glued is None:  # APP9: said as the installed name, it opens as before, no question
+            return "", ""
+        read = turn.setdefault("app_name_read", {})
+        if words not in read:  # asked once per words of the turn, not once per call
+            read[words] = self._name_said(turn, words)
+        written = read[words]
+        folded = _words(written).split()
+        if not folded or not _latin_only(written) \
+                or not all(any(_alike(word, other) for other in folded) for word in wanted):
+            return app_unchecked_not_run(call["wire"], app, glued), APP_UNCHECKED_REFUSED
+        extra = [word for word in re.findall(r"[^\W_]+", written)
+                 if not any(_alike(_fold(word), other) for other in wanted)]
+        if not extra or not all(any(_alike(_fold(word), other) for other in seen) for word in extra):
+            return "", ""  # I181 (C1 de RVL37): words of more nobody said in the turn are not the person's; it runs as before
+        listed_as = next((entry for entry in self._installed_names() if _words(entry) == _words(written)), "")
+        return app_longer_not_run(call["wire"], app, " ".join(written.split()), extra, listed_as), APP_LONGER_REFUSED
+
+    def _name_not_said(self, turn: dict[str, Any], call: dict[str, Any], app: str, words: str, wanted: list[str],
+                       seen: set[str]) -> tuple[str, str]:
+        """APPB12 (VIVO43 A2a: in a PC with no Notepad, «abre el bloc de notas» → app_open «Notas rápidas», an application
+        with the owner's data, opened with no card: «said_app» let it by, «notas» was said). The installed name the
+        turn's words hold only in part: when none of the person's names for that application is said
+        (app_aliases.v1.json) and the gate (APP9, reaching past a small word) shows that part with something glued to it,
+        the model writes apart the name said (APP_NAME_*), as for «Paint 3D». When that name has a word of content the
+        installed one has not and the person said it, the call is not the one they named: another installed application
+        named that way goes back as data, to be called by its name; with none, the call goes on marked for the App to
+        hold for their «sí», with the name they said on its card (Mind.decide: «unnamed», «saidName»: only words of
+        theirs). A word of content is a form: four letters or more, a digit, or three letters that are a word of an
+        installed name written there in capitals («VLC», APPB12C) or that the person wrote in capitals («PDF»); «de»,
+        «la», «del» or «app» are not, though «Editor del Registro» or «Xbox app» is installed (a limit: three lowercase
+        letters of no installed name, «grabadora de voz», «lector de pdf», are not either). A name of which nothing was
+        said (said_app's) or the whole (APP8's) does not come here; nor one said with no verb before it («Bloc de
+        notas.», «Baxi, bloc de notas»: the gate takes a clause's first word for the verb's place, a limit). Both
+        limits are in documentacion/APLAZADOS.md and fixed by tests. Empty, it runs."""
+        part = [word for word in wanted if len(word) >= 3 and any(_alike(word, other) for other in seen)]
+        if not part or _alias_said(app, _words(words), seen, alike=False):
+            return "", ""
+        glued = _name_glued_words(" ".join(part), words, reach=True)
+        if glued is None:  # «abre Epic» for «Epic Games Launcher»: said as a piece of the installed name, no question
+            return "", ""
+        read = turn.setdefault("app_name_read", {})
+        if words not in read:
+            read[words] = self._name_said(turn, words)
+        written = read[words]
+        if not _words(written).strip() or not _latin_only(written):
+            if turn.get("app_whole_told"):
+                return "", ""
+            turn["app_whole_told"] = True
+            return app_unchecked_not_run(call["wire"], app, glued), APP_UNCHECKED_REFUSED
+        # APPB12C: a three-letter word of an installed name counts only written there in capitals («VLC», «OBS»): «del»
+        # of «Editor del Registro» or «app» of «Xbox app» are small words, as for what the person writes («PDF»).
+        named = {_fold(word) for entry in self._installed_names() for word in re.findall(r"[^\W_]+", entry)
+                 if len(word) != 3 or word.isupper()}
+        capitals = {word for word in re.findall(r"[^\W_]+", words) if len(word) >= 2 and word.isupper()}
+        extra = [word for word in re.findall(r"[^\W_]+", written)
+                 if (sum(ch.isalpha() for ch in word) >= 4 or any(ch.isdigit() for ch in word)
+                     or (len(word) == 3 and (_fold(word) in named or word in capitals)))
+                 and not any(_alike(_fold(word), other) for other in wanted)
+                 and any(_alike(_fold(word), other) for other in seen)]
+        if not extra:
+            return "", ""
+        # What the card and the result say they said is only theirs: the run of the written words they said that holds
+        # the first word of content the installed name lacks, without small words at its ends («Bloc de notas» of «Bloc
+        # de notas de Windows»).
+        tokens = list(re.finditer(r"[^\W_]+", written))
+        theirs = [any(_alike(_fold(t.group()), other) for other in seen) for t in tokens]
+        first = next(i for i, t in enumerate(tokens) if t.group() == extra[0] and theirs[i])
+        start, end = first, first
+        while start > 0 and theirs[start - 1]:
+            start -= 1
+        while end + 1 < len(tokens) and theirs[end + 1]:
+            end += 1
+
+        def edge(t: re.Match) -> bool:
+            return len(t.group()) <= 3 and t.group() not in extra and not any(_alike(_fold(t.group()), w) for w in wanted)
+
+        while start < first and edge(tokens[start]):
+            start += 1
+        while end > first and edge(tokens[end]):
+            end -= 1
+        said = " ".join(written[tokens[start].start():tokens[end].end()].split())
+        listed_as = next((entry for entry in self._installed_names() if _words(entry) != _words(app) and (
+            _words(entry) == _words(said) or _alias_said(entry, _words(said), set(), alike=False))), "")
+        if listed_as:  # every time: the card would say that no installed application has that name
+            turn["app_whole_told"] = True
+            return app_longer_not_run(call["wire"], app, said, extra, listed_as), APP_LONGER_REFUSED
+        turn["name_not_said"] = (call, said)
+        return "", ""
+
+    def _listed_as(self, app: str) -> list[str]:
+        """APPB18: the names of the installed list that app_aliases.v1.json gives the same application as ``app``, a name
+        outside the list («Notepad» → «Bloc de notas»; SETT1B: «Settings» → «Configuración», by the names of app_places.v1.json
+        too): what the core opens it as, as far as the data tell."""
+        # revisión: a program's file name is its name («notepad.exe» is «notepad»)
+        bare = re.sub(r" exe $", " ", _words(app))
+        group = LISTED_APPLICATION_NAMES.get(re.sub(r"^ (?:el|la|los|las) ", " ", bare)) or frozenset()
+        return [name for name in self._installed_names()
+                if re.sub(r"^ (?:el|la|los|las) ", " ", _words(name)) in group]
+
+    def _installed_names(self) -> list[str]:
+        """The names of the list configure put in the description of app_open, as written there."""
+        marker = "Installed applications (use one of these names as appId): "
+        for tool in self.tools:
+            description = str(tool["function"].get("description") or "")
+            if tool["function"]["name"] != "app_open" or marker not in description:
+                continue
+            tail = re.split(r"\.(?: |$)", description.split(marker, 1)[1], maxsplit=1)[0]
+            return [entry.strip() for entry in tail.split(";") if entry.strip()]
+        return []
+
+    def _name_said(self, turn: dict[str, Any], words: str) -> str:
+        """APP8: the name of the application the person's words ask to open, written apart by the model (as DIAX16
+        asks the one to close); unreadable is empty."""
+        started = time.perf_counter()
+        body = {"messages": [{"role": "system", "content": APP_NAME_SYSTEM},
+                             {"role": "user", "content": APP_NAME_NOTE.format(said=" ".join(words.split()))}],
+                "max_tokens": 24, "chat_template_kwargs": {"enable_thinking": False},
+                "temperature": 0.0, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "seed": self.seed}
+        reply, failure, read = None, None, ""
+        try:
+            reply = self.server.ask_apart(body)
+            read = str(reply["choices"][0]["message"].get("content") or "").strip()
+        except (urllib.error.URLError, OSError, KeyError, IndexError, TypeError, ValueError) as error:
+            failure = type(error).__name__
+            # APP13: a question that spent the request's window leaves none to the decision that reads its held call.
+            new_window = getattr(self.server, "new_window", None)
+            if new_window is not None:
+                new_window()
+        read = (read.splitlines() or [""])[0].strip(" «»\"'“”.,;:¿?¡!")
+        self._log("turn.app_name", started, reply, text=None if turn.get("private") else turn["text"],
+                  kind="app_name", operation=None, arguments=None, content=None,
+                  **({"failure": failure or "unreadable"} if not read else {}))
+        return read
+
+    def _title_said(self, turn: dict[str, Any], words: str, asked: str) -> str | None:
+        """APPB14: the title the person gave the new document, written apart by the model (TITLE_SAID_*, as _name_said
+        writes the name of an application); «NINGUNO» when they gave none; None when the question got no answer."""
+        started = time.perf_counter()
+        note = TITLE_SAID_NOTE.format(said=" ".join(words.split()),
+                                      asked=TITLE_SAID_ASKED.format(asked=" ".join(asked.split())) if asked.strip() else "")
+        body = {"messages": [{"role": "system", "content": TITLE_SAID_SYSTEM}, {"role": "user", "content": note}],
+                "max_tokens": 32, "chat_template_kwargs": {"enable_thinking": False},
+                "temperature": 0.0, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "seed": self.seed}
+        reply, failure, read = None, None, ""
+        try:
+            reply = self.server.ask_apart(body)
+            read = str(reply["choices"][0]["message"].get("content") or "").strip()
+        except (urllib.error.URLError, OSError, KeyError, IndexError, TypeError, ValueError) as error:
+            failure = type(error).__name__
+            new_window = getattr(self.server, "new_window", None)
+            if new_window is not None:
+                new_window()
+        read = (read.splitlines() or [""])[0].strip(" «»\"'“”.,;:¿?¡!")
+        self._log("turn.title_said", started, reply, text=None if turn.get("private") else turn["text"],
+                  kind="title_said", operation=None, arguments=None, content=None,
+                  **({"failure": failure or "unreadable"} if not read else {}))
+        return read or None
 
     def _store_said(self, turn: dict[str, Any], name: str, call: dict[str, Any]) -> str:
         """Aid «said_store»: the result that holds a game_store_search or game_store_page in a turn whose words name
@@ -7581,10 +9774,24 @@ class Mind:
         turn."""
         arguments = call["arguments"]
         if name not in (RING_TOOL, "schedule_alarms") or arguments.get("action") != "create" or turn.get("beat") \
-                or turn.get("days_told") or not _aid_on("said_days"):
+                or not _aid_on("said_days"):
             return ""
+        told = bool(turn.get("days_told"))
         words = routine_guide._time_words(str(turn.get("said") or turn.get("text") or ""))
         named = routine_fill._days_said(words)
+        # ALAR5 (E11/E16 of VIVOE2; R4/R7 of VIVO8): a daily call, one day named once (not every week), that first rings on
+        # another day than that one. «Diario» is in DAILY, so a reminder asked as «diario a partir del lunes» was never
+        # held here and the 4B's own date went out (Tuesday or Sunday for Monday, said as «a partir del lunes»).
+        # Form only: the dates are data, held once per turn; the same call again does not run (ring_start_again), one
+        # that first rings on the day said does (ALAR6). FIX168 (A1 of RVL35): only when the words tie that day to a start
+        # («a partir del lunes») or an end («hasta el viernes») of the call; a day said inside what is to be remembered
+        # («…sacar la basura, que el jueves pasa el camión») or after «hoy» is no start, and the call runs as the person
+        # asked it (every day), as it did before ALAR5.
+        if len(named) == 1 and arguments.get("recurrence") == "daily" and not routine_fill._weekly(words) \
+                and named == routine_fill._tied_days(words):
+            first = self._ring_due(arguments)
+            if first is not None and first.weekday() not in named:
+                return (ring_start_again if told else ring_start_not_run)(named, first, self._today())
         if not named or routine_fill._anywhere(words, routine_guide.DAILY):
             return ""
         recurrence, due = arguments.get("recurrence"), None
@@ -7592,18 +9799,59 @@ class Mind:
             if any(when.offset is not None for when, _ in routine_fill._times([" ".join(words)], [])):
                 return ""   # «mañana», «hoy»: the day is the one they said, whatever days they name besides
             due = self._ring_due(arguments)
+            # ALAR3 (R1 of VIVO8, «recuérdame el jueves a esta misma hora que el sábado a las 8 de la noche…» said on
+            # Friday at 20:42: `at` «20:42» with no date rang on Saturday, the day of what is to be remembered, and the
+            # 4B said «el jueves», 6 of 10): with two or more days said once, a call that writes no date rings on
+            # whichever of them its clock comes first, not on one it chose. Held every time, with the dates as data.
+            # Only `at` as a clock alone that comes next on another day than today: minutes from now are a moment the
+            # call fixed, and a clock still to come today rings on the day the request was said.
+            # RVA4 (A1): a span («del lunes al viernes», «from Monday to Friday») is no set of days said once
+            undated = (due is not None and len(named) > 1 and not routine_fill._weekly(words)
+                       and not routine_fill._spans(words)
+                       and re.fullmatch(r"\d{1,2}:\d{2}", str(arguments.get("at") or "").strip()) is not None
+                       and due.date() != self._today())
+            if told:
+                return ring_undated_again(named) if undated else ""
             # DIAX20: once on a day they name is theirs only when their words say that day once («el lunes»), not
             # every week («todos los lunes»: the 4B wrote the next Monday and said «cada lunes», or one per Monday).
-            if due is None or due.weekday() in named and not routine_fill._weekly(words):
+            if due is None or due.weekday() in named and not routine_fill._weekly(words) and not undated:
                 return ""
-        elif recurrence != "daily" or len(named) == 7:
-            return ""
+            if undated and due.weekday() in named:
+                return ring_undated_not_run(named, due, self._today())
+        elif recurrence not in ("daily", "hourly") or len(named) == 7 \
+                or (recurrence == "hourly" and routine_fill.says_every_length(" ".join(words))):
+            return ""   # VIVA3 (A2 of RVL23): an hourly call on days named is held unless the words say «cada hora»
+        # I173 (ho-03 of I172, «recuérdame el jueves a esta misma hora que el sábado a las 8…» at 21:15): the first call
+        # rang today and was held; the 4B then made a daily call, which ran because the hold was told once. Days said
+        # once («el jueves») and a call that rings every day do not match, as days said as every week do not (VIVA2):
+        # only words that say something comes back («cada mañana», «todas las noches») leave the daily call its «once».
+        weekly = routine_fill._weekly(words)
+        # I174 (A1 of RVL30, «ponme una alarma diaria a las 7 a partir del lunes» → at 2026-11-23T07:00, daily): held
+        # always, the alarm asked was never set. With one day named once, a daily call rings on that day as on every
+        # other: it is held once with cand-157's own result, and the same call again runs (the model decides). Measured
+        # (I174, ×10, 9281, 4 phrases of RVL30 and 4 held-out): with other wordings of that result («first on <day>», no
+        # «do not say every day», «N days before <day>») the 4B rewrote the call without a date and said «empezando el
+        # lunes» of one that started on Saturday: 2-6 false answers and 1-10 effects that cand-157 did not have. With
+        # two or more days named once (ho-03 and hx
+        # of I173: Thursday and Saturday, a daily call from today) a daily call rings between them on days none names,
+        # and with days said as every week (T13) it is a routine: still held every time. Measured (I174, ×10, 9281):
+        # holding every time also a daily call that starts before the one day named («de lunes en adelante» → 06:30,
+        # daily, from Saturday) left the alarm asked unset 10 of 10 where cand-157 set it 10 of 10.
+        start = self._ring_due(arguments) if recurrence == "daily" else None
+        from_day = not weekly and len(named) == 1
+        every_day = recurrence == "hourly" or (recurrence == "daily" and (weekly or not (
+            from_day or routine_fill.says_a_repeat(words))))
+        if told and not every_day:
+            return ""   # said once in a turn, but for a call that rings every day or hour against the days said
         twice = routine_fill._twice_in(words)
         clock = str(arguments.get("at") or "")[-5:]
         twice = twice if twice and twice.isdigit() and clock in (f"{int(twice):02}:{int(twice):02}",
                                                                  f"{int(twice)}:{int(twice):02}") else ""
         routines = self.wires.name("baxy.routines") if "baxy.routines" in self.wire_to_op.values() else ""
-        return ring_days_not_run(named, due, self._today(), routines, twice)
+        if told:
+            return ring_days_again(named, routines, weekly)
+        return ring_days_not_run(named, due, self._today(), routines, twice, every_day, recurrence == "hourly",
+                                 weekly, start)
 
     def _routine_nothing_at(self, turn: dict[str, Any], wire: str, arguments: Any, observation: str) -> str:
         """Aid «said_routine» (RUT18, RUT19): beside the result of a calendar read with no event starting at a clock
@@ -7881,12 +10129,26 @@ class Mind:
         engine = _engine_said(words, query)
         return engine_said_not_run(call["wire"], engine, query, open_wire) if engine and query else None
 
-    @staticmethod
-    def _left_out(turn: dict[str, Any], name: str, call: dict[str, Any]) -> list[str]:
-        """Aid «query_left_name»: the names the person said that this web_search leaves out; said once in a turn."""
+    def _recalled_sent(self, turn: dict[str, Any], name: str, call: dict[str, Any]) -> list[str]:
+        """PRIV2 (privacy): the words of this call, as written, that it would send out of the PC (its effect in the
+        catalog is the network) and are names memory gave in this session; [] when none. PRIV4 (RVS41 A1, A2): every
+        such call, in every message: what lets it out is the person's typed «Sí» to the App, which holds it
+        (NativeTurnLoop.HeldForTheYes); nothing the mind counts or reads of their words. Only the form, never what was
+        asked: a name «busca a <contacto>» asks for is held too. In a heartbeat, also the names it read of memory."""
+        if SENT_EFFECT not in (self.effects.get(call["wire"]) or []):
+            return []
+        names = self._recalled_names | _text_names(str(turn.get("read") or ""))
+        # PRIV5 (RVS43 A3): as it goes out, a long address the model wrote as its short reference put back.
+        sent = _values_text(self._expand(call["arguments"]))
+        return list(dict.fromkeys(part for part in _PARTS.findall(sent) if _fold(part) in names))
+
+    def _left_out(self, turn: dict[str, Any], name: str, call: dict[str, Any]) -> list[str]:
+        """Aid «query_left_name»: the names the person said that this web_search leaves out; said once in a turn. PRIV2
+        (privacy): never one memory gave in this session, which its next would send to the web."""
         if name != "web.search" or turn.get("beat") or turn.get("left_told") or not _aid_on("query_left_name"):
             return []
-        return _names_left_out(str(turn.get("text") or ""), call["arguments"])
+        return [left for left in _names_left_out(str(turn.get("text") or ""), call["arguments"])
+                if not self._recalled_any(_parts(left), names=True)]
 
     def _left_out_back(self, request_id: Any, turn: dict[str, Any], call: dict[str, Any], reply: dict | None,
                        stage: str, started: float, names: list[str]) -> dict[str, Any]:
@@ -7941,6 +10203,11 @@ class Mind:
         the calls' arguments in clear text, and so did its archive (turns.jsonl.1, __main__.bounded_trace). Both go, the
         way the voice's rows are written (one at a time); what comes after is traced again. Whether none is left (a file
         another reader holds open is emptied instead; if not even that, it stays and the next forget takes it)."""
+        # PRIV4 (RVS41 A4): what the guards kept of memory goes too. PRIV5 (RVS43 B1): but for what the open conversation
+        # still shows the model (the App keeps it on screen), whose names it may still send out; as in a session taken
+        # up (RVS44 B1): of a body left out or a cut turn, what BAXY said of it is what the model still reads.
+        self._recalled, self._recalled_names = set(), set()
+        self._keep_recalled(self.conversation, taken_up=True)
         left = False
         with self._log_lock:
             for path in (self.trace, self.trace.with_name(self.trace.name + ".1")):
@@ -7957,7 +10224,8 @@ class Mind:
         timings = (reply or {}).get("timings") or {}
         # Every time of the trace is read on perf_counter (al máximo V4): on Windows, Python 3.12's monotonic clock
         # moves in steps of ~15.6 ms, and every ms was a multiple of it. The voice's times (voice.speak) too.
-        row = {"t": _dt.datetime.now().isoformat(timespec="milliseconds"), "stage": stage,
+        # PEQ1 (grupo 25): the time says its zone; with none, a reading of a real session took it for UTC.
+        row = {"t": _dt.datetime.now().astimezone().isoformat(timespec="milliseconds"), "stage": stage,
                "ms": round((time.perf_counter() - started) * 1000),
                "cache_n": timings.get("cache_n"), "prompt_n": timings.get("prompt_n"), "prompt_ms": timings.get("prompt_ms"),
                "predicted_n": timings.get("predicted_n"), "predicted_ms": timings.get("predicted_ms"), **fields}

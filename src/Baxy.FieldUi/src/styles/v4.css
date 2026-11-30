@@ -278,6 +278,12 @@ html.hc .bx-lip{filter:contrast(1.15)}
 .bx-bypass-pill{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 10px;border-radius:12px;border:1px solid var(--maybe);background:color-mix(in srgb,var(--maybe) 14%,transparent);color:var(--maybe);font:600 11.5px var(--sans);cursor:pointer;white-space:nowrap}
 .bx-update-pill{display:inline-flex;align-items:center;height:24px;margin-left:6px;padding:0 10px;border-radius:12px;border:1px solid var(--hair);background:transparent;color:var(--t-second);font:500 11.5px var(--sans);cursor:pointer;white-space:nowrap}
 .bx-update-pill:hover,.bx-update-pill:focus-visible{color:var(--t-bone);border-color:var(--t-second)}
+/* EXT1: the model by API that answers, in sight while it does (the same colour as «Salió a internet») */
+.bx-api-pill{display:inline-flex;align-items:center;gap:5px;height:24px;max-width:340px;margin-left:6px;padding:0 10px;border-radius:12px;border:1px solid var(--netc);background:color-mix(in srgb,var(--netc) 12%,transparent);color:var(--netc);font:600 11.5px var(--sans);cursor:pointer;white-space:nowrap}
+.bx-api-pill span{overflow:hidden;text-overflow:ellipsis}
+.bx-api-pill.here{border-color:var(--t-muted);background:transparent;color:var(--t-second)}
+.bx-api-pill:hover,.bx-api-pill:focus-visible{border-color:var(--t-second)}
+.bx-boot .el.api{color:var(--netc)}
 .bx-src{margin:0;font-size:11px;color:var(--t-second)}
 .bxs.settings-panel{width:min(860px,calc(var(--vw,100vw) - 40px))!important;height:min(600px,calc(var(--vh,100vh) - 60px))!important}
 .settings-main{flex:1;min-height:0;display:grid;grid-template-columns:200px minmax(0,1fr)}

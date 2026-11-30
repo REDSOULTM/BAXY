@@ -545,6 +545,95 @@ public sealed class MonitorAdapterTests
         });
     }
 
+    // PEQ1 (grupo 14: two monitors taken off, the app restarted, «enciende todos» → monitor_ambiguous ×2, as the new run
+    // no longer knew where they had been): what BAXY took off is kept beside its data, so the next run still says where
+    // each one was and puts it back by that place.
+    [Test]
+    public async Task WhatWasTakenOffIsStillKnownAfterARestart()
+    {
+        string data = Path.Combine(Path.GetTempPath(), "baxy-peq1-monitors-" + Guid.NewGuid().ToString("N"));
+        string kept = Path.Combine(data, "monitors-taken-off.v1.json");
+        try
+        {
+            var below = new MonitorState("m-below", "Strato 22", true, false, 0, 1440, 1920, 1080, 60);
+            var display = new FakeTopology(Left, Main, below);
+            var before = new WindowsMonitorAdapter(display, kept);
+            _ = await Invoke(before, "display.monitor.set", new { active = false, monitor = "left" });
+            _ = await Invoke(before, "display.monitor.set", new { active = false, monitor = "below" });
+
+            var restarted = new WindowsMonitorAdapter(display, kept);
+            ExternalCapabilityReceipt unnamed = await Invoke(restarted, "display.monitor.set", new { active = true });
+            ExternalCapabilityReceipt left = await Invoke(restarted, "display.monitor.set", new { active = true, monitor = "left" });
+            ExternalCapabilityReceipt under = await Invoke(restarted, "display.monitor.set", new { active = true, monitor = "below" });
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(unnamed.ErrorCode, Is.EqualTo(WindowsMonitorAdapter.Ambiguous));
+                JsonElement[] off = [.. unnamed.Result!.Value.GetProperty("monitors").EnumerateArray()
+                    .Where(static monitor => !monitor.GetProperty("active").GetBoolean())];
+                Assert.That(off.Select(static monitor => monitor.GetProperty("wasPosition").GetString()),
+                    Is.EquivalentTo(new[] { "left", "below" }));
+                Assert.That(left.Verified, Is.True, left.ErrorCode);
+                Assert.That(left.Result!.Value.GetProperty("monitor").GetString(), Is.EqualTo("Corvia 24"));
+                Assert.That(left.Result!.Value.TryGetProperty("asBefore", out _), Is.True);
+                Assert.That(under.Verified, Is.True, under.ErrorCode);
+                Assert.That(display.Calls[^2..], Is.EqualTo(new[] { ("m-left", true), ("m-below", true) }));
+            });
+        }
+        finally
+        {
+            if (Directory.Exists(data))
+            {
+                Directory.Delete(data, recursive: true);
+            }
+        }
+    }
+
+    // I161 (RVT8 M-1): what PEQ1 keeps of a monitor BAXY took off never expired. The person turns that monitor back on
+    // themselves, later turns two off by hand, and the place of the first time was still told as wasPosition and still
+    // chose the monitor for «left», though BAXY did not turn it off this time. A monitor read on that BAXY did not turn
+    // on is no longer one BAXY took off: what was kept of it is forgotten, in this run and in the file.
+    [Test]
+    public async Task WhatWasKeptOfAMonitorIsForgottenOnceItIsReadOnAgain()
+    {
+        string data = Path.Combine(Path.GetTempPath(), "baxy-i161-monitors-" + Guid.NewGuid().ToString("N"));
+        string kept = Path.Combine(data, "monitors-taken-off.v1.json");
+        try
+        {
+            var below = new MonitorState("m-below", "Strato 22", true, false, 0, 1440, 1920, 1080, 60);
+            var display = new FakeTopology(Left, Main, below);
+            var adapter = new WindowsMonitorAdapter(display, kept);
+            _ = await Invoke(adapter, "display.monitor.set", new { active = false, monitor = "left" });
+            display.SetActive("m-left", true);      // the person turns it back on, not BAXY
+            _ = await Invoke(adapter, "display.status", new { });
+            display.SetActive("m-left", false);     // and later turns two off by hand
+            display.SetActive("m-below", false);
+            int byHand = display.Calls.Count;
+
+            ExternalCapabilityReceipt sameRun = await Invoke(adapter, "display.status", new { });
+            var restarted = new WindowsMonitorAdapter(display, kept);
+            ExternalCapabilityReceipt afterRestart = await Invoke(restarted, "display.status", new { });
+            ExternalCapabilityReceipt left = await Invoke(restarted, "display.monitor.set", new { active = true, monitor = "left" });
+
+            static bool SaysAPlace(ExternalCapabilityReceipt receipt) => receipt.Result!.Value.GetProperty("monitors")
+                .EnumerateArray().Any(static monitor => monitor.TryGetProperty("wasPosition", out _));
+            Assert.Multiple(() =>
+            {
+                Assert.That(SaysAPlace(sameRun), Is.False, "the same run still told the place of the first time");
+                Assert.That(SaysAPlace(afterRestart), Is.False, "the file still told the place of the first time");
+                Assert.That(left.ErrorCode, Is.EqualTo(WindowsMonitorAdapter.NotFound));
+                Assert.That(display.Calls, Has.Count.EqualTo(byHand), "a monitor was chosen by a place it no longer had");
+            });
+        }
+        finally
+        {
+            if (Directory.Exists(data))
+            {
+                Directory.Delete(data, recursive: true);
+            }
+        }
+    }
+
     [Test]
     public async Task ATopologyThatDidNotChangeIsNoSuccess()
     {

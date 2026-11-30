@@ -40,18 +40,36 @@ def test_nor_from_two_when_one_of_them_is_the_servers_first():
     assert _told(2) == [None, None]
 
 
+def _paced(step: int) -> float:
+    """What is left after ``step`` batches at the read's own pace, flat."""
+    return (PREFIX - BATCH * step) / PACE
+
+
+def _within_pace(left: int | None, step: int, rel: float = 0.05) -> bool:
+    # ARR2 (P6): at least the read's own pace, and no more than the least growth measured with this GGUF adds to it over
+    # the whole prefix (llm_server.TOLD_GROWTH_FLOOR): every token's attention reads the cache, no read is flat.
+    return left is not None and _paced(step) * (1 - rel) <= left <= _paced(step) * (1 + llm_server.TOLD_GROWTH_FLOOR * PREFIX)
+
+
 def test_from_the_third_stretch_what_is_left_is_the_reads_own_pace():
     told = _told(6)
     assert told[:2] == [None, None]
     for step, left in enumerate(told[2:], start=3):
-        assert left == pytest.approx((PREFIX - BATCH * step) / PACE, rel=0.05)
+        assert _within_pace(left, step)
     assert all(left < 60 for left in told[2:])  # «queda menos de 1 min», which was true
+
+
+def test_and_at_the_third_it_is_closer_to_what_that_read_really_took_than_its_pace():
+    # The RX 7600's read took 63 s (INFORME_AMD3.md §4): past its third batch 52 s were left, not the 40 of its pace.
+    left_really = 63.0 - (FIRST_S + 2 * BATCH / PACE)
+    told = _told(3)[2]
+    assert told is not None and abs(told - left_really) < abs(_paced(3) - left_really)
 
 
 def test_a_read_with_no_slow_first_stretch_is_told_the_same_from_the_third():
     told = _told(4, first_s=BATCH / PACE)
     assert told[:2] == [None, None]
-    assert told[3] == pytest.approx((PREFIX - BATCH * 4) / PACE, rel=0.02)
+    assert _within_pace(told[3], 4, rel=0.02)
 
 
 def test_the_slow_read_is_still_called_by_its_own_count_of_tokens():

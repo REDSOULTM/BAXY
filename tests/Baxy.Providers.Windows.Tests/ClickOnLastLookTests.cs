@@ -329,13 +329,62 @@ public sealed class ClickOnLastLookTests
         OpeningLookPoll = TimeSpan.FromMilliseconds(30),
     };
 
-    private static WindowsVisibleControlAdapter OpeningAdapter(Func<nint> window, bool? runs) =>
+    private static WindowsVisibleControlAdapter OpeningAdapter(Func<nint> window, bool? runs, TimeProvider? time = null) =>
         new(new Worker(View("Bandeja de entrada")), null, null, timing: ShortOpening,
             requestedWindow: (_, _) => ValueTask.FromResult(window()),
-            capture: (_, _, _) => ValueTask.FromResult<VisibleControlSurface.CapturedWindow?>(null))
+            capture: (_, _, _) => ValueTask.FromResult<VisibleControlSurface.CapturedWindow?>(null),
+            time: time)
         {
             OpeningRuns = _ => runs,
         };
+
+    /// <summary>
+    /// A clock that only moves when the code under test waits on it: every wait (Task.Delay on this provider) ends at once
+    /// and adds its length to <see cref="Waited"/>. What the opening's wait costs is then what the code asked to wait, not
+    /// how long a slow machine (a session with no desktop, low priority) takes to do the rest of the look.
+    /// </summary>
+    private sealed class WaitedTime : TimeProvider
+    {
+        private readonly DateTimeOffset _start = DateTimeOffset.UtcNow;
+        private long _waited;
+
+        internal TimeSpan Waited => TimeSpan.FromTicks(Interlocked.Read(ref _waited));
+
+        public override DateTimeOffset GetUtcNow() => _start + Waited;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            new EndedAtOnce(this, callback, state, dueTime);
+
+        private sealed class EndedAtOnce : ITimer
+        {
+            private readonly WaitedTime _owner;
+            private readonly TimerCallback _callback;
+            private readonly object? _state;
+
+            internal EndedAtOnce(WaitedTime owner, TimerCallback callback, object? state, TimeSpan dueTime)
+            {
+                _owner = owner;
+                _callback = callback;
+                _state = state;
+                _ = Change(dueTime, Timeout.InfiniteTimeSpan);
+            }
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                if (dueTime == Timeout.InfiniteTimeSpan)
+                    return true;
+                _ = Interlocked.Add(ref _owner._waited, dueTime.Ticks);
+                _ = Task.Run(() => _callback(_state));
+                return true;
+            }
+
+            public void Dispose()
+            {
+            }
+
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
+    }
 
     // The first window of an application opened a moment ago went (its dialog was accepted) and the main one is not up:
     // the look waits for it.
@@ -376,8 +425,10 @@ public sealed class ClickOnLastLookTests
     [Test]
     public async Task AnOpeningWhoseProgramIsGoneWaitsOnlyItsGrace()
     {
-        WindowsVisibleControlAdapter adapter = OpeningAdapter(() => 0, runs: false);
-        var clock = System.Diagnostics.Stopwatch.StartNew();
+        // The time waited is counted on the adapter's own clock (WaitedTime), not on the wall: the wall also pays what
+        // the rest of the look costs on the machine, which on a slow one is more than the opening's whole wait.
+        var clock = new WaitedTime();
+        WindowsVisibleControlAdapter adapter = OpeningAdapter(() => 0, runs: false, clock);
 
         ExternalCapabilityReceipt receipt = await adapter.InvokeAsync(
             "input.visible.controls", Json("""{"application":"Correo"}"""), CancellationToken.None);
@@ -386,8 +437,8 @@ public sealed class ClickOnLastLookTests
         {
             Assert.That(receipt.ErrorCode, Is.EqualTo("application_window_not_found"));
             Assert.That(receipt.Result?.TryGetProperty("applicationRunning", out _), Is.False);
-            Assert.That(clock.Elapsed, Is.GreaterThanOrEqualTo(ShortOpening.OpeningGoneGrace));
-            Assert.That(clock.Elapsed, Is.LessThan(ShortOpening.OpeningLook));
+            Assert.That(clock.Waited, Is.GreaterThanOrEqualTo(ShortOpening.OpeningGoneGrace));
+            Assert.That(clock.Waited, Is.LessThan(ShortOpening.OpeningLook));
         });
     }
 
@@ -395,8 +446,8 @@ public sealed class ClickOnLastLookTests
     [Test]
     public async Task ALookThatWaitsForALabelDoesNotAddTheOpeningsWait()
     {
-        WindowsVisibleControlAdapter adapter = OpeningAdapter(() => 0, runs: true);
-        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var clock = new WaitedTime();
+        WindowsVisibleControlAdapter adapter = OpeningAdapter(() => 0, runs: true, clock);
 
         ExternalCapabilityReceipt receipt = await adapter.InvokeAsync(
             "input.visible.controls", Json("""{"application":"Correo","waitForLabel":"Aceptar"}"""), CancellationToken.None);
@@ -404,7 +455,8 @@ public sealed class ClickOnLastLookTests
         Assert.Multiple(() =>
         {
             Assert.That(receipt.ErrorCode, Is.EqualTo("application_window_not_found"));
-            Assert.That(clock.Elapsed, Is.LessThan(ShortOpening.OpeningLook));
+            Assert.That(clock.Waited, Is.LessThan(ShortOpening.OpeningLook));
+            Assert.That(clock.Waited, Is.EqualTo(TimeSpan.Zero), "the opening's wait is not paid at all by this look");
         });
     }
 

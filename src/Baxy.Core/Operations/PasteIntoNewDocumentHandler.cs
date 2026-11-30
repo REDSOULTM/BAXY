@@ -114,6 +114,16 @@ internal sealed class PasteIntoNewDocumentHandler(
                     new OpenApplicationArguments(application, Foreground: true, ForControl: true, NewDocument: true),
                     CoreJsonContext.Default.OpenApplicationArguments)),
             cancellationToken).ConfigureAwait(false);
+        // NDOC1: an opening done without the new document (newDocumentMade false) is no place for the paste.
+        bool noNewDocument = opened.Succeeded
+            && opened.Result is { ValueKind: JsonValueKind.Object } said
+            && said.TryGetProperty("newDocumentMade", out JsonElement made)
+            && made.ValueKind == JsonValueKind.False;
+        if (noNewDocument)
+        {
+            opened = OperationOutcome.Failure("new_document_not_created", result: opened.Result, effectMayHaveOccurred: true);
+        }
+
         if (!opened.Succeeded)
         {
             // Nothing was pasted: the opening's own refusal (the names closest to one that matched none) is the answer.
@@ -196,22 +206,19 @@ internal sealed class PasteIntoNewDocumentHandler(
         string newDocument = editor is null ? string.Empty
             : $"; if the person wants a new document: {WireNames.Call("clipboard.paste.into", new JsonObject { ["appId"] = editor })} "
                 + $"makes it in {editor}, this PC's plain text editor";
-        // A title that holds the name: the call first, with its argument written (encargos 20, 28 and 34), and what this one
-        // did at the end. With none the fact comes first: led by the editor's call, the model pasted into a new document.
-        facts["next"] = TitleHolding(asked) is { } title
-            ? $"{WireNames.Call("clipboard.paste.into", new JsonObject { ["appId"] = title })} pastes into that window, whose title "
-                + $"holds «{asked}»{newDocument}; {nothing}"
+        // A title that holds the name: the call first (encargos 20, 28 and 34), and what this one did at the end. With none the
+        // fact comes first: led by the editor's call, the model pasted into a new document.
+        // WIN6 (B1-bis of RVQ24, revisión ciega): the call is not written with that title as its argument, which any page or
+        // document sets; the next points to it in openWindows, where it stays.
+        facts["next"] = ListedTitleHolds(asked)
+            ? $"{WireNames.Of("clipboard.paste.into")} with appId set to the title in openWindows that holds «{asked}» "
+                + $"(without «{DesktopWindowNames.MinimizedMark.Trim()}» at its end) pastes into that window{newDocument}; {nothing}"
             : $"{nothing}; with appId set to the title of one of openWindows it pastes into that window{newDocument}";
         return Facts(facts);
     }
 
-    private string? TitleHolding(string asked) =>
-        _desktop().Select(static window => window.Title).FirstOrDefault(title =>
-            title.Contains(asked.Trim(), StringComparison.OrdinalIgnoreCase)) is { } found
-            ? found.EndsWith(DesktopWindowNames.MinimizedMark, StringComparison.Ordinal)
-                ? found[..^DesktopWindowNames.MinimizedMark.Length]
-                : found
-            : null;
+    private bool ListedTitleHolds(string asked) =>
+        _desktop().Take(OpenWindowsLimit).Any(window => window.Title.Contains(asked.Trim(), StringComparison.OrdinalIgnoreCase));
 
     private JsonArray OpenWindows()
     {

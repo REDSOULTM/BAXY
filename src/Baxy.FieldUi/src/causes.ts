@@ -226,6 +226,8 @@ export type ModelReading = {
   done: number; total: number; seconds_left?: number | null;
   /** VUL1, the view's own (reading.ts): the least time left said so far of this read, and whether the count rose above it. */
   least?: number | null; slower?: boolean;
+  /** ARR2, the view's own too: when (ms) the window first said ``least``, so that it is not said past its time. */
+  saidAt?: number | null;
 };
 
 export function readingText(reading: ModelReading, t: T): string {
@@ -254,3 +256,34 @@ export function causeAdvice(cause: string | null | undefined, t: T, card?: Failu
   if (cause && MODEL_FILE[cause]) return t('Reinstala BAXY para recuperarlo: tus datos no se borran.', 'Reinstall BAXY to get it back: your data is not deleted.');
   return causeText(cause, t) ? t('Cierra programas que no estés usando para liberar memoria.', 'Close programs you are not using to free up memory.') : null;
 }
+
+/** EXT1, RVT6 X2-X3: the model that answers in place of BAXY's own, with where its address is as the host reads it (the
+ *  address itself, not the provider's name): `local` another model of this PC through Ollama, `here` a server on this same
+ *  PC, `out` an address off it, a company's (`from`) or another server. `active` once it answers; before, it is starting. */
+export type Answers = { model: string; where: 'local' | 'here' | 'out'; from: string | null; active: boolean };
+
+/** What the host says of the other model, read: null with BAXY's own (off, or the other one did not start). */
+export function answersOf(e: { active?: boolean; activeLocal?: boolean; activeOnThisPc?: boolean; activeModel?: string | null; enabled?: boolean;
+  problem?: string | null; provider?: string; model?: string; onThisPc?: boolean; providers?: { id?: string; label?: string }[] }): Answers | null {
+  const active = e.active === true;
+  if (!active && !(e.enabled === true && !e.problem)) return null;
+  const model = active ? e.activeModel : e.model;
+  if (!model) return null;
+  const where = (active ? e.activeLocal : e.provider === 'local') ? 'local' : (active ? e.activeOnThisPc : e.onThisPc) ? 'here' : 'out';
+  // «Otra» is the list's word for any other server, not a company's name
+  const from = where === 'out' && e.provider !== 'compatible' ? e.providers?.find((p) => p.id === e.provider)?.label ?? null : null;
+  return { model, where, from, active };
+}
+
+// what it implies, said with its name: what the person gives BAXY leaves this PC for that company or server, or stays on a
+// program of this PC (what BAXY itself does: what that program does with it BAXY does not see).
+export const apiSaid = (a: Answers, t: T) => a.where === 'here'
+  ? t(`Contesta ${a.model}, servido por un programa de este mismo PC: BAXY le pasa a ese programa lo que digas y no lo envía fuera de este PC`,
+    `${a.model} answers, served by a program on this same PC: BAXY gives that program what you say and does not send it off this PC`)
+  : a.from ? t(`Contesta ${a.model}, un modelo por API de ${a.from}: lo que le pases a BAXY sale de este PC hacia esa empresa`,
+    `${a.model} answers, a model by API from ${a.from}: what you give BAXY leaves this PC for that company`)
+    : t(`Contesta ${a.model}, un modelo por API en otro servidor: lo que le pases a BAXY sale de este PC hacia ese servidor`,
+      `${a.model} answers, a model by API on another server: what you give BAXY leaves this PC for that server`);
+
+/** the first line of the start card, and the fixed badge: which model, and in two words where. */
+export const answersShort = (a: Answers, t: T) => a.where === 'here' ? t(' · servidor de este PC', ' · server on this PC') : t(' · por API', ' · by API');

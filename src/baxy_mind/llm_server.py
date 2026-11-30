@@ -125,7 +125,12 @@ class _Advance:
             return (base * (total - start) + growth * (total * total - start * start) / 2) / 1000
 
         self.need_s = seconds(cache)
-        self.seconds_left = round(seconds(processed)) if len(self.stretches) >= PREFIX_TOLD_STRETCHES else None
+        if len(self.stretches) >= PREFIX_TOLD_STRETCHES:
+            told_base, told_growth = _told_cost(self.stretches, spent_ms / read)
+            self.seconds_left = round((told_base * (total - processed)
+                                       + told_growth * (total * total - processed * processed) / 2) / 1000)
+        else:
+            self.seconds_left = None
         if read >= PREFIX_PACE_TOKENS and self.need_s > self.ceiling:
             raise ReadTooSlow(self.tokens_per_s, self.need_s)
 
@@ -182,6 +187,29 @@ def _read_cost(stretches: list[tuple[float, float]], mean: float) -> tuple[float
               for index, (before, earlier) in enumerate(stretches) for middle, cost in stretches[index + 1:]]
     growth = max(0.0, statistics.median(slopes))
     return statistics.median(cost - growth * middle for middle, cost in stretches), growth
+
+
+# ARR2 (P6, 2026-11-21): the least a token's cost grows with each token already in the slot, as a share of its base: the
+# RTX 3060's, the flattest curve measured with this GGUF (0.41 to 0.70 ms a token over the prefix's 45,000 tokens,
+# _read_cost; fitted on its 22 batches, tests/test_arranque_sin_gpu.RTX: 1.6e-5). The GTX 1650's grows 3.8e-5 (the
+# restart of VIVR1, 5.1 to 9.4 ms over 25,308 tokens) and a processor's far more. Every token's attention reads the
+# whole cache: no read is flat, though its first batches may look so (the 1650's cold start: 12.2, 12.1, 12.2 s).
+TOLD_GROWTH_FLOOR = 1.6e-5
+
+
+def _told_cost(stretches: list[tuple[float, float]], mean: float) -> tuple[float, float]:
+    """ARR2 (P6): the cost the person is told what is left by (seconds_left), from _read_cost's curve with two changes
+    that only make it closer to the end it promises. The first stretch is left out once three others say the curve: it
+    carries what the server does once (PREFIX_TOLD_STRETCHES), and on the GTX 1650's cold start it took 94 s where the
+    next took 12: two of the three slopes against it were negative, the growth came out 0, and «quedan unos 2 min» was
+    said with 163 s left (INFORME_ARR1.md §5). And the growth is never under TOLD_GROWTH_FLOOR of the base. What ends a
+    slow read (need_s, ReadTooSlow) keeps _read_cost's own figures."""
+    kept = stretches[1:] if len(stretches) > PREFIX_TOLD_STRETCHES else stretches
+    base, growth = _read_cost(kept, mean)
+    if growth >= base * TOLD_GROWTH_FLOOR:
+        return base, growth
+    growth = base * TOLD_GROWTH_FLOOR
+    return statistics.median(cost - growth * middle for middle, cost in kept) if len(kept) >= 2 else base, growth
 
 
 def _closes_thought(content: str, end: str | None) -> bool:
@@ -408,6 +436,12 @@ class LlmServer:
         if self.advanced is not None and now - self._told >= self.ADVANCE_TOLD_EVERY_S:
             self._told = now
             self.advanced()
+
+    def new_window(self) -> None:
+        """APP13: a question apart that found no answer in its window leaves the request none for the decision that reads
+        what it held (VIVO16: the question took 24.2 s of 24 s). The window starts again, within the request's ceiling
+        and the App told, as at an advance (_advance)."""
+        self._advance()
 
     def _card_free(self) -> int | None:
         """The VRAM free for this server, MiB; None when the server does not say. VRAM4B: a test of this process alone

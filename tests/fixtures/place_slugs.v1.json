@@ -1,0 +1,16 @@
+{
+ "schema": "baxy.place_slugs.v1",
+ "about": "APPB15C (RVAPPB15 m1): titles and the address ApplicationPlaces.Slug makes of each (tests/Baxy.Kernel.Tests/ApplicationPlacesTests.cs holds Slug to it); answer_check._holds_value must take each address as held by a reading that shows the title in words (tests/test_place_unseen.py). A change of Slug fails the C# test until this table is written again, and the Python test then tells whether the rule still follows it.",
+ "titles": [
+  {"title": "Rocket League", "slug": "rocket-league"},
+  {"title": "Grand Theft Auto V", "slug": "grand-theft-auto-v"},
+  {"title": "  Pokémon: Edición   Ñandú!! ", "slug": "pokemon-edicion-nandu"},
+  {"title": "Baldur's Gate 3", "slug": "baldur-s-gate-3"},
+  {"title": "Dark Souls: Remastered", "slug": "dark-souls-remastered"},
+  {"title": "Mario & Luigi", "slug": "mario-luigi"},
+  {"title": "Straße der Könige", "slug": "stra-e-der-konige"},
+  {"title": "Crónicas de Vartel", "slug": "cronicas-de-vartel"},
+  {"title": "Zorbelia Quest 2", "slug": "zorbelia-quest-2"},
+  {"title": "FIFA 23", "slug": "fifa-23"}
+ ]
+}

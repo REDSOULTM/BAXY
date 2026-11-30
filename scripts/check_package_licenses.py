@@ -15,6 +15,7 @@ The same guard for a program that ships sherpa-onnx: https://raw.githubuserconte
 from __future__ import annotations
 
 import argparse
+import ast
 import fnmatch
 import hashlib
 import json
@@ -133,6 +134,37 @@ def missing_texts(depot: Path, texts: Path = LICENSES) -> list[str]:
     return missing
 
 
+def mind_imports(mind: Path) -> set[str]:
+    """The top-level modules the mind's sources at ``mind`` import, the lazy imports inside functions included."""
+    imported: set[str] = set()
+    for path in mind.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                imported |= {alias.name.split(".")[0] for alias in node.names}
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                imported.add(node.module.split(".")[0])
+    return imported - set(sys.stdlib_module_names) - {mind.name}
+
+
+def missing_imports(depot: Path) -> list[str]:
+    """Each module the package's mind imports that the package's Python cannot find. EXT1 (2026-11-18): 1.5.6 shipped
+    voice_echo.py importing pyaudiowpatch with no pyaudiowpatch in its runtime; a lazy import fails only when it runs (the
+    microphone's opening), so every installation heard with «echo cancellation off» and nothing failed before. A package
+    without its mind is a finding too, and a module's folder counts only with something to import inside (RVT6 E4). The
+    files are looked at, nothing is imported: a module whose folder is there without one of its binaries still passes."""
+    mind = depot / "mind" / "baxy_mind"
+    if not mind.is_dir():
+        return ["mind/baxy_mind: not in the package (its imports cannot be checked)"]
+    site = depot / "python" / "Lib" / "site-packages"
+    present = {
+        path.name.split(".")[0] if path.is_file() else path.name
+        for path in (site.iterdir() if site.is_dir() else ())
+        if (path.suffix.lower() in {".py", ".pyd"} if path.is_file()
+            else any(inside.suffix.lower() in {".py", ".pyd"} for inside in path.rglob("*.py*")))
+    }
+    return [f"mind imports {name}: not in python/Lib/site-packages" for name in sorted(mind_imports(mind) - present)]
+
+
 def is_run_leftover(relative: str) -> bool:
     """Whether the file at ``relative`` (with /) is one a run of the folder left."""
     return any(fnmatch.fnmatchcase(relative.lower(), pattern) for pattern in RUN_LEFTOVERS)
@@ -181,7 +213,7 @@ def main() -> int:
     parser.add_argument("--lock", required=True, type=Path)
     arguments = parser.parse_args()
     found = (findings(arguments.depot, arguments.lock) + missing_texts(arguments.depot) + run_leftovers(arguments.depot)
-             + missing_channel_files(arguments.depot))
+             + missing_channel_files(arguments.depot) + missing_imports(arguments.depot))
     for line in found:
         print(line, file=sys.stderr)
     print(f"package_licenses: {len(found)} findings")

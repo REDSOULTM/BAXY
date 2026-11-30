@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import datetime as _dt
 import http.client
 import ipaddress
 import json
@@ -367,7 +368,14 @@ def to_messages(messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], l
     for index, message in enumerate(messages):
         role = message.get("role")
         if role == "system":
-            system.extend(_content(message.get("content")))
+            blocks = _content(message.get("content"))
+            if not system and blocks:
+                # EXT1 C (17-11, 82 of 357 calls wrote the whole prefix again, 85 % of 37.94 USD): an entry of its own after
+                # tools and the first system text, which never change, so what a request changes after them (a notice's
+                # tool_choice and effort, a side reading's system text, a turn's history) does not write them again
+                # (prompt caching: «Invalidation hierarchy», «Automatic vs explicit breakpoints»).
+                blocks[-1] = {**blocks[-1], "cache_control": {"type": "ephemeral"}}
+            system.extend(blocks)
         elif role == "tool":
             block = {"type": "tool_result", "tool_use_id": _ID.sub("_", str(message.get("tool_call_id"))),
                      "content": _content(message.get("content")) or [{"type": "text", "text": "(empty)"}]}
@@ -396,7 +404,33 @@ def to_messages(messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], l
                 turns.append({"role": "assistant", "content": blocks})
         else:
             turns.append({"role": "user", "content": _content(message.get("content")) or [{"type": "text", "text": "."}]})
+    _every_call_answered(turns)
     return system, turns, started
+
+
+# What stands for a result that has not come: a call asked in parallel with the one a notice speaks of.
+PENDING = json.dumps({"status": "pending"})
+
+
+def _every_call_answered(turns: list[dict[str, Any]]) -> None:
+    """A tool_result for each tool_use of the last step, right after it: the API refuses a request without one (400
+    invalid_request_error). EXT1 C (17-11, the 4 refusals of the session): a decision asked for two tools at once and its
+    notice (Mind.notice_of) carried the running result of only the one it speaks of; the other is said pending, after the
+    ones that came. Only there is «pending» known to be true (RVT6 C2): a call of an older step, or one with no result at
+    all (the person spoke after it), may never have run; the mind closes those itself with what happened, and one that
+    still came open is sent as it is."""
+    for at in range(len(turns) - 2, -1, -1):
+        turn, after = turns[at], turns[at + 1]
+        calls = [block["id"] for block in turn["content"] if turn["role"] == "assistant" and block.get("type") == "tool_use"]
+        if not calls:
+            continue
+        results = [block for block in after["content"] if after["role"] == "user" and block.get("type") == "tool_result"]
+        came = {block["tool_use_id"] for block in results}
+        if results:
+            after["content"][len(results):len(results)] = [
+                {"type": "tool_result", "tool_use_id": call, "content": [{"type": "text", "text": PENDING}]}
+                for call in calls if call not in came]
+        return
 
 
 def to_request(body: dict[str, Any], effort: str | None, model: str = MODEL) -> dict[str, Any]:
@@ -1188,7 +1222,7 @@ class Spend:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with self.path.open("a", encoding="utf-8") as file:
                 file.write(json.dumps({
-                    "t": time.strftime("%Y-%m-%dT%H:%M:%S"), "model": model, "stop": stop, "in": tokens_in, "out": tokens_out,
+                    "t": _dt.datetime.now().astimezone().isoformat(timespec="seconds"), "model": model, "stop": stop, "in": tokens_in, "out": tokens_out,
                     "cache_read": read, "cache_write": written, "s": round(seconds, 1), "usd": round(usd, 5)}) + "\n")
         limit = f" de {self.ceiling:.2f}" if self.ceiling != float("inf") else ""
         print(f"{time.strftime('%H:%M:%S')} {seconds:5.1f} s  {tokens_in} + {tokens_out} tokens  {usd:.4f} USD  "

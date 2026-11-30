@@ -14,9 +14,14 @@ internal sealed class AppOpenHandler(
     Func<long, OpenedWindowFront>? frontOf = null,
     IGameTitles? games = null,
     Func<long, string, CancellationToken, ValueTask<long>>? settle = null,
-    TimeProvider? time = null)
+    TimeProvider? time = null,
+    Func<OperationInvocation, CancellationToken, ValueTask<OperationOutcome>>? launchGame = null,
+    Func<IReadOnlyList<(string Process, string Title)>>? desktop = null)
     : IOperationHandler, IInvocationPreflight
 {
+    // WIN2 (P4): the windows open, to say that a name no installed application bears is the title of one.
+    private readonly Func<IReadOnlyList<(string Process, string Title)>> _desktop = desktop ?? DesktopWindowNames.Visible;
+
     // BAXY Renew cu (C03 en frío): how long an application started behind its sign-in may take to show its window.
     internal static readonly TimeSpan SignInBudget = TimeSpan.FromSeconds(30);
     private readonly Func<long, string, CancellationToken, ValueTask<long>> _settle =
@@ -74,11 +79,35 @@ internal sealed class AppOpenHandler(
             return InvocationPreflightResult.Proceed;
         }
 
-        return appId is not null && ApplicationIds.IsValidOpening(appId)
-            && await _provider.OpensSystemToolAsync(appId, cancellationToken).ConfigureAwait(false)
-                ? InvocationPreflightResult.Raised(OperationRisk.Irreversible)
-                : InvocationPreflightResult.Proceed;
+        if (appId is null || !ApplicationIds.IsValidOpening(appId))
+        {
+            return InvocationPreflightResult.Proceed;
+        }
+
+        // APP3 (RVT14 B1): an opening that launches a game by its store (below) is a game launch: in normal mode it waits,
+        // bound to this invocation, and says which game, so the App weighs it as it weighs game.launch (a title the
+        // person did not say waits for their «sí», NetworkEgress). Without this, any app_open with a game's name started
+        // it unasked, past the hold game.launch has.
+        if (placeName is null && launchGame is not null
+            && await _provider.StartAddressAsync(appId, cancellationToken).ConfigureAwait(false) is { } entry
+            && ApplicationPlaces.GameOfAddress(entry.Address, "launch") is { } launched)
+        {
+            return InvocationPreflightResult.Raised(OperationRisk.Irreversible, Facts(writer =>
+            {
+                writer.WriteStartObject(StoreGameFact);
+                writer.WriteString("title", entry.Name);
+                writer.WriteString("gameNumber", launched.Game);
+                writer.WriteEndObject();
+            }));
+        }
+
+        return await _provider.OpensSystemToolAsync(appId, cancellationToken).ConfigureAwait(false)
+            ? InvocationPreflightResult.Raised(OperationRisk.Irreversible)
+            : InvocationPreflightResult.Proceed;
     }
+
+    // APP3: the game an opening launches by its store, as its preflight tells the person's question (title, gameNumber).
+    internal const string StoreGameFact = "storeGame";
 
     public async ValueTask<OperationOutcome> ExecuteAsync(
         OperationInvocation invocation,
@@ -202,9 +231,49 @@ internal sealed class AppOpenHandler(
                 NewDocument: arguments.NewDocument == true),
             cancellationToken).ConfigureAwait(false);
 
+        // NDOC1 (VIVO48, uso real: newDocument true asked of an application that makes no documents ended failed, with the application open
+        // in front of the person, and the model said it could not open it): the launch was verified (its new process and
+        // window) and no new document came. That is said as it happened: the opening is done, and newDocumentMade is
+        // false. A dialog met instead of the document stays the failure it was (encargo 98).
+        bool noNewDocument = false;
+        if (arguments.NewDocument == true
+            && providerResult.ErrorCode == "new_document_not_created"
+            && providerResult.DialogOpened is null
+            && providerResult.OpenedWithoutDocument is { Succeeded: true, Verified: true, NewDocument: false } opened)
+        {
+            providerResult = opened;
+            noNewDocument = true;
+        }
+
         if (!providerResult.Succeeded || !providerResult.Verified)
         {
             string errorCode = NormalizeErrorCode(providerResult.ErrorCode, providerResult.Verified);
+            // APP2 (grupo 9): an application found by its exact name whose Start entry is a game store's launch address
+            // (a game, or a tool that store distributes and that lives in the notification area) has no window to verify
+            // it by; it was refused before anything launched, and a game said again the same way «did not start». That
+            // address is the store's own launch act for one game of its catalog: it launches by that act, which verifies
+            // the game's process, and says so.
+            if (errorCode == "application_window_identity_unavailable" && placeAddress is null && launchGame is not null
+                && ApplicationPlaces.GameOfAddress(providerResult.EntryAddress, "launch") is { } launched)
+            {
+                OperationOutcome byItsStore = await launchGame(
+                    new OperationInvocation(
+                        invocation.RequestId,
+                        invocation.MissionId,
+                        invocation.InvocationId + ":launch",
+                        Facts(writer =>
+                        {
+                            writer.WriteString("appId", launched.Game);
+                            writer.WriteString("title", providerResult.DisplayName);
+                        })),
+                    cancellationToken).ConfigureAwait(false);
+                return byItsStore with
+                {
+                    Result = LaunchedByItsStore(byItsStore.Result, arguments.AppId, providerResult, launched.Game,
+                        byItsStore.Succeeded),
+                };
+            }
+
             // Banco de uso 2026-11-03 (U33): a place of an application that is not on the PC whose data declare its
             // page on the web says that page (with the game found), and what opens it; nothing was opened.
             if (errorCode == "app_not_found" && placeAddress is not null
@@ -232,26 +301,42 @@ internal sealed class AppOpenHandler(
                 }));
             }
 
-            return OperationOutcome.Failure(
+            bool searched = errorCode == "app_not_found" && providerResult.ApplicationsSearched is not null;
+            OperationOutcome notOpened = OperationOutcome.Failure(
                 errorCode,
                 result: ModelAids.On(ModelAids.OpenRecovery)
-                    ? Facts(writer => WriteRecovery(writer, errorCode, arguments.AppId, providerResult, invocation.Arguments))
-                    : providerResult.EmptyFrame || providerResult.ExitedWithError is not null
+                    ? Facts(writer =>
+                    {
+                        WriteRecovery(writer, errorCode, arguments.AppId, providerResult, invocation.Arguments);
+                        WriteNotFound(writer, errorCode, arguments.AppId, providerResult);
+                    })
+                    : providerResult.EmptyFrame || providerResult.ExitedWithError is not null || searched
                         ? Facts(writer =>
                         {
                             WriteNames(writer, "candidates", providerResult.Candidates);
+                            WriteEveryWord(writer, providerResult.WithEveryWord);
                             if (providerResult.EmptyFrame)
                                 writer.WriteBoolean("emptyFrame", true);
                             if (providerResult.ExitedWithError is { } exited)
                                 writer.WriteString("exitedWithError", exited);
+                            WriteAskedAndOpened(writer, errorCode, arguments.AppId, providerResult);
+                            WriteNotFound(writer, errorCode, arguments.AppId, providerResult);
                         })
-                        : Names("candidates", providerResult.Candidates),
+                        : providerResult.WithEveryWord is { Count: > 0 }
+                            ? Facts(writer =>
+                            {
+                                WriteNames(writer, "candidates", providerResult.Candidates);
+                                WriteEveryWord(writer, providerResult.WithEveryWord);
+                                WriteAskedAndOpened(writer, errorCode, arguments.AppId, providerResult);
+                            })
+                            : Names("candidates", providerResult.Candidates),
                 effectMayHaveOccurred: providerResult.Succeeded);
+            return errorCode == "app_not_found" ? WithOpenWindow(notOpened, arguments.AppId) : notOpened;
         }
 
         // cu-v3-documento-nuevo: a new document asked for is told done only when the opening saw it made.
         if (!HasConsistentSuccessEvidence(invocation, arguments, providerResult)
-            || (arguments.NewDocument == true && !providerResult.NewDocument))
+            || (arguments.NewDocument == true && !providerResult.NewDocument && !noNewDocument))
         {
             return OperationOutcome.Failure(
                 "verification_failed",
@@ -291,6 +376,15 @@ internal sealed class AppOpenHandler(
                     if (providerResult.WindowHandle is long window and not 0)
                         writer.WriteNumber("window", window);
                     if (arguments.Place is not null) writer.WriteString("place", arguments.Place);
+                    // VIVA2 (T23 de VIVO6: «No pude abrir Steam» con Steam arrancado, y tres aperturas más): el resultado dice,
+                    // en llano, lo que ya dicen sus campos: la aplicación sí está abierta y sólo el lugar no se mostró.
+                    // VIVA3 (B1 de RVL23): nada más que eso; ni «it started» (falso si ya estaba abierta) ni un consejo sobre
+                    // volver a pedirlo (la entrega del lugar se reintenta más abajo, y ningún dato del resultado lo respalda).
+                    writer.WriteString(
+                        "next",
+                        $"{providerResult.DisplayName} is open; only its place"
+                        + (arguments.Place is null ? string.Empty : $" \"{arguments.Place}\"")
+                        + " was not shown");
                 }),
                 effectMayHaveOccurred: true);
         }
@@ -338,6 +432,9 @@ internal sealed class AppOpenHandler(
                         : string.Empty)
                     + "; whether it shows now "
                     + "was not checked: input_visible_controls can look before saying so"
+                : noNewDocument && ModelAids.On(ModelAids.OpenRecovery)
+                    ? $"{providerResult.DisplayName} opened and its window was verified (process "
+                        + $"{providerResult.ProcessId.GetValueOrDefault()}); no new document appeared in it"
                 : place is null && ModelAids.On(ModelAids.AppPlaces)
                     ? ItsRead(arguments.AppId)
                 : null,
@@ -347,8 +444,11 @@ internal sealed class AppOpenHandler(
             Window: openedWindow,
             ProcessName: front.Process,
             Foreground: front.Held,
-            ForegroundHeldBy: front.HolderTitle is { } title ? new WindowName(title, front.HolderProcess ?? string.Empty) : null,
-            PlaceWindowChanged: place?.WindowChanged);
+            ForegroundHeldBy: front.HolderTitle is { } title
+                ? new WindowName(title, front.HolderProcess ?? string.Empty, front.Covered)
+                : null,
+            PlaceWindowChanged: place?.WindowChanged,
+            NewDocumentMade: noNewDocument ? false : null);
         JsonElement serialized = JsonSerializer.SerializeToElement(
             result,
             CoreJsonContext.Default.OpenApplicationResult);
@@ -389,6 +489,8 @@ internal sealed class AppOpenHandler(
         Utf8JsonWriter writer, string errorCode, string appId, ApplicationOpenResult opening, JsonElement asked)
     {
         WriteNames(writer, "candidates", opening.Candidates);
+        WriteEveryWord(writer, opening.WithEveryWord);
+        WriteAskedAndOpened(writer, errorCode, appId, opening);
         ApplicationLaunchReceipt receipt = opening.Receipt;
         writer.WriteBoolean("launchIssued", receipt.LaunchIssued);
         if (receipt.ReusedExisting)
@@ -428,6 +530,11 @@ internal sealed class AppOpenHandler(
                 $"{WireNames.Call("app.open", WithAppId(asked, holder))} opens {holder}, the one installed application "
                     + $"whose name holds «{appId}» whole; this call opened nothing: no installed application is named "
                     + $"exactly {appId}",
+            // APP2 (grupo 9): no one name holds it at its end, but installed names have every word of it (a word of their
+            // maker or kind around it, or two of them): they are said as that (the reply denied an installed application
+            // with it among the candidates). PAPP4 (I164C, the three new falsehoods after this next): see OpenEveryWordNext.
+            "app_not_found" when opening.WithEveryWord is { Count: > 0 } every && ModelAids.On(ModelAids.NameHolderNext) =>
+                OpenEveryWordNext(appId, every),
             "launch_failed" when !receipt.LaunchIssued =>
                 $"{status} tells whether {name} is open already; the launch of {name} was not issued (Windows did not "
                     + "take it)",
@@ -449,6 +556,85 @@ internal sealed class AppOpenHandler(
             writer.WriteString("next", next);
     }
 
+    // APP2: the store's launch receipt, said as this opening's: the application asked for, its Start entry's address and
+    // the game's number in the store's catalog (the receipt's own appId), the rest as the launch told it.
+    // APP3 (RVT14 A2, A3): «launchedBy» only when it launched; a failure keeps the store's code and facts but not its next,
+    // written for a game_launch call (outside its library it said that app_open opens it: the call that just failed). A
+    // launch read the game's process, never a window: the receipt says the window and the front were not read.
+    private static JsonElement LaunchedByItsStore(
+        JsonElement? receipt, string asked, ApplicationOpenResult opening, string game, bool launched) => Facts(writer =>
+    {
+        if (receipt is { ValueKind: JsonValueKind.Object } told)
+        {
+            foreach (JsonProperty property in told.EnumerateObject())
+            {
+                if (property.Name is not ("appId" or "startEntryAddress" or "gameNumber" or "launchedBy" or "next"
+                    or "windowRead"))
+                    property.WriteTo(writer);
+            }
+        }
+
+        writer.WriteString("appId", asked);
+        writer.WriteString("displayName", opening.DisplayName);
+        writer.WriteString("startEntryAddress", opening.EntryAddress);
+        writer.WriteString("gameNumber", game);
+        if (launched)
+        {
+            writer.WriteString("launchedBy", WireNames.Of("game.launch"));
+            writer.WriteBoolean("windowRead", false);
+        }
+    });
+
+    // DEMA1 (FALLOS #4, uso real: an application that was not found, and the model opened its page on the web, which no
+    // one asked for): the failure said only the closest installed names. A name no installed application answers to now
+    // says what was looked for, where and among how many, and that the name is not in it; it
+    // names no page and no other way to get it. Only when the provider says it looked in Windows' list of applications.
+    // Facts, whether the aids are on or off. CND1 (RVL21 D1): what it says is what it knows: the name is not in that list,
+    // read so many seconds ago (it is kept up to five minutes; an application installed since, or one that list does not
+    // hold, is not in it), and with nothing in the list there is no such thing to say.
+    private static void WriteNotFound(Utf8JsonWriter writer, string errorCode, string appId, ApplicationOpenResult opening)
+    {
+        if (errorCode != "app_not_found" || opening.ApplicationsSearched is not int count)
+            return;
+        writer.WriteString("lookedFor", appId);
+        writer.WriteString("lookedIn", "Windows' list of the applications installed on this PC (Start's All apps)");
+        writer.WriteNumber("applicationsSearched", count);
+        if (count == 0)
+            return;
+        writer.WriteString(
+            "notInList",
+            opening.CatalogAgeSeconds is int age
+                ? $"«{appId}» is not in that list, read {age} s ago; nothing was opened"
+                : $"«{appId}» is not in that list, as last read; nothing was opened");
+    }
+
+    // WIN2 (P4, VIVO25 H-078/H-082): a name no installed application bears that is, whole (folded, with or without its
+    // file's extension), the title of one window open: the model said «no lo tengo instalado» with the window in front.
+    // The window is said as a fact, and the call that resolves it as the next, when no other next leads. Two windows
+    // titled so, or none: nothing is added. Nothing was opened either way. WIN3 (RVQ16 A2): the call it leads with rescues
+    // by the title only under the window_candidates aid (window.resolve): with that aid off nothing is promised or said.
+    private OperationOutcome WithOpenWindow(OperationOutcome failed, string appId)
+    {
+        if (!Baxy.Providers.Windows.Infrastructure.ModelAids.On(Baxy.Providers.Windows.Infrastructure.ModelAids.WindowCandidates)
+            || _desktop() is not { } windows || DesktopWindowNames.OnlyWindowNamed(windows, appId) is not { } titled)
+            return failed;
+        var facts = failed.Result is { ValueKind: JsonValueKind.Object } told
+            ? (System.Text.Json.Nodes.JsonObject)System.Text.Json.Nodes.JsonNode.Parse(told.GetRawText())!
+            : [];
+        facts["openWindow"] = new System.Text.Json.Nodes.JsonObject { ["title"] = titled.Title, ["process"] = titled.Process };
+        if (!facts.ContainsKey("next"))
+        {
+            // WIN7 (RVQ28 Q2/Q3): the window by its field and its program, never by its title, which a page or a
+            // document sets (it holds the name asked, and may hold more).
+            facts["next"] = $"{WireNames.Call("window.resolve", new() { ["applicationName"] = appId })} resolves the open window "
+                + $"in openWindow (process {titled.Process}); this call opened nothing: no installed application is named "
+                + appId;
+        }
+
+        using JsonDocument document = JsonDocument.Parse(facts.ToJsonString());
+        return failed with { Result = document.RootElement.Clone() };
+    }
+
     // The call as the model wrote it, with appId set to the installed name (its other arguments as they were).
     private static System.Text.Json.Nodes.JsonObject WithAppId(JsonElement asked, string appId)
     {
@@ -456,6 +642,85 @@ internal sealed class AppOpenHandler(
             System.Text.Json.Nodes.JsonNode.Parse(asked.GetRawText()) as System.Text.Json.Nodes.JsonObject ?? [];
         call["appId"] = appId;
         return call;
+    }
+
+    // APP2: the installed names with every word asked (InstalledApplicationResolver.WithEveryWordOf), as a typed fact
+    // apart from the closest names, which may be only spelled alike.
+    internal const string WithEveryWordAsked = "installedWithEveryWordAsked";
+
+    // APP3 (RVT14 A9, A10): app.open and app.installed say these names the same way, by these two. At most EveryWordShown,
+    // closest first; when the resolver found more, moreWithEveryWordAsked says the list is not all of them.
+    internal const string MoreWithEveryWordAsked = "moreWithEveryWordAsked";
+    private const int EveryWordShown = 5;
+
+    internal static void WriteEveryWord(Utf8JsonWriter writer, IReadOnlyList<string>? names)
+    {
+        if (names is not { Count: > 0 })
+            return;
+
+        WriteNames(writer, WithEveryWordAsked, [.. names.Take(EveryWordShown)]);
+        if (names.Count > EveryWordShown)
+            writer.WriteBoolean(MoreWithEveryWordAsked, true);
+    }
+
+    // PAPP4 (I164C: the names left int-157f for three new falsehoods, each told after this receipt with one name in
+    // installedWithEveryWordAsked): what was asked and what was opened, as typed facts beside those names: the name the
+    // call asked for (appIdAsked) and the application it opened (opened: null, none). Only with those names and no one
+    // holder (the holder's receipt, R17, stays as it was measured).
+    internal const string AppIdAsked = "appIdAsked";
+    internal const string Opened = "opened";
+
+    private static void WriteAskedAndOpened(
+        Utf8JsonWriter writer, string errorCode, string appId, ApplicationOpenResult opening)
+    {
+        if (errorCode != "app_not_found" || opening.NameHolder is not null || opening.WithEveryWord is not { Count: > 0 })
+            return;
+
+        writer.WriteString(AppIdAsked, appId);
+        writer.WriteNull(Opened);
+    }
+
+    // APP2's next, and (APP3, condición de «nombres» de RVT14) with several the choice is the person's: a short name that
+    // two installed names hold is not the model's to settle by opening one.
+    // PAPP4 (I164C), the causes of the three falsehoods, read in this next:
+    // - «Abro Corvantis Plinth Mail Desktop en lugar de Plinth Mail» and «Abro Brindle Studio Suite en lugar de Brindle», and
+    //   the turn ended with no call: with one name the next began «nothing was opened» and ended «… opens that one», an
+    //   opening said last with no call written (E014: a hint that says «opens» was told as done). PAPP4 gave one name the
+    //   one holder's form (R17; encargos 28 and 34), the call first; APP5 below took it back. No next ends with an opening
+    //   said: it ends with how the name the person says is opened.
+    // - «El Brindle no está instalado, pero sí tienes Brindle Studio Suite»: the next itself carried «it is not installed»
+    //   (inside «which does not say it is not installed»). No next says those words now: the names are said installed,
+    //   which their Start entries are, and the name asked as one no installed application has exactly.
+    // APP5 (APP4, held-out N11: one name with every word asked, and the person meant another kind of program): that call
+    // written first was made 5 times of 5, opening an application no one asked for. One name is now said as several are,
+    // in the singular: whether it is the one meant is the person's to say, and no call is written as one to make.
+    internal static string OpenEveryWordNext(string appId, IReadOnlyList<string> names) =>
+        $"this call opened nothing: no installed application is named exactly {appId}; "
+            + $"{EveryWordInstalled(appId, names)}; "
+            + (names.Count == 1
+                ? "whether it is the one meant is the person's to say: ask them, unless their words already name it"
+                : "which one is the person's to say: ask them which, unless their words already name one")
+            + $"; then {WireNames.Of("app.open")} with appId set to that name, written exactly as it is in "
+            + $"{WithEveryWordAsked}";
+
+    // app.installed is a read: the names are said installed, who says which is the person (APP6, RVAP5 A1: one name as
+    // several are, in the singular; the call «if the person asked to open it» was written for one name, the same one
+    // APP5 took out of app.open's next after the model made it 5 times of 5), and what this read did at the end
+    // (PAPP4: as app.open's, without «not installed» and without an opening said last).
+    internal static string InstalledEveryWordNext(string asked, IReadOnlyList<string> names) =>
+        $"{EveryWordInstalled(asked, names)}; no installed application is named exactly {asked}; "
+            + (names.Count == 1
+                ? "whether it is the one meant is the person's to say: ask them, unless their words already name it"
+                : "which one is the person's to say: ask them which, unless their words already name one")
+            + "; this read opened nothing";
+
+    private static string EveryWordInstalled(string asked, IReadOnlyList<string> names)
+    {
+        string[] shown = [.. names.Take(EveryWordShown)];
+        return $"{string.Join(", ", shown)}{(names.Count > shown.Length ? " and more" : "")} "
+            + (names.Count == 1
+                ? $"is installed and has every word of {asked} in its name"
+                : $"are installed and have every word of {asked} in their names");
     }
 
     // Auditoría D1: the installed names closest to one that matched none (or the applications that have a place),

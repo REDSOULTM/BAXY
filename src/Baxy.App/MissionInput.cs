@@ -6,9 +6,11 @@ internal enum MissionInputSource
     VoiceTranscript,
 }
 
+// HeardUnsure (VIS3): words heard, some of which the ear was unsure of (voice.transcript «unsure»).
 internal sealed record MissionInput(
     string Text,
-    MissionInputSource Source)
+    MissionInputSource Source,
+    bool HeardUnsure = false)
 {
     public override string ToString() =>
         $"{nameof(MissionInput)} {{ Source = {Source}, Text = [REDACTED] }}";

@@ -76,6 +76,7 @@ internal sealed class ExternalModel : IDisposable
     private Process? _translator;
     private string? _activeModel;
     private bool _activeLocal;
+    private bool _activeOnThisPc;
     private bool _apiThisRun;
     private string? _applied;
     // API1: the choice whose start ended without connecting (Problem), while the switch that asked for it may still run.
@@ -136,6 +137,11 @@ internal sealed class ExternalModel : IDisposable
     /// <summary>Whether the model the mind talks to runs on this PC: BAXY's own, or another one through Ollama; not a company's
     /// API. «Otra» counts as an API even at an address on this PC: it may pass the conversation on, as <c>_apiThisRun</c> says.</summary>
     internal bool ThinksOnThisPc => !Active || _activeLocal;
+
+    /// <summary>RVT6 X2: whether the address the mind's words are sent to is on this PC, by the address itself and not by the
+    /// provider's name: Ollama, or «Otra» at an address of this PC. What the view may say of it is that BAXY sends nothing off
+    /// this PC, not that a company receives it; what that program does with it BAXY does not see.</summary>
+    internal static bool AnswersOnThisPc(string provider, string url) => provider == Local || (provider == Compatible && IsLoopback(url));
 
     internal string? Problem { get; private set; }
 
@@ -461,6 +467,9 @@ internal sealed class ExternalModel : IDisposable
             ["active"] = Active && !fell,
             ["activeModel"] = _activeModel,
             ["activeLocal"] = _activeLocal,
+            ["activeOnThisPc"] = _activeOnThisPc,
+            // the same of the one chosen, for the start card while it is not answering yet (RVT6 X3)
+            ["onThisPc"] = AnswersOnThisPc(provider, UrlOf(config, provider)),
             // The context it connected with (the person's, or the one recommended for the card), not only the one chosen.
             ["activeContext"] = Active && _activeLocal && _activeContext > 0 ? _activeContext : null,
             ["apiThisRun"] = _apiThisRun,
@@ -868,6 +877,7 @@ internal sealed class ExternalModel : IDisposable
         Active = true;
         _activeModel = model;
         _activeLocal = provider == Local;
+        _activeOnThisPc = AnswersOnThisPc(provider, UrlOf(config, provider));
         _activeSees = await TranslatorSeesAsync(port, cancellationToken).ConfigureAwait(true);
         _activeContext = context;
         string address = port.ToString(CultureInfo.InvariantCulture);
@@ -1730,6 +1740,7 @@ internal sealed class ExternalModel : IDisposable
         Active = false;
         _activeModel = null;
         _activeLocal = false;
+        _activeOnThisPc = false;
         if (translator is null)
         {
             return;

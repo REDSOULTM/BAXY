@@ -37,7 +37,7 @@
     "stt_parakeet": {
       "kind": "directory",
       "required": true,
-      "environment": "BAXY_MIND_STT_DIR",
+      "environment": "BAXY_RENEW_STT_DIR",
       "required_files": [
         "encoder.int8.onnx",
         "decoder.int8.onnx",
@@ -49,7 +49,7 @@
         "D:\\BAXYRuntime\\assets\\stt\\sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
         "${USERPROFILE}\\.gemma4\\models\\sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
       ],
-      "repair": "Obtén el bundle sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8 aprobado y declara su directorio en el override local."
+      "repair": "Ejecuta scripts/voice/instalar_reconocedor.ps1 -Destination <${BAXY_ASSETS_ROOT}/stt>: baja ese bundle con su SHA-256 fijado; o declara su directorio en el override local."
     },
     "stt_nemotron_streaming": {
       "kind": "directory",
@@ -66,7 +66,7 @@
         "D:\\BAXYRuntime\\assets\\stt\\sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11",
         "${USERPROFILE}\\.gemma4\\models\\sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11"
       ],
-      "repair": "Ejecuta scripts/install_nemotron_streaming_stt.ps1 solo si autorizas esa descarga opcional, o declara un bundle ya existente."
+      "repair": "Opcional: ningun script del repositorio lo instala; declara un bundle ya existente en el override local."
     },
     "wake_manifest": {
       "kind": "file",

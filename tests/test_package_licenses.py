@@ -34,9 +34,10 @@ def test_the_lock_keeps_out_what_the_notices_say_left() -> None:
 
 
 def test_every_import_of_the_mind_is_in_the_lock() -> None:
-    # A lazy import outside the lock fails only where it runs. pyaudiowpatch and pywebrtc_audio are the echo canceller's: they left the
-    # lock in 22b470dd0, and voice_echo says «echo cancellation off» without them.
-    known_gap = {"pyaudiowpatch", "pywebrtc_audio"}
+    # A lazy import outside the lock fails only where it runs. DIAX4 (2026-11-16): pyaudiowpatch and pywebrtc_audio, the echo
+    # canceller's, left the lock in 22b470dd0 and every installed BAXY heard with «echo cancellation off» (the owner's
+    # mind-stderr.log); this test let them be a known gap. Now the loopback is read with ctypes (voice_loopback.py) and the AEC3
+    # wheel is locked again: no gap.
     imported: set[str] = set()
     for path in (REPOSITORY / "src" / "baxy_mind").rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
@@ -45,8 +46,7 @@ def test_every_import_of_the_mind_is_in_the_lock() -> None:
             elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
                 imported.add(node.module.split(".")[0])
     third_party = imported - set(sys.stdlib_module_names) - {"baxy_mind"}
-    assert {check.normalized(name) for name in third_party - known_gap} <= check.locked(LOCK)
-    assert known_gap <= third_party
+    assert {check.normalized(name) for name in third_party} <= check.locked(LOCK)
 
 
 def test_a_clean_package_has_no_findings(tmp_path: Path) -> None:
@@ -208,3 +208,49 @@ def test_a_retired_wake_detector_is_seen_by_its_bytes_under_any_name(tmp_path: P
     (tmp_path / "wake" / "head.onnx").write_bytes(b"a retired heaD")
     found = check.findings(tmp_path, LOCK)
     assert found == ["wake/otro.bin: the wake detector k6r-v7b"], found
+
+
+def _mind_depot(tmp_path: Path, source: str, *shipped: str) -> Path:
+    mind = tmp_path / "mind" / "baxy_mind"
+    mind.mkdir(parents=True)
+    (mind / "voz.py").write_text(source, encoding="utf-8")
+    site = tmp_path / "python" / "Lib" / "site-packages"
+    site.mkdir(parents=True)
+    for name in shipped:
+        (site / name).mkdir() if "." not in name else (site / name).write_bytes(b"")
+        if "." not in name:
+            (site / name / "__init__.py").write_text("", encoding="utf-8")
+    return tmp_path
+
+
+def test_a_lazy_import_the_packaged_python_lacks_is_seen(tmp_path: Path) -> None:
+    # EXT1: 1.5.6 shipped voice_echo importing pyaudiowpatch inside Loopback.__init__ with no pyaudiowpatch in its runtime:
+    # every installation heard with «echo cancellation off» and nothing failed before the microphone opened.
+    source = "import numpy\nfrom . import otro\n\ndef abrir():\n    import pyaudiowpatch as pa\n    import os\n    return pa, os\n"
+    depot = _mind_depot(tmp_path, source, "numpy", "numpy-2.3.4.dist-info")
+    assert check.missing_imports(depot) == ["mind imports pyaudiowpatch: not in python/Lib/site-packages"]
+
+
+def test_modules_shipped_as_a_folder_a_pyd_or_a_py_are_found(tmp_path: Path) -> None:
+    source = "import numpy\nimport _cffi_backend\nimport sounddevice\nfrom baxy_mind import voz\n"
+    depot = _mind_depot(tmp_path, source, "numpy", "_cffi_backend.cp312-win_amd64.pyd", "sounddevice.py")
+    assert check.missing_imports(depot) == []
+
+
+def test_a_package_without_its_mind_is_a_finding_not_a_pass(tmp_path: Path) -> None:
+    # RVT6 E4: with no mind\baxy_mind the check returned no findings: it passed where it could check nothing.
+    (tmp_path / "python" / "Lib" / "site-packages").mkdir(parents=True)
+    assert check.missing_imports(tmp_path) == ["mind/baxy_mind: not in the package (its imports cannot be checked)"]
+
+
+def test_a_modules_folder_with_nothing_to_import_inside_is_not_the_module(tmp_path: Path) -> None:
+    # RVT6 E4: an empty pywebrtc_audio folder (its .pyd gone) counted as the module by its name alone.
+    source = "def abrir():\n    import pywebrtc_audio\n    import numpy\n    import google.protobuf\n"
+    depot = _mind_depot(tmp_path, source, "numpy")
+    site = depot / "python" / "Lib" / "site-packages"
+    (site / "pywebrtc_audio").mkdir()
+    (site / "google" / "protobuf").mkdir(parents=True)        # a namespace package: no __init__ of its own
+    (site / "google" / "protobuf" / "_api.cp312-win_amd64.pyd").write_bytes(b"")
+    assert check.missing_imports(depot) == ["mind imports pywebrtc_audio: not in python/Lib/site-packages"]
+    (site / "pywebrtc_audio" / "_aec3.cp312-win_amd64.pyd").write_bytes(b"")
+    assert check.missing_imports(depot) == []

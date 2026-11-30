@@ -113,8 +113,18 @@ internal sealed record MindLoss(string Cause, string? Request = null, int? ExitC
 /// (NativeTurnLoop.UnsureHeld) and never runs it.
 /// </summary>
 /// <param name="TheirYes">SIS3: the mind read the person's words as their yes to this step (Mind._their_answer).</param>
+/// <param name="Recalled">PRIV4 (RVS41 A1): the call sends out of the PC a name the person's memory gave (Mind._recalled_sent):
+/// it waits for their «sí» (NativeTurnLoop.HeldForTheYes).</param>
+/// <param name="Unnamed">CONS1 (VIVO33 caso 31): the app_open that the mind held because its appId was nobody's word, called
+/// again unchanged (Mind._app_unnamed_again): it waits for their «sí» (NativeTurnLoop.HeldForTheYes). CONS6: also an app_close
+/// by an application name their words do not name (Mind._close_unnamed).</param>
+/// <param name="SaidName">APPB12 (VIVO43: «abre el bloc de notas» opened «Notas rápidas»): with <paramref name="Unnamed"/>, the
+/// name the person said for the app_open, which the installed name lacks a word of (Mind._name_not_said).</param>
+/// <param name="UnsaidTitle">APPB14 (VIVOPC7 caso 43: a blank document created with a title nobody said, «Nuevo
+/// documento», and saved): with <paramref name="Unnamed"/>, the title of the office.document.create that is not the
+/// person's, made again after it went back once (Mind._title_unsaid).</param>
 internal sealed record MindStep(string Kind, string? Operation, JsonObject? Arguments, string Text, bool Unsure = false,
-    bool TheirYes = false)
+    bool TheirYes = false, bool Recalled = false, bool Unnamed = false, string? SaidName = null, string? UnsaidTitle = null)
 {
     internal const string Error = "error";
 
@@ -238,6 +248,7 @@ internal sealed class MindSidecarClient : IAsyncDisposable
     private volatile bool _ready;
     private volatile bool _turnAvailable;
     private volatile bool _voiceAvailable;
+    private bool _echoOff;
     private bool _disposed;
 
     public bool IsReady => _ready && _sidecar?.Process is { HasExited: false };
@@ -293,8 +304,14 @@ internal sealed class MindSidecarClient : IAsyncDisposable
     /// speaks): no speech request is sent otherwise.</summary>
     public bool IsVoiceAvailable => IsReady && _voiceAvailable;
 
+    /// <summary>EXT1 (1.5.6 installed, 2026-11-17): the last microphone the mind opened wanted the echo cancellation
+    /// («Ignorar lo que suena en el PC») and it did not open (a module missing from its runtime, no output device). The
+    /// mind said it only on stderr and the person heard music over their requests without a word.</summary>
+    public bool EchoOff => Volatile.Read(ref _echoOff);
+
     /// <summary>Transcripción de voz emitida por el sidecar (hilo del pump).</summary>
-    public event Action<string>? TranscriptReceived;
+    /// <summary>The person's words heard, and whether the ear was unsure of any of them (VIS3).</summary>
+    public event Action<string, bool>? TranscriptReceived;
 
     // Ronda final 18-19 (regla 3): the mind stopped being ready, so whoever shows it ready (or listening) is told why:
     // its process ended (its output pump returned, and its voice with it), or a failed request invalidated it with the
@@ -330,6 +347,10 @@ internal sealed class MindSidecarClient : IAsyncDisposable
     /// <summary>VRAM4B: what catalog.configure says of a profile this run took for the card (mind.CARD_PROFILE_FACT):
     /// its name and the factory's as the view shows them, and the two figures in MiB. Null: nothing is sent.</summary>
     internal Func<JsonObject?>? CardProfileNow { get; init; }
+
+    // PERF2 (RVS13 A4): the catalog was configured with a start that stands in for the person's profile («chosen»), which
+    // each turn's clock line says (mind.card_profile_now) until another configure.
+    private bool _standInTold;
 
     internal static bool IsDisabled =>
         string.Equals(
@@ -464,6 +485,8 @@ internal sealed class MindSidecarClient : IAsyncDisposable
         IReadOnlySet<string>? withheld = WithheldNow?.Invoke() ?? Withheld;
         ConfiguredWithheld = withheld;
         ConfiguredLanguage ??= UiLanguage.Current;
+        JsonObject? cardProfile = CardProfileNow?.Invoke();
+        _standInTold = StandsIn(cardProfile);
         JsonObject request = CreateCatalogConfigureRequest(
             capabilities,
             applicationCatalog,
@@ -472,7 +495,7 @@ internal sealed class MindSidecarClient : IAsyncDisposable
             withheld,
             UpdatePanel.Installed,
             MemoryOffNow?.Invoke(),
-            CardProfileNow?.Invoke(),
+            cardProfile,
             ConfiguredLanguage);
         int offered = request["capabilities"]!.AsArray().Count;
         JsonObject? reply = await RequestAsync(
@@ -697,9 +720,27 @@ internal sealed class MindSidecarClient : IAsyncDisposable
         JsonArray? named = null,
         JsonArray? ringing = null,
         JsonArray? routines = null,
-        int? memoryRecords = null) =>
-        TurnRequestAsync(DecideRequest(text, pendingConfirmation, waited, front, named, ringing, routines, memoryRecords),
-            cancellationToken);
+        int? memoryRecords = null,
+        JsonObject? dialog = null) =>
+        TurnRequestAsync(StandInOver(DecideRequest(text, pendingConfirmation, waited, front, named, ringing, routines,
+            memoryRecords, dialog), _standInTold, CardProfileNow?.Invoke()), cancellationToken);
+
+    /// <summary>PERF2 (RVS13 A4: the person chose in Settings → Tools the profile that runs, nothing is relaunched, and the
+    /// clock line kept saying they chose another): the stand-in the catalog was configured with (<paramref name="told"/>)
+    /// is over by the profile's fact now (<paramref name="cardProfile"/>), said in each turn until the next configure; with
+    /// none told, the request is the one sent before.</summary>
+    internal static JsonObject StandInOver(JsonObject request, bool told, JsonObject? cardProfile)
+    {
+        if (told && !StandsIn(cardProfile))
+        {
+            request["standInOver"] = true;
+        }
+
+        return request;
+    }
+
+    private static bool StandsIn(JsonObject? cardProfile) =>
+        cardProfile?["chosen"] is JsonValue chosen && chosen.TryGetValue(out bool theirs) && theirs;
 
     /// <summary>
     /// Uso 104 (F41, a greeting at 9.2 s with 8 s nothing traced): <paramref name="waited"/> is how long the person's
@@ -710,11 +751,12 @@ internal sealed class MindSidecarClient : IAsyncDisposable
     /// RUT1: <paramref name="routines"/> the person's routines (documentacion/RUTINAS.md §5); none sent is none kept.
     /// MEM8C (REV20 M-1): <paramref name="memoryRecords"/> how many records BAXY's memory keeps as the App knows it this
     /// turn (ToolProfile.MemoryRecords: none after a change), for the mind's check only (answer_check «memory_off_empty»),
-    /// never its prompt; none sent is not known.
+    /// never its prompt; none sent is not known. GUA6: <paramref name="dialog"/> the dialog a close stopped at that
+    /// the App checked is still waiting now (window, appId, title, buttons; WaitingDialog); none sent is none waiting.
     /// </summary>
     internal static JsonObject DecideRequest(
         string text, JsonObject? pendingConfirmation, TimeSpan waited, JsonObject? front = null, JsonArray? named = null,
-        JsonArray? ringing = null, JsonArray? routines = null, int? memoryRecords = null)
+        JsonArray? ringing = null, JsonArray? routines = null, int? memoryRecords = null, JsonObject? dialog = null)
     {
         // Steam (2026-11-04): the interface's language, so the mind's voice knows it before the reply comes; the mind
         // keeps this one out of the model's prompt (ING5: what the model reads follows the one its catalog was
@@ -756,6 +798,11 @@ internal sealed class MindSidecarClient : IAsyncDisposable
             request["memoryRecords"] = kept;
         }
 
+        if (dialog is not null)
+        {
+            request["dialog"] = dialog;
+        }
+
         return request;
     }
 
@@ -788,7 +835,43 @@ internal sealed class MindSidecarClient : IAsyncDisposable
             tool["effects"] = new JsonArray([.. effects.Select(static effect => (JsonNode?)effect)]);
         }
 
+        if (RepeatFact(capability.Name) is { } adds)
+        {
+            // REPE1: whether the same call made again adds another effect (mind.py, _effect_done); never in the tools.
+            tool["addsOnRepeat"] = adds;
+        }
+
         return tool;
+    }
+
+    /// <summary>
+    /// REPE1: what catalog.configure says of an operation with an effect to observe when its same call is made again:
+    /// true (each adds another effect), false (it would do the same thing once more) or the conditions on its arguments
+    /// of which one must hold (ProductOperationDescriptor.AddsOnRepeat); null for any other, which says nothing.
+    /// </summary>
+    internal static JsonNode? RepeatFact(string operation)
+    {
+        if (!ProductCatalog.TryGet(operation, out ProductOperationDescriptor? descriptor)
+            || !descriptor.RequiresObservedEffect || descriptor.Risk == OperationRisks.ReadOnly)
+        {
+            return null;
+        }
+
+        if (descriptor.AddsOnRepeat is not { } repeat)
+        {
+            return JsonValue.Create(false);
+        }
+
+        if (repeat.When.Count == 0)
+        {
+            return JsonValue.Create(true);
+        }
+
+        return new JsonArray([.. repeat.When.Select(static condition => (JsonNode?)new JsonObject
+        {
+            ["argument"] = condition.Argument,
+            [condition.Kind] = condition.Expected is { } expected ? JsonValue.Create(expected) : JsonValue.Create(true),
+        })]);
     }
 
     /// <summary>
@@ -872,16 +955,35 @@ internal sealed class MindSidecarClient : IAsyncDisposable
 
     /// <summary>The model's name for a conversation that closed, from its exported conversation (session.title,
     /// src/baxy_mind Mind.title_of), or null when the mind gave none (none usable, a request waited, or it failed).</summary>
-    public async Task<string?> SessionTitleAsync(JsonArray conversation, CancellationToken cancellationToken)
+    public async Task<string?> SessionTitleAsync(JsonArray conversation, CancellationToken cancellationToken, bool open = false) =>
+        (await SessionTitleAnswerAsync(conversation, cancellationToken, open).ConfigureAwait(false)).Title;
+
+    /// <summary>The same, and whether the model answered the ask (VISTA3, RVL29 A2): the name when it gave one, and
+    /// <c>Answered</c> true when it answered at all, with a subject or with none yet. An ask that was too early, gave way to
+    /// a request or failed is not an answer. A mind that says nothing of it is taken as answering when it named.</summary>
+    public async Task<(string? Title, bool Answered)> SessionTitleAnswerAsync(JsonArray conversation,
+        CancellationToken cancellationToken, bool open = false)
     {
+        var request = new JsonObject { ["type"] = "session.title", ["conversation"] = conversation.DeepClone() };
+        if (open)
+        {
+            // VISTA1: the conversation is still going on; the mind may leave it with no name yet.
+            request["open"] = true;
+        }
+
         JsonObject? reply = await RequestAsync(
-            new JsonObject { ["type"] = "session.title", ["conversation"] = conversation.DeepClone() },
+            request,
             TurnRequestTimeout,
             cancellationToken).ConfigureAwait(false);
-        return reply is not null && Str(reply["type"]) == "session.titled"
-            && Str(reply["title"]) is { } title && !string.IsNullOrWhiteSpace(title)
-                ? title.Trim()
-                : null;
+        if (reply is null || Str(reply["type"]) != "session.titled")
+        {
+            return (null, false);
+        }
+
+        string? name = Str(reply["title"]) is { } title && !string.IsNullOrWhiteSpace(title) ? title.Trim() : null;
+        bool answered = name is not null
+            || (reply["answered"] is JsonValue flag && flag.TryGetValue(out bool said) && said);
+        return (name, answered);
     }
 
     /// <summary>Gives the mind a kept session's conversation back, exactly as it was exported.</summary>
@@ -972,7 +1074,11 @@ internal sealed class MindSidecarClient : IAsyncDisposable
                     reply["arguments"]?.DeepClone() as JsonObject ?? new JsonObject(),
                     string.Empty,
                     reply["unsure"] is JsonValue unsure && unsure.TryGetValue(out bool flagged) && flagged,
-                    reply["theirYes"] is JsonValue theirs && theirs.TryGetValue(out bool yes) && yes);
+                    reply["theirYes"] is JsonValue theirs && theirs.TryGetValue(out bool yes) && yes,
+                    reply["recalled"] is JsonValue recalled && recalled.TryGetValue(out bool fromMemory) && fromMemory,
+                    reply["unnamed"] is JsonValue unnamed && unnamed.TryGetValue(out bool again) && again,
+                    Str(reply["saidName"]) is { Length: > 0 and <= 256 } saidName ? saidName.Trim() : null,
+                    Str(reply["unsaidTitle"]) is { Length: > 0 and <= 512 } unsaidTitle ? unsaidTitle.Trim() : null);
             case "clarify" when Str(reply["question"]) is { Length: > 0 } question:
                 return new MindStep("question", null, null, question.Trim());
             case "conversation" when Str(reply["reply"]) is { Length: > 0 } text:
@@ -1021,8 +1127,14 @@ internal sealed class MindSidecarClient : IAsyncDisposable
             return false;
         }
 
-        return Str(reply["type"]) == "voice.started"
+        bool started = Str(reply["type"]) == "voice.started"
             && Str(reply["mode"]) == mode;
+        if (started)
+        {
+            Volatile.Write(ref _echoOff, Flag(reply["echoOff"]) ?? false);
+        }
+
+        return started;
     }
 
     public async Task<bool> VoiceStopAsync(TimeSpan timeout, CancellationToken cancellationToken)
@@ -1256,14 +1368,17 @@ internal sealed class MindSidecarClient : IAsyncDisposable
     /// through (2026-10-08, v2-s02: a slow voice.status relaunched the mind
     /// three times). A closed mind was already marked by its reader. Nor is a late turn.notice: it waits behind the
     /// turn's own decision, which may write a long document (feria 2026-10-27). Nor a late session.title (MEN1-M5):
-    /// written outside the request lock, its seconds count while the mind is still on the request before it.
+    /// written outside the request lock, its seconds count while the mind is still on the request before it. Nor a late
+    /// session.export (PEQ1, grupo 24: a real session's mind was relaunched, 15 s with none, by an export that waited
+    /// behind the mind's own voice work): it only reads what the mind holds, the conversation stays as last kept
+    /// (FieldProductChannel.SaveCurrentAsync), and the next turn still finds out whether the mind is alive.
     /// </summary>
     internal static bool InvalidatesMind(string failure, string requestType) =>
         failure switch
         {
             "request_io" => true,
             "request_timeout" => !requestType.StartsWith("voice.", StringComparison.Ordinal)
-                && requestType is not ("turn.notice" or "session.title"),
+                && requestType is not ("turn.notice" or "session.title" or "session.export"),
             _ => false,
         };
 
@@ -1338,7 +1453,8 @@ internal sealed class MindSidecarClient : IAsyncDisposable
                     case "voice.transcript":
                         if (Str(message["text"]) is { Length: > 0 } transcript)
                         {
-                            TranscriptReceived?.Invoke(transcript);
+                            TranscriptReceived?.Invoke(transcript,
+                                message["unsure"] is JsonValue unsure && unsure.TryGetValue(out bool doubted) && doubted);
                         }
 
                         continue;

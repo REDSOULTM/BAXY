@@ -65,10 +65,11 @@ def test_an_engine_named_both_as_where_and_as_topic_is_still_where(tmp_path: Pat
 
 
 def test_the_owners_search_in_google_is_still_held(tmp_path: Path, monkeypatch) -> None:
+    # The same form as the owner's request (a top list asked on Google), with generic words (LIMP2).
     monkeypatch.delenv("BAXY_AYUDAS", raising=False)
-    mind, _ = _mind(tmp_path, [_call("web_search", {"query": "top 3 películas de terror", "source": "web"}),
+    mind, _ = _mind(tmp_path, [_call("web_search", {"query": "top 5 series de ciencia ficción", "source": "web"}),
                                _call("browser_navigate", {"url": "https://google.com/search?q=x"})])
-    mind.decide(1, "búscame en Google un top 3 de películas de terror")
+    mind.decide(1, "búscame en Google un top 5 de series de ciencia ficción")
     told = _not_run(mind)
     assert len(told) == 1 and told[0]["error"] == "engine_named"
 

@@ -25,7 +25,7 @@ internal static partial class Program
     [STAThread]
     private static int Main(string[] arguments)
     {
-        CommandLine command = CommandLine.Parse(arguments);
+        CommandLine command = Started(arguments);
         int result = Run(command);
         // V132: the copy in TEMP that did the uninstall cannot delete itself; it hands its removal over as it ends.
         if (command.UninstallRun)
@@ -34,6 +34,23 @@ internal static partial class Program
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// What Main does before anything else, read from its arguments. The tests start through it too (review RVT6, A1),
+    /// so a start that lost a line of it fails there.
+    /// </summary>
+    internal static CommandLine Started(IReadOnlyList<string> arguments)
+    {
+        CommandLine command = CommandLine.Parse(arguments);
+        // INS3 (SES2): an installation ends with the copy that uninstalls, made from this exe; it is told by its id now,
+        // while the folder it was opened from (a browser's temporary one) is surely where it was.
+        if (!command.Uninstall)
+        {
+            OwnInstaller.TellRunning();
+        }
+
+        return command;
     }
 
     private static int Run(CommandLine command)

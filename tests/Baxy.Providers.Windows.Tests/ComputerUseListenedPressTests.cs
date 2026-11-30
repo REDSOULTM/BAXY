@@ -446,7 +446,7 @@ public sealed class ComputerUseListenedPressTests
     [Test]
     public void OfSeveralControlsANameMeetsOnlyTheOneThatPressesCounts()
     {
-        string answer = Run(Worker(), ["Select-PressableOne"], """
+        string answer = Run(Worker(), ["Select-PressableOne", "Test-Pressing"], """
             $card=@(@{ select=$true; kind='ListItem' }, @{ kind='Group' }, @{ kind='Text' })
             $rows=@(@{ invoke=$true; kind='Button' }, @{ invoke=$true; kind='Button' }, @{ kind='Text' })
             $none=@(@{ kind='Text' }, @{ kind='Group' })

@@ -30,6 +30,37 @@ public sealed class ApplicationPlacesTests
         Assert.That(ApplicationPlaces.Slug(title), Is.EqualTo(slug));
     }
 
+    // APPB15C (RVAPPB15 m1): the mind compares a page's address with what a reading shows by the runs Slug keeps
+    // (answer_check._holds_value, tests/test_place_unseen.py); both are held to one table, so a change of Slug fails here
+    // until the table is written again and the Python test then tells whether the rule still follows it.
+    [Test]
+    public void EveryTitleOfTheSharedTableBecomesItsAddress()
+    {
+        string table = Path.Combine(RepositoryRoot(), "tests", "fixtures", "place_slugs.v1.json");
+        using JsonDocument data = JsonDocument.Parse(File.ReadAllText(table));
+        JsonElement[] titles = [.. data.RootElement.GetProperty("titles").EnumerateArray()];
+        Assert.That(titles, Is.Not.Empty);
+        Assert.Multiple(() =>
+        {
+            foreach (JsonElement row in titles)
+            {
+                string title = row.GetProperty("title").GetString() ?? string.Empty;
+                Assert.That(ApplicationPlaces.Slug(title), Is.EqualTo(row.GetProperty("slug").GetString()), title);
+            }
+        });
+    }
+
+    private static string RepositoryRoot()
+    {
+        for (DirectoryInfo? directory = new(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "tests", "fixtures", "place_slugs.v1.json")))
+                return directory.FullName;
+        }
+
+        throw new DirectoryNotFoundException("The repository root was not found above the test's folder.");
+    }
+
     [Test]
     public void EveryExampleOfTheDataComposesItsAddress()
     {
@@ -248,6 +279,22 @@ public sealed class ApplicationPlacesTests
         });
     }
 
+    // APP2 (grupo 9): a Start entry a game store made is its launch address; the data give back its catalog and number.
+    // Another act's address, a slot that is not a number, another scheme or a blank address give none.
+    [TestCase("steam://rungameid/268910", "steam", "268910")]
+    [TestCase("STEAM://rungameid/40800", "steam", "40800")]
+    [TestCase("steam://install/40800", null, null)]
+    [TestCase("steam://rungameid/", null, null)]
+    [TestCase("steam://rungameid/40800/../console", null, null)]
+    [TestCase("http://support.example/", null, null)]
+    [TestCase(@"C:\Juegos\juego.exe", null, null)]
+    [TestCase(" ", null, null)]
+    public void AGameLaunchAddressGivesBackItsCatalogAndNumber(string address, string? catalog, string? game)
+    {
+        (string Catalog, string Game)? found = ApplicationPlaces.GameOfAddress(address, "launch");
+        Assert.That((found?.Catalog, found?.Game), Is.EqualTo((catalog, game)));
+    }
+
     // The store's title search sends the title alone, escaped into its slot; a blank or control-character title sends nothing.
     [Test]
     public void ATitleSearchSendsTheTitleAloneEscaped()
@@ -311,4 +358,31 @@ public sealed class ApplicationPlacesTests
     [TestCase("Paint", "game", null)]
     public void OnlyAPlaceThatTakesAGameNamesItsCatalog(string application, string place, string? catalog) =>
         Assert.That(ApplicationPlaces.GameCatalogOf(application, place), Is.EqualTo(catalog));
+
+    // NTN2 (Notion H-051): the launcher of a game store, as the data name it; a store no application launches has none.
+    [TestCase("epic", "Epic Games Launcher")]
+    [TestCase("steam", "Steam")]
+    [TestCase("Epic", null)]
+    [TestCase("gog", null)]
+    [TestCase(null, null)]
+    public void AStoreNamesItsLauncher(string? store, string? application) =>
+        Assert.That(ApplicationPlaces.ApplicationOfStore(store), Is.EqualTo(application));
+
+    // RVL18 (condition 1): what a game-store check offers, the «results» and «game» places of the launcher of that store,
+    // is the store and a game's page there, never a game's start: neither address has the shape of a declared launch act.
+    [TestCase("epic", "x y", "x y")]
+    [TestCase("steam", "x y", "40800")]
+    public void TheStorePlacesAStoreCheckOffersNeverStartAGame(string store, string query, string game)
+    {
+        string launcher = ApplicationPlaces.ApplicationOfStore(store) ?? throw new AssertionException("no launcher for " + store);
+        string results = ApplicationPlaces.Address(launcher, "results", query) ?? throw new AssertionException("no results place");
+        string page = ApplicationPlaces.Address(launcher, "game", game) ?? throw new AssertionException("no game place");
+        Assert.Multiple(() =>
+        {
+            Assert.That(ApplicationPlaces.GameOfAddress(results, "launch"), Is.Null);
+            Assert.That(ApplicationPlaces.GameOfAddress(page, "launch"), Is.Null);
+            Assert.That(results, Does.Contain("store"));
+            Assert.That(page, Does.Contain("store"));
+        });
+    }
 }

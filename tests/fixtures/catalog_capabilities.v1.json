@@ -1,0 +1,4925 @@
+{
+ "type": "catalog.configure",
+ "capabilities": [
+  {
+   "name": "app.close",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "appId": {
+      "type": "string",
+      "x-maxUtf8Bytes": 512,
+      "x-nonWhitespace": true
+     },
+     "windowId": {
+      "type": "string",
+      "maxLength": 36,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "app.installed",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string",
+      "x-maxUtf8Bytes": 256,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "name"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "app.open",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "appId": {
+      "type": "string",
+      "x-maxUtf8Bytes": 512,
+      "x-nonWhitespace": true
+     },
+     "forControl": {
+      "type": "boolean"
+     },
+     "foreground": {
+      "type": "boolean"
+     },
+     "newDocument": {
+      "type": "boolean"
+     },
+     "place": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "enum": [
+       null,
+       "about",
+       "accessibility",
+       "accounts",
+       "airplanemode",
+       "background",
+       "bluetooth",
+       "camera",
+       "captions",
+       "clipboard",
+       "colors",
+       "community",
+       "contrast",
+       "datetime",
+       "defaultapps",
+       "devices",
+       "directs",
+       "display",
+       "fonts",
+       "game",
+       "gamemode",
+       "home",
+       "hotspot",
+       "installedapps",
+       "keyboard",
+       "language",
+       "library",
+       "location",
+       "lockscreen",
+       "magnifier",
+       "microphone",
+       "mouse",
+       "narrator",
+       "network",
+       "nightlight",
+       "notifications",
+       "otherusers",
+       "personalization",
+       "pointer",
+       "power",
+       "printers",
+       "privacy",
+       "recovery",
+       "results",
+       "search",
+       "security",
+       "signin",
+       "sound",
+       "startupapps",
+       "storage",
+       "store",
+       "system",
+       "taskbar",
+       "textsize",
+       "themes",
+       "troubleshoot",
+       "update",
+       "volumemixer",
+       "vpn",
+       "wifi"
+      ]
+     },
+     "placeValue": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "x-maxUtf8Bytes": 128,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "appId"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "app.restart",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "appId": {
+      "type": "string",
+      "x-maxUtf8Bytes": 512,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "appId"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "assistant.status",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "scope": {
+      "type": "string",
+      "enum": [
+       "confirmation",
+       "internet",
+       "model",
+       "version"
+      ]
+     }
+    },
+    "required": [
+     "scope"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "audio.app.volume.adjust",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "amount": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+     },
+     "app": {
+      "type": "string",
+      "x-maxUtf8Bytes": 256,
+      "x-nonWhitespace": true
+     },
+     "direction": {
+      "type": "string",
+      "enum": [
+       "down",
+       "up"
+      ]
+     }
+    },
+    "required": [
+     "amount",
+     "app",
+     "direction"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "audio.app.volume.set",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "app": {
+      "type": "string",
+      "x-maxUtf8Bytes": 256,
+      "x-nonWhitespace": true
+     },
+     "level": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+     }
+    },
+    "required": [
+     "app",
+     "level"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "audio.device.list",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "audio.device.set",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "device": {
+      "type": "string",
+      "x-maxUtf8Bytes": 256,
+      "x-nonWhitespace": true
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "input",
+       "output"
+      ]
+     }
+    },
+    "required": [
+     "device"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "audio.microphone.mute",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "state": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "state"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "audio.microphone.status",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "audio.mute",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "app": {
+      "type": "string",
+      "x-maxUtf8Bytes": 256,
+      "x-nonWhitespace": true
+     },
+     "scope": {
+      "type": "string",
+      "enum": [
+       "app",
+       "pc"
+      ]
+     },
+     "state": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "scope",
+     "state"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "audio.status",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "audio.volume",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "level": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+     }
+    },
+    "required": [
+     "level"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "audio.volume.adjust",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "amount": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+     },
+     "direction": {
+      "type": "string",
+      "enum": [
+       "down",
+       "up"
+      ]
+     }
+    },
+    "required": [
+     "amount",
+     "direction"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "backup.create",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "expectedSha256": {
+      "type": "string",
+      "maxLength": 64,
+      "x-nonWhitespace": true
+     },
+     "resourceId": {
+      "type": "string",
+      "maxLength": 35,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "expectedSha256",
+     "resourceId"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "backup.known.create",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "folder": {
+      "type": "string",
+      "enum": [
+       "all_known",
+       "desktop",
+       "documents",
+       "pictures",
+       "projects"
+      ]
+     }
+    },
+    "required": [
+     "folder"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "backup.known.list",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "backup.known.restore.latest",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "folder": {
+      "type": "string",
+      "enum": [
+       "all_known",
+       "desktop",
+       "documents",
+       "pictures",
+       "projects"
+      ]
+     }
+    },
+    "required": [
+     "folder"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "backup.known.verify.latest",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "folder": {
+      "type": "string",
+      "enum": [
+       "all_known",
+       "desktop",
+       "documents",
+       "pictures",
+       "projects"
+      ]
+     }
+    },
+    "required": [
+     "folder"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "backup.list",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "backup.restore",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "backupId": {
+      "type": "string",
+      "maxLength": 39,
+      "x-nonWhitespace": true
+     },
+     "destinationRelativePath": {
+      "type": "string",
+      "x-maxUtf8Bytes": 1024,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "backupId",
+     "destinationRelativePath"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "backup.verify",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "backupId": {
+      "type": "string",
+      "maxLength": 39,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "backupId"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "baxy.exit",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "baxy.routines",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "change",
+       "create",
+       "delete",
+       "disable",
+       "enable",
+       "list",
+       "run"
+      ]
+     },
+     "at": {
+      "type": "string",
+      "maxLength": 16,
+      "x-nonWhitespace": true
+     },
+     "days": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 7,
+      "items": {
+       "type": "string",
+       "x-maxUtf8Bytes": 3,
+       "x-nonWhitespace": true
+      }
+     },
+     "name": {
+      "type": "string",
+      "maxLength": 64,
+      "x-nonWhitespace": true
+     },
+     "order": {
+      "type": "string",
+      "maxLength": 400,
+      "x-nonWhitespace": true
+     },
+     "phrase": {
+      "type": "string",
+      "maxLength": 64,
+      "x-nonWhitespace": true
+     },
+     "repeat": {
+      "type": "string",
+      "enum": [
+       "daily",
+       "days",
+       "once"
+      ]
+     },
+     "steps": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "items": {
+       "type": "string",
+       "x-maxUtf8Bytes": 1024,
+       "x-nonWhitespace": true
+      }
+     }
+    },
+    "required": [
+     "action"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "baxy.settings.set",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "setting": {
+      "type": "string",
+      "enum": [
+       "accessible_mode",
+       "close_to_tray",
+       "confirmation_bypass",
+       "echo_cancel",
+       "language",
+       "minimize_to_tray",
+       "no_interrupt_calls",
+       "no_interrupt_games",
+       "no_interrupt_videos",
+       "overlay",
+       "proposals",
+       "screen",
+       "tool_profile",
+       "update_notice",
+       "voice",
+       "wait_notice",
+       "wake_sound",
+       "weather",
+       "web_search"
+      ]
+     },
+     "value": {
+      "type": "string",
+      "enum": [
+       "1h",
+       "30m",
+       "avanzado",
+       "completo",
+       "diario",
+       "english",
+       "esencial",
+       "off",
+       "on",
+       "spanish",
+       "tomorrow"
+      ]
+     }
+    },
+    "required": [
+     "setting",
+     "value"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "baxy.update",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "check",
+       "install"
+      ]
+     }
+    },
+    "required": [
+     "action"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "bluetooth.device.list",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "bluetooth.device.pair",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "deviceId": {
+      "type": "string",
+      "x-maxUtf8Bytes": 256,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "deviceId"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "bluetooth.radio.set",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "state": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "state"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "bluetooth.radio.status",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "browser.control",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "back",
+       "close",
+       "close_all",
+       "exit_fullscreen",
+       "fullscreen_video",
+       "new_tab",
+       "reload",
+       "scroll_down",
+       "scroll_up",
+       "switch_tab"
+      ]
+     },
+     "tab": {
+      "type": "string",
+      "x-maxUtf8Bytes": 256,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "action"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "browser.navigate",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "url": {
+      "type": "string",
+      "x-maxUtf8Bytes": 2048,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "url"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "browser.navigate.named",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "browser": {
+      "type": "string",
+      "enum": [
+       "brave",
+       "chrome",
+       "edge",
+       "opera",
+       "opera_gx"
+      ]
+     },
+     "url": {
+      "type": "string",
+      "x-maxUtf8Bytes": 2048,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "browser",
+     "url"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "browser.page.read",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "maximumCharacters": {
+      "type": "integer",
+      "minimum": 256,
+      "maximum": 6000
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "browser.tabs.list",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "calculator.expression.evaluate",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "expression": {
+      "type": "string",
+      "maxLength": 64,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "expression"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "calendar.event.create",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "endUtc": {
+      "type": "string",
+      "maxLength": 64,
+      "x-nonWhitespace": true
+     },
+     "startUtc": {
+      "type": "string",
+      "maxLength": 64,
+      "x-nonWhitespace": true
+     },
+     "title": {
+      "type": "string",
+      "x-maxUtf8Bytes": 1024,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "endUtc",
+     "startUtc",
+     "title"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "calendar.event.list",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "endUtc": {
+      "type": "string",
+      "maxLength": 64,
+      "x-nonWhitespace": true
+     },
+     "startUtc": {
+      "type": "string",
+      "maxLength": 64,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "endUtc",
+     "startUtc"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "capture.active.window",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "folder": {
+      "type": "string",
+      "enum": [
+       "desktop",
+       "documents",
+       "downloads",
+       "pictures"
+      ]
+     },
+     "path": {
+      "type": "string",
+      "x-maxUtf8Bytes": 1024,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "capture.screenshot",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "folder": {
+      "type": "string",
+      "enum": [
+       "desktop",
+       "documents",
+       "downloads",
+       "pictures"
+      ]
+     },
+     "path": {
+      "type": "string",
+      "x-maxUtf8Bytes": 1024,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "client.channel.locate",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "client": {
+      "type": "string",
+      "enum": [
+       "discord"
+      ]
+     },
+     "name": {
+      "type": "string",
+      "x-maxUtf8Bytes": 256,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "client",
+     "name"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "client.channel.open",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "client": {
+      "type": "string",
+      "enum": [
+       "discord",
+       "whatsapp"
+      ]
+     },
+     "name": {
+      "type": "string",
+      "x-maxUtf8Bytes": 512,
+      "x-nonWhitespace": true
+     },
+     "server": {
+      "type": "string",
+      "x-maxUtf8Bytes": 256,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "client",
+     "name"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "client.deafen.set",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "client": {
+      "type": "string",
+      "enum": [
+       "discord"
+      ]
+     },
+     "deafened": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "client",
+     "deafened"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "client.microphone.set",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "client": {
+      "type": "string",
+      "enum": [
+       "discord"
+      ]
+     },
+     "muted": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "client",
+     "muted"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "clipboard.copy",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "clipboard.paste",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "clipboard.paste.into",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "appId": {
+      "type": "string",
+      "x-maxUtf8Bytes": 512,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "appId"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "clipboard.read.text",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "maxCharacters": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 6000
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "clipboard.write.text",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "text": {
+      "type": "string",
+      "maxLength": 65536
+     }
+    },
+    "required": [
+     "text"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "conversation.list",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "conversation.new",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "conversation.open",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "conversation": {
+      "type": "string",
+      "x-maxUtf8Bytes": 256,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "conversation"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "conversation.rename",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "conversation": {
+      "type": "string",
+      "x-maxUtf8Bytes": 256,
+      "x-nonWhitespace": true
+     },
+     "title": {
+      "type": "string",
+      "maxLength": 80,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "title"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "desktop.wallpaper.set",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "color": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "x-maxUtf8Bytes": 32
+     },
+     "path": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "x-maxUtf8Bytes": 1024
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "display.mode.set",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "height": {
+      "type": "integer",
+      "minimum": 200,
+      "maximum": 16384
+     },
+     "refreshHz": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000
+     },
+     "width": {
+      "type": "integer",
+      "minimum": 320,
+      "maximum": 16384
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "display.monitor.set",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "active": {
+      "type": "boolean"
+     },
+     "monitor": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "enum": [
+       null,
+       "above",
+       "below",
+       "left",
+       "middle",
+       "primary",
+       "right",
+       "secondary"
+      ]
+     }
+    },
+    "required": [
+     "active"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "display.status",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "document.presentation.create",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "folder": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "enum": [
+       null,
+       "desktop",
+       "documents",
+       "downloads"
+      ]
+     },
+     "slides": {
+      "type": "array",
+      "maxItems": 12,
+      "items": {
+       "type": "string",
+       "x-maxUtf8Bytes": 1024,
+       "x-nonWhitespace": true
+      }
+     },
+     "title": {
+      "type": "string",
+      "x-maxUtf8Bytes": 200,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "slides",
+     "title"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "email.latest.read",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "email.latest.reply",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "expectedMessageId": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "x-maxUtf8Bytes": 64
+     },
+     "text": {
+      "type": "string",
+      "x-maxUtf8Bytes": 16384,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "text"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "email.send",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "subject": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "x-maxUtf8Bytes": 200
+     },
+     "text": {
+      "type": "string",
+      "x-maxUtf8Bytes": 16384,
+      "x-nonWhitespace": true
+     },
+     "to": {
+      "type": "string",
+      "x-maxUtf8Bytes": 254,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "text",
+     "to"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "file.compress",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "x-maxUtf8Bytes": 1024,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "file.edit",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "newText": {
+      "type": "string",
+      "x-maxUtf8Bytes": 65536
+     },
+     "oldText": {
+      "type": "string",
+      "x-maxUtf8Bytes": 65536
+     },
+     "path": {
+      "type": "string",
+      "x-maxUtf8Bytes": 1024,
+      "x-nonWhitespace": true
+     },
+     "replaceAll": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "newText",
+     "oldText",
+     "path"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "file.find",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "content": {
+      "type": "string",
+      "x-maxUtf8Bytes": 512,
+      "x-nonWhitespace": true
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+     },
+     "order": {
+      "type": "string",
+      "enum": [
+       "name",
+       "recent",
+       "size"
+      ]
+     },
+     "path": {
+      "type": "string",
+      "x-maxUtf8Bytes": 1024,
+      "x-nonWhitespace": true
+     },
+     "query": {
+      "type": "string",
+      "x-maxUtf8Bytes": 512,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "file.open",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "application": {
+      "type": "string",
+      "x-maxUtf8Bytes": 512,
+      "x-nonWhitespace": true
+     },
+     "foreground": {
+      "type": "boolean"
+     },
+     "path": {
+      "type": "string",
+      "x-maxUtf8Bytes": 1024,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "file.read",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "maximumCharacters": {
+      "type": "integer",
+      "minimum": 200,
+      "maximum": 200000
+     },
+     "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100000000
+     },
+     "path": {
+      "type": "string",
+      "x-maxUtf8Bytes": 1024,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "file.write",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "append": {
+      "type": "boolean"
+     },
+     "expectedSha256": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "maxLength": 64
+     },
+     "path": {
+      "type": "string",
+      "x-maxUtf8Bytes": 1024,
+      "x-nonWhitespace": true
+     },
+     "text": {
+      "type": "string",
+      "x-maxUtf8Bytes": 1048576
+     }
+    },
+    "required": [
+     "path",
+     "text"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "filesystem.copy",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "destinationRelativePath": {
+      "type": "string",
+      "x-maxUtf8Bytes": 1024,
+      "x-nonWhitespace": true
+     },
+     "expectedSha256": {
+      "type": "string",
+      "maxLength": 64,
+      "x-nonWhitespace": true
+     },
+     "resourceId": {
+      "type": "string",
+      "maxLength": 35,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "destinationRelativePath",
+     "expectedSha256",
+     "resourceId"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "filesystem.create.directory",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "x-maxUtf8Bytes": 1024,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "filesystem.explorer.count",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "extension": {
+      "type": "string",
+      "x-maxUtf8Bytes": 16,
+      "x-nonWhitespace": true
+     },
+     "path": {
+      "type": "string",
+      "x-maxUtf8Bytes": 1024,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "extension"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "filesystem.file.open.latest",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "folder": {
+      "type": "string",
+      "enum": [
+       "desktop",
+       "documents",
+       "downloads",
+       "pictures"
+      ]
+     }
+    },
+    "required": [
+     "folder"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "filesystem.folder.open",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "x-maxUtf8Bytes": 1024,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "filesystem.known.duplicates",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "folder": {
+      "type": "string",
+      "enum": [
+       "downloads"
+      ]
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+     }
+    },
+    "required": [
+     "folder"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "filesystem.known.trash.named",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "x-maxUtf8Bytes": 1024,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "filesystem.list",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+     },
+     "relativeDirectory": {
+      "type": "string",
+      "x-maxUtf8Bytes": 1024
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "filesystem.move",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "destinationRelativePath": {
+      "type": "string",
+      "x-maxUtf8Bytes": 1024,
+      "x-nonWhitespace": true
+     },
+     "expectedSha256": {
+      "type": "string",
+      "maxLength": 64,
+      "x-nonWhitespace": true
+     },
+     "resourceId": {
+      "type": "string",
+      "maxLength": 35,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "destinationRelativePath",
+     "expectedSha256",
+     "resourceId"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "filesystem.read.text",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "maximumBytes": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1048576
+     },
+     "resourceId": {
+      "type": "string",
+      "maxLength": 35,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "resourceId"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "filesystem.sandbox.diff.named",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "leftFileName": {
+      "type": "string",
+      "x-maxUtf8Bytes": 512,
+      "x-nonWhitespace": true
+     },
+     "rightFileName": {
+      "type": "string",
+      "x-maxUtf8Bytes": 512,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "leftFileName",
+     "rightFileName"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "filesystem.sandbox.move.named",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "copy": {
+      "type": "boolean"
+     },
+     "destinationRelativePath": {
+      "type": "string",
+      "x-maxUtf8Bytes": 1024,
+      "x-nonWhitespace": true
+     },
+     "path": {
+      "type": "string",
+      "x-maxUtf8Bytes": 1024,
+      "x-nonWhitespace": true
+     },
+     "sourceFileName": {
+      "type": "string",
+      "x-maxUtf8Bytes": 512,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "destinationRelativePath",
+     "sourceFileName"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "filesystem.search",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+     },
+     "query": {
+      "type": "string",
+      "x-maxUtf8Bytes": 512,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "query"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "game.catalog.list",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+     },
+     "query": {
+      "type": "string",
+      "x-maxUtf8Bytes": 512
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "game.entitlement.named",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "store": {
+      "type": "string",
+      "enum": [
+       "epic",
+       "steam"
+      ]
+     },
+     "title": {
+      "type": "string",
+      "x-maxUtf8Bytes": 256,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "title"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "game.install.cancel",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "appId": {
+      "type": "string",
+      "maxLength": 16,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "appId"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "game.install.cancel.active",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "game.install.named",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "store": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "enum": [
+       null,
+       "epic",
+       "steam"
+      ]
+     },
+     "title": {
+      "type": "string",
+      "x-maxUtf8Bytes": 256,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "title"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "game.install.status",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "appId": {
+      "type": "string",
+      "maxLength": 16,
+      "x-nonWhitespace": true
+     },
+     "title": {
+      "type": "string",
+      "x-maxUtf8Bytes": 256,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "appId",
+     "title"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "game.installed.named",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "provider": {
+      "type": "string",
+      "enum": [
+       "any",
+       "epic",
+       "steam"
+      ]
+     },
+     "title": {
+      "type": "string",
+      "x-maxUtf8Bytes": 256,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "provider",
+     "title"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "game.launch",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "appId": {
+      "type": "string",
+      "maxLength": 16,
+      "x-nonWhitespace": true
+     },
+     "title": {
+      "type": "string",
+      "x-maxUtf8Bytes": 256,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "appId",
+     "title"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "game.store.page",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "title": {
+      "type": "string",
+      "x-maxUtf8Bytes": 128,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "title"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "game.store.search",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "type": "string",
+      "x-maxUtf8Bytes": 128,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "query"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "game.uninstall.named",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "store": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "enum": [
+       null,
+       "epic",
+       "steam"
+      ]
+     },
+     "title": {
+      "type": "string",
+      "x-maxUtf8Bytes": 256,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "title"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "input.key.press",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "consequence": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "enum": [
+       null,
+       "irreversible",
+       "overwrite"
+      ]
+     },
+     "key": {
+      "type": "string",
+      "enum": [
+       "alt_tab",
+       "arrow_down",
+       "arrow_left",
+       "arrow_right",
+       "arrow_up",
+       "backspace",
+       "context_menu",
+       "control",
+       "ctrl_a",
+       "ctrl_c",
+       "ctrl_end",
+       "ctrl_f",
+       "ctrl_h",
+       "ctrl_home",
+       "ctrl_k",
+       "ctrl_l",
+       "ctrl_o",
+       "ctrl_s",
+       "ctrl_shift_escape",
+       "ctrl_shift_s",
+       "ctrl_t",
+       "ctrl_v",
+       "ctrl_w",
+       "ctrl_x",
+       "ctrl_z",
+       "delete",
+       "end",
+       "enter",
+       "escape",
+       "f10",
+       "f5",
+       "home",
+       "page_down",
+       "page_up",
+       "shift",
+       "shift_f10",
+       "space",
+       "tab",
+       "win"
+      ]
+     },
+     "onto": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "x-maxUtf8Bytes": 256
+     },
+     "target": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "enum": [
+       null,
+       "message_composer",
+       "text_field"
+      ]
+     },
+     "window": {
+      "type": [
+       "null",
+       "integer"
+      ],
+      "minimum": 1,
+      "maximum": 4294967295
+     }
+    },
+    "required": [
+     "key"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "input.keyboard.layout",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "language": {
+      "type": "string",
+      "enum": [
+       "spanish"
+      ]
+     }
+    },
+    "required": [
+     "language"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "input.keyboard.open",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "input.keyboard.status",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "input.pointer.control",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "click",
+       "move_center",
+       "scroll_down"
+      ]
+     }
+    },
+    "required": [
+     "action"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "input.scroll",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "amount": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10
+     },
+     "direction": {
+      "type": "string",
+      "enum": [
+       "down",
+       "up"
+      ]
+     },
+     "index": {
+      "type": [
+       "null",
+       "integer"
+      ],
+      "minimum": 0,
+      "maximum": 70
+     },
+     "label": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "x-maxUtf8Bytes": 256
+     },
+     "window": {
+      "type": [
+       "null",
+       "integer"
+      ],
+      "minimum": 1,
+      "maximum": 4294967295
+     }
+    },
+    "required": [
+     "amount",
+     "direction"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "input.select.all",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "input.text.type",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "entry": {
+      "type": [
+       "null",
+       "boolean"
+      ]
+     },
+     "index": {
+      "type": [
+       "null",
+       "integer"
+      ],
+      "minimum": 0,
+      "maximum": 70
+     },
+     "replace": {
+      "type": [
+       "null",
+       "boolean"
+      ]
+     },
+     "replacing": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "x-maxUtf8Bytes": 8192,
+      "x-nonWhitespace": true
+     },
+     "text": {
+      "type": "string",
+      "x-maxUtf8Bytes": 8192,
+      "x-nonWhitespace": true
+     },
+     "window": {
+      "type": [
+       "null",
+       "integer"
+      ],
+      "minimum": 1,
+      "maximum": 4294967295
+     }
+    },
+    "required": [
+     "text"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "input.visible.click",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "choose": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "x-maxUtf8Bytes": 256
+     },
+     "consequence": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "enum": [
+       null,
+       "irreversible",
+       "overwrite"
+      ]
+     },
+     "controlId": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "maxLength": 128
+     },
+     "index": {
+      "type": [
+       "null",
+       "integer"
+      ],
+      "minimum": 0,
+      "maximum": 70
+     },
+     "label": {
+      "type": "string",
+      "x-maxUtf8Bytes": 256,
+      "x-nonWhitespace": true
+     },
+     "manner": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "enum": [
+       null,
+       "double",
+       "menu",
+       "open"
+      ]
+     },
+     "search": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "x-maxUtf8Bytes": 256
+     },
+     "window": {
+      "type": [
+       "null",
+       "integer"
+      ],
+      "minimum": 1,
+      "maximum": 4294967295
+     }
+    },
+    "required": [
+     "consequence",
+     "label"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "input.visible.controls",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "application": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "x-maxUtf8Bytes": 128
+     },
+     "includeText": {
+      "type": [
+       "null",
+       "boolean"
+      ]
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 60
+     },
+     "lines": {
+      "type": [
+       "null",
+       "boolean"
+      ]
+     },
+     "tail": {
+      "type": [
+       "null",
+       "boolean"
+      ]
+     },
+     "waitForLabel": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "x-maxUtf8Bytes": 256
+     },
+     "wanted": {
+      "type": [
+       "null",
+       "array"
+      ],
+      "maxItems": 24,
+      "items": {
+       "type": "string",
+       "x-maxUtf8Bytes": 64,
+       "x-nonWhitespace": true
+      }
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "media.control",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "next",
+       "pause",
+       "play",
+       "previous",
+       "stop",
+       "toggle"
+      ]
+     },
+     "sourceApp": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "x-maxUtf8Bytes": 256
+     }
+    },
+    "required": [
+     "action"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "media.play.exact",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "provider": {
+      "type": "string",
+      "enum": [
+       "spotify"
+      ]
+     },
+     "title": {
+      "type": "string",
+      "x-maxUtf8Bytes": 1024,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "provider",
+     "title"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "media.play.query",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "provider": {
+      "type": "string",
+      "enum": [
+       "spotify"
+      ]
+     },
+     "query": {
+      "type": "string",
+      "x-maxUtf8Bytes": 1024,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "provider",
+     "query"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "media.play.youtube",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "browser": {
+      "type": "string",
+      "enum": [
+       "brave",
+       "chrome",
+       "edge",
+       "opera",
+       "opera_gx"
+      ]
+     },
+     "query": {
+      "type": "string",
+      "x-maxUtf8Bytes": 1024,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "query"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "media.seek.relative",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "seconds": {
+      "type": "integer",
+      "minimum": -3600,
+      "maximum": 3600
+     }
+    },
+    "required": [
+     "seconds"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "media.status",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "memory.correct",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "expectedValue": {
+      "type": [
+       "null",
+       "boolean",
+       "number",
+       "string"
+      ]
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "context",
+       "fact",
+       "preference",
+       "rule"
+      ]
+     },
+     "retention": {
+      "type": "string",
+      "enum": [
+       "persistent",
+       "session",
+       "temporary"
+      ]
+     },
+     "selector": {
+      "type": "string",
+      "x-maxUtf8Bytes": 256,
+      "x-nonWhitespace": true
+     },
+     "value": {
+      "type": [
+       "null",
+       "boolean",
+       "number",
+       "string"
+      ]
+     },
+     "version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1
+     }
+    },
+    "required": [
+     "retention",
+     "selector",
+     "value",
+     "version"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "memory.disable",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "enabled": {
+      "type": "boolean",
+      "const": false
+     },
+     "version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1
+     }
+    },
+    "required": [
+     "enabled",
+     "version"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "memory.enable",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "enabled": {
+      "type": "boolean",
+      "const": true
+     },
+     "version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1
+     }
+    },
+    "required": [
+     "enabled",
+     "version"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "memory.export",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "destination": {
+      "type": "string",
+      "enum": [
+       "documents"
+      ]
+     },
+     "includeSecrets": {
+      "type": "boolean",
+      "const": false
+     },
+     "version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1
+     }
+    },
+    "required": [
+     "destination",
+     "includeSecrets",
+     "version"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "memory.forget",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "confirmationRequired": {
+      "type": "boolean",
+      "const": true
+     },
+     "scope": {
+      "type": "string",
+      "enum": [
+       "all",
+       "exact",
+       "kind",
+       "topic"
+      ]
+     },
+     "selector": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "x-maxUtf8Bytes": 256
+     },
+     "version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1
+     }
+    },
+    "required": [
+     "confirmationRequired",
+     "scope",
+     "selector",
+     "version"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "memory.list",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+     },
+     "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 512
+     },
+     "version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1
+     }
+    },
+    "required": [
+     "limit",
+     "offset",
+     "version"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "memory.recall",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "scope": {
+      "type": "string",
+      "enum": [
+       "all",
+       "exact",
+       "kind"
+      ]
+     },
+     "selector": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "x-maxUtf8Bytes": 256
+     },
+     "version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1
+     }
+    },
+    "required": [
+     "scope",
+     "version"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "memory.sensitive.save",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "expiryPolicy": {
+      "type": "string",
+      "enum": [
+       "after_relevance_window",
+       "session_end"
+      ]
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "context",
+       "fact",
+       "preference",
+       "rule"
+      ]
+     },
+     "retention": {
+      "type": "string",
+      "enum": [
+       "persistent",
+       "session",
+       "temporary"
+      ]
+     },
+     "selector": {
+      "type": "string",
+      "x-maxUtf8Bytes": 256,
+      "x-nonWhitespace": true
+     },
+     "sensitivity": {
+      "type": "string",
+      "enum": [
+       "secret",
+       "sensitive"
+      ]
+     },
+     "tags": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+       "type": "string",
+       "x-maxUtf8Bytes": 64,
+       "x-nonWhitespace": true
+      }
+     },
+     "value": {
+      "type": [
+       "null",
+       "boolean",
+       "number",
+       "string"
+      ]
+     },
+     "version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1
+     }
+    },
+    "required": [
+     "kind",
+     "retention",
+     "selector",
+     "sensitivity",
+     "tags",
+     "value",
+     "version"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "memory.session.clear",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "confirmationRequired": {
+      "type": "boolean",
+      "const": false
+     },
+     "mustNotDeletePersistent": {
+      "type": "boolean",
+      "const": true
+     },
+     "scope": {
+      "type": "string",
+      "enum": [
+       "session"
+      ]
+     },
+     "selector": {
+      "type": "null"
+     },
+     "version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1
+     }
+    },
+    "required": [
+     "confirmationRequired",
+     "mustNotDeletePersistent",
+     "scope",
+     "selector",
+     "version"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "memory.status",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1
+     }
+    },
+    "required": [
+     "version"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "message.draft",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "channel": {
+      "type": "string",
+      "enum": [
+       "discord",
+       "whatsapp"
+      ]
+     },
+     "recipient": {
+      "type": "string",
+      "x-maxUtf8Bytes": 512,
+      "x-nonWhitespace": true
+     },
+     "text": {
+      "type": "string",
+      "x-maxUtf8Bytes": 16384,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "channel",
+     "recipient",
+     "text"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "message.send",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "channel": {
+      "type": "string",
+      "enum": [
+       "discord",
+       "whatsapp"
+      ]
+     },
+     "recipient": {
+      "type": "string",
+      "x-maxUtf8Bytes": 512,
+      "x-nonWhitespace": true
+     },
+     "text": {
+      "type": "string",
+      "x-maxUtf8Bytes": 16384,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "channel",
+     "recipient",
+     "text"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "message.send.test",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "channel": {
+      "type": "string",
+      "enum": [
+       "discord",
+       "email",
+       "whatsapp"
+      ]
+     },
+     "requestedRecipient": {
+      "type": "string",
+      "x-maxUtf8Bytes": 512,
+      "x-nonWhitespace": true
+     },
+     "text": {
+      "type": "string",
+      "x-maxUtf8Bytes": 16384,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "channel",
+     "requestedRecipient",
+     "text"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "network.dns.status",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "network.ip.list",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "network.ping",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "host": {
+      "type": "string",
+      "x-maxUtf8Bytes": 253,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "host"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "network.port.list",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "network.status",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "note.create",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "content": {
+      "type": "string",
+      "x-maxUtf8Bytes": 65536
+     },
+     "title": {
+      "type": "string",
+      "x-maxUtf8Bytes": 512,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "content",
+     "title"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "note.list",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "limit": {
+      "type": [
+       "null",
+       "integer"
+      ],
+      "minimum": 1,
+      "maximum": 100
+     },
+     "offset": {
+      "type": [
+       "null",
+       "integer"
+      ],
+      "minimum": 0
+     },
+     "scope": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "enum": [
+       null,
+       "active",
+       "all",
+       "trashed"
+      ]
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "note.read",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "expectedIsTrashed": {
+      "type": [
+       "null",
+       "boolean"
+      ]
+     },
+     "expectedRevision": {
+      "type": [
+       "null",
+       "integer"
+      ],
+      "minimum": 1
+     },
+     "expectedTitle": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "x-maxUtf8Bytes": 512,
+      "x-nonWhitespace": true
+     },
+     "noteId": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "maxLength": 36
+     },
+     "title": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "x-maxUtf8Bytes": 512,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "note.restore",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "expectedIsTrashed": {
+      "type": [
+       "null",
+       "boolean"
+      ]
+     },
+     "expectedRevision": {
+      "type": [
+       "null",
+       "integer"
+      ],
+      "minimum": 1
+     },
+     "expectedTitle": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "x-maxUtf8Bytes": 512,
+      "x-nonWhitespace": true
+     },
+     "noteId": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "maxLength": 36
+     },
+     "title": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "x-maxUtf8Bytes": 512,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "note.search",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "includeTrashed": {
+      "type": "boolean"
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+     },
+     "query": {
+      "type": "string",
+      "x-maxUtf8Bytes": 512,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "query"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "note.trash",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "expectedIsTrashed": {
+      "type": [
+       "null",
+       "boolean"
+      ]
+     },
+     "expectedRevision": {
+      "type": [
+       "null",
+       "integer"
+      ],
+      "minimum": 1
+     },
+     "expectedTitle": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "x-maxUtf8Bytes": 512,
+      "x-nonWhitespace": true
+     },
+     "noteId": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "maxLength": 36
+     },
+     "title": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "x-maxUtf8Bytes": 512,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "note.update",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "content": {
+      "type": "string",
+      "x-maxUtf8Bytes": 65536
+     },
+     "expectedRevision": {
+      "type": "integer",
+      "minimum": 1
+     },
+     "expectedTitle": {
+      "type": "string",
+      "x-maxUtf8Bytes": 512,
+      "x-nonWhitespace": true
+     },
+     "noteId": {
+      "type": "string",
+      "maxLength": 36,
+      "x-nonWhitespace": true
+     },
+     "title": {
+      "type": "string",
+      "x-maxUtf8Bytes": 512,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "content",
+     "expectedRevision",
+     "expectedTitle",
+     "noteId",
+     "title"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "ocr.read",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "captureId": {
+      "type": "string",
+      "maxLength": 128,
+      "x-nonWhitespace": true
+     },
+     "language": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "maxLength": 32
+     }
+    },
+    "required": [
+     "captureId"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "office.document.create",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "format": {
+      "type": "string",
+      "enum": [
+       "docx",
+       "xlsx"
+      ]
+     },
+     "paragraphs": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+       "type": "string",
+       "x-maxUtf8Bytes": 8192,
+       "x-nonWhitespace": true
+      }
+     },
+     "title": {
+      "type": "string",
+      "x-maxUtf8Bytes": 512,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "format",
+     "title"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "office.document.read",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "documentId": {
+      "type": "string",
+      "maxLength": 128,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "documentId"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "office.format.apply",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "app": {
+      "type": "string",
+      "enum": [
+       "excel",
+       "word"
+      ]
+     },
+     "cells": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "maxLength": 32,
+      "x-nonWhitespace": true
+     },
+     "column": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "maxLength": 3,
+      "x-nonWhitespace": true
+     },
+     "on": {
+      "type": [
+       "null",
+       "boolean"
+      ]
+     },
+     "paragraph": {
+      "type": [
+       "null",
+       "integer"
+      ],
+      "minimum": 1,
+      "maximum": 100000
+     },
+     "row": {
+      "type": [
+       "null",
+       "integer"
+      ],
+      "minimum": 1,
+      "maximum": 1048576
+     },
+     "style": {
+      "type": "string",
+      "enum": [
+       "bold",
+       "center",
+       "italic",
+       "left",
+       "right",
+       "underline"
+      ]
+     },
+     "target": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "enum": [
+       null,
+       "cells",
+       "column",
+       "paragraph",
+       "row",
+       "selection",
+       "title"
+      ]
+     }
+    },
+    "required": [
+     "app",
+     "style"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "package.install",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "packageId": {
+      "type": "string",
+      "x-maxUtf8Bytes": 256,
+      "x-nonWhitespace": true
+     },
+     "version": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "maxLength": 64
+     }
+    },
+    "required": [
+     "packageId"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "package.uninstall",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "packageId": {
+      "type": "string",
+      "x-maxUtf8Bytes": 256,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "packageId"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "peripheral.list",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "kind": {
+      "type": "string",
+      "enum": [
+       "all",
+       "keyboard",
+       "mouse",
+       "printer",
+       "scanner",
+       "usb"
+      ]
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "peripheral.print",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "deviceId": {
+      "type": "string",
+      "maxLength": 128,
+      "x-nonWhitespace": true
+     },
+     "documentId": {
+      "type": "string",
+      "maxLength": 128,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "deviceId",
+     "documentId"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "peripheral.scan",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "deviceId": {
+      "type": "string",
+      "maxLength": 128,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "deviceId"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "schedule.alarms",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "cancel",
+       "create",
+       "diagnose",
+       "list",
+       "snooze",
+       "stop"
+      ]
+     },
+     "at": {
+      "type": "string",
+      "maxLength": 32,
+      "x-nonWhitespace": true
+     },
+     "id": {
+      "type": "string",
+      "maxLength": 32,
+      "x-nonWhitespace": true
+     },
+     "inMinutes": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 525600
+     },
+     "inSeconds": {
+      "type": "integer",
+      "minimum": 10,
+      "maximum": 86400
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "alarm",
+       "reminder"
+      ]
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50
+     },
+     "recurrence": {
+      "type": "string",
+      "enum": [
+       "daily",
+       "hourly"
+      ]
+     },
+     "title": {
+      "type": "string",
+      "x-maxUtf8Bytes": 1024,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "action"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "shell.command.run",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "command": {
+      "type": "string",
+      "x-maxUtf8Bytes": 512,
+      "x-nonWhitespace": true
+     },
+     "cwd": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "x-maxUtf8Bytes": 260
+     }
+    },
+    "required": [
+     "command"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "software.python.package.status",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "package": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "package"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "software.python.status",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "storage.removable.list",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "streaming.navigate",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "resourceUri": {
+      "type": "string",
+      "x-maxUtf8Bytes": 2048,
+      "x-nonWhitespace": true
+     },
+     "service": {
+      "type": "string",
+      "enum": [
+       "hbo_max",
+       "netflix",
+       "prime_video",
+       "youtube"
+      ]
+     }
+    },
+    "required": [
+     "resourceUri",
+     "service"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "streaming.play.named",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "service": {
+      "type": "string",
+      "enum": [
+       "disney_plus",
+       "hbo_max",
+       "netflix"
+      ]
+     },
+     "title": {
+      "type": "string",
+      "x-maxUtf8Bytes": 512,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "service",
+     "title"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "system.application.crash.diagnose",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "hours": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 168
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "system.identity",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "system.power",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "lock",
+       "restart",
+       "shutdown",
+       "signout",
+       "sleep"
+      ]
+     }
+    },
+    "required": [
+     "action"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "system.process.list",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50
+     },
+     "sort": {
+      "type": "string",
+      "enum": [
+       "cpu",
+       "memory",
+       "name"
+      ]
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "system.process.terminate.named",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string",
+      "maxLength": 128,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "name"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "system.recyclebin.empty",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "system.settings.adjust",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "amount": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+     },
+     "direction": {
+      "type": "string",
+      "enum": [
+       "down",
+       "up"
+      ]
+     },
+     "setting": {
+      "type": "string",
+      "enum": [
+       "brightness"
+      ]
+     }
+    },
+    "required": [
+     "amount",
+     "direction",
+     "setting"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "system.settings.set",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "setting": {
+      "type": "string",
+      "enum": [
+       "airplane_mode",
+       "brightness",
+       "confirmation_bypass",
+       "do_not_disturb"
+      ]
+     },
+     "value": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+     }
+    },
+    "required": [
+     "setting",
+     "value"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "system.settings.status",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "setting": {
+      "type": "string",
+      "enum": [
+       "airplane_mode",
+       "brightness",
+       "color_mode"
+      ]
+     }
+    },
+    "required": [
+     "setting"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "system.status",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "scope": {
+      "type": "string",
+      "enum": [
+       "battery",
+       "cpu",
+       "cpu_memory",
+       "disk",
+       "firewall",
+       "gpu_identity",
+       "gpu_usage",
+       "memory",
+       "os",
+       "os_memory",
+       "summary",
+       "updates"
+      ]
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "system.time",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "day": {
+      "type": [
+       "null",
+       "integer"
+      ],
+      "minimum": 1,
+      "maximum": 31
+     },
+     "daysFromToday": {
+      "type": [
+       "null",
+       "integer"
+      ],
+      "minimum": -36600,
+      "maximum": 36600
+     },
+     "month": {
+      "type": [
+       "null",
+       "integer"
+      ],
+      "minimum": 1,
+      "maximum": 12
+     },
+     "place": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "x-maxUtf8Bytes": 128
+     },
+     "weekday": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "enum": [
+       null,
+       "friday",
+       "monday",
+       "saturday",
+       "sunday",
+       "thursday",
+       "tuesday",
+       "wednesday"
+      ]
+     },
+     "year": {
+      "type": [
+       "null",
+       "integer"
+      ],
+      "minimum": 1,
+      "maximum": 9999
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "task.complete",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "expectedVersion": {
+      "type": "integer",
+      "minimum": 1
+     },
+     "taskId": {
+      "type": "string",
+      "maxLength": 36,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "expectedVersion",
+     "taskId"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "task.create",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "details": {
+      "type": "string",
+      "x-maxUtf8Bytes": 65536
+     },
+     "due": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "maxLength": 64
+     },
+     "title": {
+      "type": "string",
+      "x-maxUtf8Bytes": 1024,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "title"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "task.delete",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "expectedVersion": {
+      "type": "integer",
+      "minimum": 1
+     },
+     "reviewLabel": {
+      "type": "string",
+      "x-maxUtf8Bytes": 1024,
+      "x-nonWhitespace": true
+     },
+     "taskId": {
+      "type": "string",
+      "maxLength": 36,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "expectedVersion",
+     "reviewLabel",
+     "taskId"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "task.list",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "includeDeleted": {
+      "type": "boolean"
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "all",
+       "completed",
+       "open"
+      ]
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "task.reopen",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "expectedVersion": {
+      "type": "integer",
+      "minimum": 1
+     },
+     "taskId": {
+      "type": "string",
+      "maxLength": 36,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "expectedVersion",
+     "taskId"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "task.restore",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "expectedVersion": {
+      "type": "integer",
+      "minimum": 1
+     },
+     "taskId": {
+      "type": "string",
+      "maxLength": 36,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "expectedVersion",
+     "taskId"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "task.search",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50
+     },
+     "query": {
+      "type": "string",
+      "x-maxUtf8Bytes": 2000,
+      "x-nonWhitespace": true
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "all",
+       "completed",
+       "open"
+      ]
+     }
+    },
+    "required": [
+     "query"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "task.update",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "details": {
+      "type": "string",
+      "x-maxUtf8Bytes": 65536
+     },
+     "due": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "maxLength": 64
+     },
+     "expectedVersion": {
+      "type": "integer",
+      "minimum": 1
+     },
+     "taskId": {
+      "type": "string",
+      "maxLength": 36,
+      "x-nonWhitespace": true
+     },
+     "title": {
+      "type": "string",
+      "x-maxUtf8Bytes": 1024,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "details",
+     "due",
+     "expectedVersion",
+     "taskId",
+     "title"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "vision.describe",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "captureId": {
+      "type": "string",
+      "maxLength": 128,
+      "x-nonWhitespace": true
+     },
+     "prompt": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "x-maxUtf8Bytes": 2000
+     }
+    },
+    "required": [
+     "captureId"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "weather.current",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "dialectCountry": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "enum": [
+       null,
+       "AR",
+       "CL",
+       "CO",
+       "ES",
+       "MX",
+       "VE"
+      ]
+     },
+     "location": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "x-maxUtf8Bytes": 128
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "web.download",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "folder": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "enum": [
+       null,
+       "desktop",
+       "documents",
+       "downloads",
+       "pictures"
+      ]
+     },
+     "name": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "x-maxUtf8Bytes": 200
+     },
+     "url": {
+      "type": "string",
+      "x-maxUtf8Bytes": 2048,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "url"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "web.fetch",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "maximumCharacters": {
+      "type": "integer",
+      "minimum": 500,
+      "maximum": 20000
+     },
+     "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000000
+     },
+     "url": {
+      "type": "string",
+      "x-maxUtf8Bytes": 2048,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "url"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "web.search",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "amount": {
+      "type": [
+       "null",
+       "number"
+      ]
+     },
+     "from": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "maxLength": 3
+     },
+     "kind": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "x-maxUtf8Bytes": 128
+     },
+     "language": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "enum": [
+       null,
+       "en",
+       "es"
+      ]
+     },
+     "limit": {
+      "type": [
+       "null",
+       "integer"
+      ],
+      "minimum": 1,
+      "maximum": 10
+     },
+     "nearby": {
+      "type": [
+       "null",
+       "boolean"
+      ]
+     },
+     "place": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "x-maxUtf8Bytes": 256
+     },
+     "query": {
+      "type": "string",
+      "x-maxUtf8Bytes": 2000,
+      "x-nonWhitespace": true
+     },
+     "source": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "enum": [
+       null,
+       "currency",
+       "encyclopedia",
+       "places",
+       "web"
+      ]
+     },
+     "to": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "maxLength": 3
+     }
+    },
+    "required": [
+     "query"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "wifi.connect",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "profileId": {
+      "type": "string",
+      "maxLength": 128,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "profileId"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "wifi.connect.named",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "place": {
+      "type": [
+       "null",
+       "string"
+      ],
+      "enum": [
+       null,
+       "casa",
+       "oficina",
+       "trabajo"
+      ]
+     },
+     "profileName": {
+      "type": "string",
+      "x-maxUtf8Bytes": 256,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "profileName"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "wifi.disconnect",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "wifi.ensure.connected",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "wifi.profile.list",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "wifi.radio.set",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "state": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "state"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "wifi.radio.status",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "wifi.scan",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "wifi.status",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "window.active",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "window.application.status",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string",
+      "x-maxUtf8Bytes": 256,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "name"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "window.close.all",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "window.focus",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "windowId": {
+      "type": "string",
+      "maxLength": 36,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "windowId"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "window.maximize",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "windowId": {
+      "type": "string",
+      "maxLength": 36,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "windowId"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "window.minimize",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "windowId": {
+      "type": "string",
+      "maxLength": 36,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "windowId"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "window.minimize.all",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "window.move",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "windowId": {
+      "type": "string",
+      "maxLength": 36,
+      "x-nonWhitespace": true
+     },
+     "x": {
+      "type": "integer",
+      "minimum": -32768,
+      "maximum": 32767
+     },
+     "y": {
+      "type": "integer",
+      "minimum": -32768,
+      "maximum": 32767
+     }
+    },
+    "required": [
+     "windowId",
+     "x",
+     "y"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "window.resize",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "height": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 32768
+     },
+     "width": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 32768
+     },
+     "windowId": {
+      "type": "string",
+      "maxLength": 36,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "height",
+     "width",
+     "windowId"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "window.resolve",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "applicationName": {
+      "type": "string",
+      "x-maxUtf8Bytes": 256,
+      "x-nonWhitespace": true
+     },
+     "byTitle": {
+      "type": "boolean"
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50
+     },
+     "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2147483647
+     },
+     "process": {
+      "type": "string",
+      "maxLength": 260,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "window.restore",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "windowId": {
+      "type": "string",
+      "maxLength": 36,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "windowId"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "window.snap",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "side": {
+      "type": "string",
+      "enum": [
+       "left",
+       "right"
+      ]
+     },
+     "windowId": {
+      "type": "string",
+      "maxLength": 36,
+      "x-nonWhitespace": true
+     }
+    },
+    "required": [
+     "side",
+     "windowId"
+    ],
+    "additionalProperties": false
+   }
+  }
+ ],
+ "withheld": [
+  {
+   "name": "memory.save",
+   "argumentsSchema": {
+    "type": "object",
+    "properties": {
+     "expiryPolicy": {
+      "type": "string",
+      "enum": [
+       "after_relevance_window",
+       "session_end"
+      ]
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "context",
+       "fact",
+       "preference",
+       "rule"
+      ]
+     },
+     "retention": {
+      "type": "string",
+      "enum": [
+       "persistent",
+       "session",
+       "temporary"
+      ]
+     },
+     "selector": {
+      "type": "string",
+      "x-maxUtf8Bytes": 256,
+      "x-nonWhitespace": true
+     },
+     "sensitivity": {
+      "type": "string",
+      "enum": [
+       "normal",
+       "personal"
+      ]
+     },
+     "tags": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+       "type": "string",
+       "x-maxUtf8Bytes": 64,
+       "x-nonWhitespace": true
+      }
+     },
+     "value": {
+      "type": [
+       "null",
+       "boolean",
+       "number",
+       "string"
+      ]
+     },
+     "version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1
+     }
+    },
+    "required": [
+     "kind",
+     "retention",
+     "selector",
+     "sensitivity",
+     "tags",
+     "value",
+     "version"
+    ],
+    "additionalProperties": false
+   }
+  }
+ ]
+}

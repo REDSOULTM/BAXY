@@ -79,6 +79,53 @@ internal sealed class RuntimeFileHashCache
         return digest;
     }
 
+    /// <summary>ARR2 (P1): an installer's own hash of a file it just wrote (<paramref name="sha256"/>, of the bytes it
+    /// wrote), for the identity the file had when it closed it (<paramref name="written"/>, <see cref="Written"/>).
+    /// Remembered under this class's own rule: the file's identity now is that one (a write since, a copy or another file
+    /// at its path changes it), and it was last written at least <see cref="RacyWindow"/> ago. The App's first start then
+    /// does not read again what the installer read as it wrote it; everything else it reads, as on any start.</summary>
+    internal bool Vouch(string path, WrittenFile written, string sha256)
+    {
+        var info = new FileInfo(path);
+        Entry? now = Identify(info);
+        if (now is null
+            || sha256 is not { Length: 64 }
+            || !sha256.All(static character => character is >= '0' and <= '9' or >= 'a' and <= 'f')
+            || !now.SameIdentity(new Entry(written.Length, written.CreationUtc, written.LastWriteUtc, string.Empty))
+            || DateTime.UtcNow - now.LastWriteUtc < RacyWindow)
+        {
+            return false;
+        }
+
+        _read.Add(info.FullName);
+        _entries[info.FullName] = now with { Sha256 = sha256 };
+        _dirty = true;
+        return true;
+    }
+
+    /// <summary>ARR2 (P1): what another store remembered (the BAXY an update replaced), for the paths this one does not
+    /// know. Its paths are the same folder's, and an entry is used only for a file whose identity is still the one it
+    /// names: an update's kept file (a hard link) keeps it; a file the update changed does not.</summary>
+    internal void Adopt(string otherStorePath)
+    {
+        foreach ((string path, Entry entry) in new RuntimeFileHashCache(otherStorePath, _hasher)._entries)
+        {
+            if (_entries.TryAdd(path, entry))
+            {
+                _dirty = true;
+            }
+        }
+    }
+
+    /// <summary>ARR2 (P1): a file's identity as this class compares it, read when its writer closed it.</summary>
+    internal static WrittenFile? Written(string path)
+    {
+        Entry? identity = Identify(new FileInfo(path));
+        return identity is null ? null : new WrittenFile(identity.Length, identity.CreationUtc, identity.LastWriteUtc);
+    }
+
+    internal readonly record struct WrittenFile(long Length, DateTime CreationUtc, DateTime LastWriteUtc);
+
     internal void Save()
     {
         if (!_dirty || _storePath is null)

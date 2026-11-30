@@ -683,14 +683,14 @@ internal sealed class InstallationTests
         return (new ReleaseManifest("1.0.0", BaseUrl, 100, [common, nvidia]), assets, common.Bytes);
     }
 
-    private static Installation Make(InstallPaths paths, HttpClient http, params ReleaseArchive[] archives) =>
+    internal static Installation Make(InstallPaths paths, HttpClient http, params ReleaseArchive[] archives) =>
         new(new ReleaseManifest("1.0.0", BaseUrl, 1, archives), paths, Fetcher(http));
 
     private static PartFetcher Fetcher(HttpClient http) => new(http, retryDelay: TimeSpan.Zero);
 
     private static string Hash(byte[] content) => Convert.ToHexStringLower(SHA256.HashData(content));
 
-    private static ReleaseArchive Cut(string name, byte[] zip, Dictionary<string, byte[]> assets)
+    internal static ReleaseArchive Cut(string name, byte[] zip, Dictionary<string, byte[]> assets)
     {
         int half = zip.Length / 2;
         byte[][] pieces = [zip[..half], zip[half..]];
@@ -705,7 +705,7 @@ internal sealed class InstallationTests
         return new ReleaseArchive(name, parts);
     }
 
-    private static byte[] Zip(params (string Name, string Text)[] entries)
+    internal static byte[] Zip(params (string Name, string Text)[] entries)
     {
         using MemoryStream memory = new();
         using (ZipArchive zip = new(memory, ZipArchiveMode.Create, leaveOpen: true))
@@ -761,7 +761,7 @@ internal sealed class InstallationTests
             ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
     }
 
-    private sealed class Assets(IReadOnlyDictionary<string, byte[]> files) : HttpMessageHandler
+    internal sealed class Assets(IReadOnlyDictionary<string, byte[]> files) : HttpMessageHandler
     {
         internal long? FirstRangeStart { get; private set; }
 

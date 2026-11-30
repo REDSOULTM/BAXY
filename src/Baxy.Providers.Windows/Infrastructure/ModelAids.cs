@@ -85,6 +85,14 @@ public static class ModelAids
     public const string DocumentFullPath = "document_full_path";
 
     /// <summary>
+    /// OFIC1 (LIMITES fila 15, Notion H-131: asking to undo after a document was created, answered as done with nothing undone): an
+    /// office.document.create always writes a new file and changes none written before. Its receipt says so (newFile) and,
+    /// when this folder already held a file with that name (the title alone, or the title and the suffix this call gives,
+    /// compared by form), where the latest of them stays (previousFileKeptAt).
+    /// </summary>
+    public const string DocumentNewFile = "document_new_file";
+
+    /// <summary>
     /// Banco de entorno del NB (U43, R01): a window action given the number of a window (from a look) as its windowId
     /// leads with the window_resolve call that gives that window's windowId.
     /// </summary>
@@ -239,8 +247,10 @@ public static class ModelAids
     /// <summary>
     /// Feria 2026-10-27 (a greeting asked for someone in the room opened a messaging client with a draft): a
     /// message.draft or message.send by a channel the person's words now or just before did not name is refused; a
-    /// message.send by that channel again in that turn goes as written, since the person is asked before it goes; after the
-    /// model's question, a message by that channel goes in the next turn (Baxy.App.NetworkEgress).
+    /// message.send by that channel again in that turn goes as written where the person is asked before it goes (normal
+    /// mode; in Bypass it waits the rest of the turn); after the model's question, a message by that channel goes in the
+    /// next turn, in Bypass (and a draft in any mode, which asks nothing) only as the one channel a yes-or-no question
+    /// showed (Baxy.App.NetworkEgress).
     /// </summary>
     public const string SaidChannel = "said_channel";
 
@@ -465,6 +475,21 @@ public static class ModelAids
     /// of this turn's web.search results not yet fetched, as <c>unreadResults</c> (Baxy.App.TurnSearchResults).
     /// </summary>
     public const string FetchOtherResults = "fetch_other_results";
+
+    /// <summary>
+    /// MSES1 (LIMITES fila 1; MED3 punto 1b: a request to pause a video, with a video sounding in a browser that publishes no media
+    /// session was told «no hay nada reproduciéndose»): a media_session_not_found while Windows lists no open media session
+    /// says which applications sound now (Core Audio's active sessions with a peak above zero), that they publish no
+    /// media controls, that this call cannot pause them and that nothing was pressed (WindowsMediaSessionAdapter.NoSession).
+    /// </summary>
+    public const string MediaSoundWithoutSession = "media_sound_without_session";
+
+    /// <summary>
+    /// MSES1 (LIMITES fila 4; MED3 punto 4: «siguiente» on a single video, then full screen or new tabs): a
+    /// media_action_not_offered says pressed false and, in its next, that the session does not offer the command, what
+    /// it does offer and that nothing was pressed (WindowsMediaSessionAdapter.NotOffered).
+    /// </summary>
+    public const string MediaNothingPressed = "media_nothing_pressed";
 
     private static readonly AsyncLocal<string?> Setting = new();
 

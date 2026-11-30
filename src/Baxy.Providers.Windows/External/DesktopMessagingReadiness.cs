@@ -475,7 +475,8 @@ internal sealed partial class WindowsDesktopMessagingAutomation
         if (wanted.Length < 3)
             return [];
         return [.. rows
-            .Select(RowOwnName)
+            // DEMA1: a row read with its account after the name says the name alone («Rocío Valdés .rociov_2» says «Rocío Valdés»).
+            .Select(static row => RowOwnName(row) is var own && WithoutAccount(own) is { } name ? name : own)
             .Where(static name => name.Length > 0)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Select(name => (Name: name, Apart: LettersApartShare(wanted, name)))

@@ -192,8 +192,9 @@ internal sealed record CommandLine(
 
           Salida:
             0      terminó.
-            {QuietInstall.NotRegistered}      BAXY quedó instalada, pero sin acceso en Inicio o sin entrada en «Aplicaciones instaladas»:
-                   Windows no dejó crearlos. Al repetir la instalación se intenta otra vez.
+            {QuietInstall.NotRegistered}      BAXY quedó instalada, pero sin su entrada en «Aplicaciones instaladas», su acceso en Inicio,
+                   su desinstalador nuevo o sus licencias (el registro dice cuáles). Al repetir la instalación se
+                   intenta otra vez.
             {QuietInstall.NoGraphicsCard}   este PC no tiene tarjeta gráfica NVIDIA, AMD ni Intel: BAXY no funciona aquí. No se bajó nada.
             {QuietInstall.TooLittleRam}      este PC no tiene la RAM que BAXY necesita, ni con un modelo por API: no se bajó nada.
                    Las cifras del PC quedan en {Program.LogPath}. Con --force se instala igual.
@@ -242,8 +243,8 @@ internal sealed record CommandLine(
 
           Exit code:
             0      it finished.
-            {QuietInstall.NotRegistered}      BAXY is installed, but has no Start menu shortcut or no entry in «Installed apps»:
-                   Windows did not let it create them. Installing again tries once more.
+            {QuietInstall.NotRegistered}      BAXY is installed, but without its entry in «Installed apps», its Start menu shortcut, its
+                   new uninstaller or its licenses (the log says which). Installing again tries once more.
             {QuietInstall.NoGraphicsCard}   this PC has no NVIDIA, AMD or Intel graphics card: BAXY does not work here. Nothing was downloaded.
             {QuietInstall.TooLittleRam}      this PC does not have the RAM BAXY needs, not even with a model by API: nothing was downloaded.
                    The PC's figures go to {Program.LogPath}. With --force it installs anyway.

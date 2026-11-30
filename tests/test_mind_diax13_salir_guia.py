@@ -122,7 +122,7 @@ def test_a_guide_left_by_its_silence_is_folded_too(tmp_path: Path) -> None:
 def test_a_deletion_left_by_another_request_is_folded_and_its_question_not_answered(tmp_path: Path) -> None:
     routine = {"id": "r-00000a", "name": "cine", "trigger": {"phrase": "cine"}, "active": True, "steps": [],
                "order": "pausa la música"}
-    mind, server = _guide_mind(tmp_path, [_say("No la borré. Abro la calculadora.")], [routine])
+    mind, server = _guide_mind(tmp_path, [_say("No la borré.")], [routine])
     asked = mind.decide(1, "borra todas mis rutinas")
     assert mind._guide is not None and asked["reply"].endswith("?")
     mind.decide(2, "abre la calculadora por favor ahora")

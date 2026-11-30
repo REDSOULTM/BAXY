@@ -199,6 +199,62 @@ public sealed class GameLaunchHandlerTests
         });
     }
 
+    // APP3 (RVT14, condición de «nombres»): a short title outside the library whose one bearing Start entry is a game its
+    // store launches («Faro» for «Faro Hundido: Mareas Negras») launched that game, though the hold weighed only the title:
+    // it is said as the one candidate, to ask, and nothing is launched. The same game said whole («A: B» as «A B») and a
+    // bearing entry that is a program (a launcher) open as before.
+    [TestCase("Faro", "Faro Hundido: Mareas Negras", "steam://rungameid/2400120", false)]
+    [TestCase("Faro Hundido Mareas Negras", "Faro Hundido: Mareas Negras", "steam://rungameid/2400120", true)]
+    [TestCase("Faro", "Faro Launcher", null, true)]
+    public async Task AGameItsStoreLaunchesThatOnlyBearsTheTitleIsSaidNotLaunched(
+        string title, string bearing, string? address, bool opens)
+    {
+        var opened = new List<JsonElement>();
+        var look = new Looks(new ApplicationNameLook(bearing, [], []))
+        {
+            Address = address is null ? null : new InstalledStartAddress(bearing, address),
+        };
+
+        OperationOutcome outcome = await Handler(Outside("game_title_mismatch"), look, opened)
+            .ExecuteAsync(Invocation($$"""{"appId":"620","title":{{JsonSerializer.Serialize(title)}}}"""),
+                CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(opened, Has.Count.EqualTo(opens ? 1 : 0));
+            if (!opens)
+            {
+                Assert.That(outcome.ErrorCode, Is.EqualTo(ApplicationOpenErrorCodes.ApplicationAmbiguous));
+                Assert.That(outcome.EffectMayHaveOccurred, Is.False);
+                Assert.That(outcome.Result!.Value.GetProperty("candidates")[0].GetString(), Is.EqualTo(bearing));
+                Assert.That(outcome.Result!.Value.GetProperty("next").GetString(),
+                    Does.Contain("nothing was launched").And.Contain("ask the person"));
+            }
+        });
+    }
+
+    // APP3 (RVT14 A1): an entry its store launched read the game's process (launchedBy): the receipt does not say the game
+    // was not read, which invited a second launch.
+    [Test]
+    public async Task AnEntryItsStoreLaunchedIsNotSaidUnread()
+    {
+        GameLaunchHandler handler = new(
+            new ExternalCapabilityHandler("game.launch", Outside("game_title_mismatch")),
+            new Looks(new ApplicationNameLook("Zarvok", [], [])),
+            static (_, _) => ValueTask.FromResult(OperationOutcome.Success(Json(
+                """{"appId":"Zarvok","displayName":"Zarvok","processId":4321,"launchedBy":"game_launch"}"""))));
+
+        OperationOutcome outcome = await handler.ExecuteAsync(
+            Invocation("""{"appId":"620","title":"Zarvok"}"""), CancellationToken.None);
+
+        string next = outcome.Result!.Value.GetProperty("next").GetString()!;
+        Assert.Multiple(() =>
+        {
+            Assert.That(next, Does.Not.Contain("was not read"));
+            Assert.That(next, Does.Contain("launched by its store"));
+        });
+    }
+
     private static GameLaunchHandler Handler(
         IExternalCapabilityProvider steam, IApplicationOpenProvider apps, List<JsonElement> opened) =>
         new(new ExternalCapabilityHandler("game.launch", steam), apps, (invocation, _) =>
@@ -232,6 +288,11 @@ public sealed class GameLaunchHandlerTests
     private sealed class Looks(ApplicationNameLook? look) : IApplicationOpenProvider
     {
         internal List<string> Asked { get; } = [];
+
+        internal InstalledStartAddress? Address { get; init; }
+
+        public ValueTask<InstalledStartAddress?> StartAddressAsync(string applicationId, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Address);
 
         public ValueTask<ApplicationOpenResult> OpenAsync(ApplicationOpenRequest request, CancellationToken cancellationToken) =>
             throw new InvalidOperationException("the handler opens through app.open");

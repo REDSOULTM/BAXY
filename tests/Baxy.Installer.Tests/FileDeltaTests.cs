@@ -83,6 +83,38 @@ internal sealed class FileDeltaTests
         Assert.That(await File.ReadAllTextAsync(In(paths.Root, "mind/c.py")), Is.EqualTo("c = 1  # new"));
     }
 
+    /// <summary>ARR2 (P1): an update keeps what the replaced BAXY's store of hashes knew: its kept model (a hard link) is
+    /// not read again by the first start after it; a file the update changed is.</summary>
+    [Test]
+    public async Task An_update_keeps_the_hashes_the_app_knew_of_the_files_it_kept()
+    {
+        InstallPaths paths = Installed();
+        string model = In(paths.Root, "models/model.gguf");
+        File.SetLastWriteTimeUtc(model, DateTime.UtcNow.AddHours(-1));
+        List<string> read = [];
+        Baxy.App.RuntimeFileHashCache before = Store(paths, read);
+        before.Sha256(model);
+        before.Save();
+        Release release = Release.Of(NewFiles());
+        using HttpClient http = new(new RangeServer(release.Assets));
+
+        await release.Installation(paths, http).RunAsync((_, _, _) => { }, CancellationToken.None);
+
+        read.Clear();
+        Baxy.App.RuntimeFileHashCache after = Store(paths, read);
+        Assert.That(after.Sha256(model), Is.EqualTo(Convert.ToHexStringLower(SHA256.HashData(Model))));
+        Assert.That(read, Is.Empty, "the kept model is not read again");
+        after.Sha256(In(paths.Root, "mind/a.py"));
+        Assert.That(read, Has.Count.EqualTo(1), "the changed file is");
+    }
+
+    private static Baxy.App.RuntimeFileHashCache Store(InstallPaths paths, List<string> read) =>
+        Baxy.App.RuntimeFileHashCache.ForRegistration(Path.Combine(paths.Root, RuntimeHashSeed.Registration), path =>
+        {
+            read.Add(path);
+            return Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));
+        });
+
     [Test]
     public async Task Neighbours_in_the_zip_come_in_one_request_and_what_lies_between_is_counted()
     {

@@ -66,7 +66,18 @@ public static class PersonFolders
                 string[] parts = said.Split('\\', 2);
                 string? label = Known(parts[0]);
                 if (label is not null && Root(where, label) is { } known)
+                {
                     said = parts.Length == 1 ? known : System.IO.Path.Combine(known, parts[1]);
+                    // FILE3 (RVQ15 A2): «~» and «%USERPROFILE%» are the home folder as Windows people write it, so a known
+                    // folder's name after them («~/Documentos/x.txt») is that known folder, where Windows keeps it, and not a
+                    // folder of that name made inside the home. («home/…», the label a result gives, stays as it is.)
+                    if (label == "home" && !Fold(parts[0]).Equals("home", StringComparison.Ordinal) && parts.Length == 2)
+                    {
+                        string[] below = parts[1].Split('\\', 2);
+                        if (Known(below[0]) is { } inner && inner != "home" && Root(where, inner) is { } innerRoot)
+                            said = below.Length == 1 ? innerRoot : System.IO.Path.Combine(innerRoot, below[1]);
+                    }
+                }
                 else if (Root(where, "home") is { } home)
                     said = System.IO.Path.Combine(home, said);
                 else
@@ -104,11 +115,50 @@ public static class PersonFolders
             && Known(said) is null;
     }
 
+    /// <summary>
+    /// FILE1 (VIVO25 nº 7): whether a path to make says no folder at all: a file name alone, or one under «.\» (the
+    /// current folder of nothing the person said). Place reads it in their home, which is a place the person never
+    /// named; a path with any folder part (a known folder's name or another folder's) does say one. Form only: see
+    /// <see cref="NameWithoutFolder"/>.
+    /// </summary>
+    public static bool NamesNoFolder(string? path) => NameWithoutFolder(path) is not null;
+
+    /// <summary>
+    /// FILE2 (RVQ13 B1): the one name a path to make comes to once its «.» and «..» parts and its separators at the end
+    /// are taken as Windows takes them («Proyectos/», «lista.txt\.», «sub\..\lista.txt» and «Documentos\..\lista.txt»
+    /// are «Proyectos» and «lista.txt», as «lista.txt» is), or null when the path says a folder: a full path, a path that
+    /// still has a folder part, one that goes above where it starts, or one that comes to no name at all. Form only.
+    /// </summary>
+    public static string? NameWithoutFolder(string? path)
+    {
+        string said = (path ?? string.Empty).Trim().Replace('/', '\\');
+        // FILE3 (RVQ15 A7): a path that starts in the home folder («home\», «~\», «%USERPROFILE%\») says a folder, and one
+        // that goes up out of it is Place's to say (outside the folders), not a name alone.
+        if (said.Length == 0 || System.IO.Path.IsPathRooted(said) || Known(said.Split('\\', 2)[0]) == "home")
+            return null;
+        var parts = new List<string>();
+        foreach (string part in said.Split('\\'))
+        {
+            if (part.Length == 0 || part == ".")
+                continue;
+            if (part != "..")
+                parts.Add(part);
+            else if (parts.Count > 0)
+                parts.RemoveAt(parts.Count - 1);
+            else
+                return null;
+        }
+
+        return parts is [var name] && NameOnly(name) ? name : null;
+    }
+
     // The label of a known folder by a path's first part: its name (Names) or the label a result gives («home» too).
     private static string? Known(string part)
     {
         string first = Fold(part);
-        return first == "home" ? "home" : Names.TryGetValue(first, out string? named) ? named : null;
+        // FILE2 (RVQ13 A1): «~» and «%USERPROFILE%» are the home folder as Windows people write it (neither is expanded
+        // by anything else: each made a folder of that literal name in the home).
+        return first is "home" or "~" or "%userprofile%" ? "home" : Names.TryGetValue(first, out string? named) ? named : null;
     }
 
     /// <summary>

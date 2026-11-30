@@ -177,6 +177,7 @@ internal sealed partial class UserBrowserSurface
     internal const int PagePlayPolls = 8;
 
     internal const string PageNotFound = "page_not_found";
+    internal const string PageBlocked = "page_blocked_by_site";
     internal const string PageHostNotFound = "page_host_not_found";
     internal const string PageRequiresSignIn = "page_requires_sign_in";
     // How long the status of the page that arrived is waited for before the navigation is told without it.
@@ -239,14 +240,14 @@ internal sealed partial class UserBrowserSurface
         // person asked to see is put in front, as a click on a link does.
         if (seen.Window != 0)
             _ = await _platform.BringToFrontAsync(seen.Window, cancellationToken).ConfigureAwait(false);
+        // NAV1: the address that arrived is the site's own block page, not the page asked for.
+        if (IsBlockPage(target, seen.Address))
+            return BlockedPage(operation, browser.DisplayName, browser.Family, target, seen.Address);
         string? pageTitle = await PageTitleAsync(browser, seen.Window, BrowserTitleSegment(before.Titles.Values),
             cancellationToken).ConfigureAwait(false);
-        Uri asked = StatusAddress(target, seen.Address);
-        SearchPageReader.PageStatus? status = await PageStatusAsync(asked, cancellationToken).ConfigureAwait(false);
-        if (status is { HostNotFound: true })
-            return HostNotFound(operation, browser, target, asked, pageTitle);
-        if (status?.Code is (404 or 410) and int gone)
-            return NotFound(operation, browser, target, seen.Address, pageTitle, gone);
+        if (await PageAnsweredAsync(operation, browser.DisplayName, browser.Family, target, seen.Address, pageTitle,
+                cancellationToken).ConfigureAwait(false) is { } answered)
+            return answered;
         return ExternalJson.Success(operation, ExternalJson.Create(writer =>
         {
             writer.WriteStartObject();
@@ -259,10 +260,84 @@ internal sealed partial class UserBrowserSurface
             writer.WriteString("browserFamily", browser.Family);
             writer.WriteString("authority", seen.Authority);
             WriteAlreadyShown(writer, seen);
-            if (SearchNotDone(operation, browser, target) is { } search)
+            if (SearchNotDone(operation, browser.Family, target) is { } search)
                 writer.WriteString("next", search);
             writer.WriteEndObject();
         }));
+    }
+
+    // NAV2 (RVQ21, aviso 4): what the site of a page that arrived answered (its host does not resolve, 404 or 410), told
+    // the same for a page in the person's browser and one in a named browser's kept session; null when it answered.
+    internal async ValueTask<ExternalCapabilityReceipt?> PageAnsweredAsync(
+        string operation, string browserName, string? browserFamily, Uri target, Uri arrived, string? pageTitle,
+        CancellationToken cancellationToken)
+    {
+        Uri asked = StatusAddress(target, arrived);
+        SearchPageReader.PageStatus? status = await PageStatusAsync(asked, cancellationToken).ConfigureAwait(false);
+        if (status is { HostNotFound: true })
+            return HostNotFound(operation, browserName, browserFamily, target, asked, pageTitle);
+        if (status?.Code is (404 or 410) and int gone)
+            return NotFound(operation, browserName, browserFamily, target, arrived, pageTitle, gone);
+        return null;
+    }
+
+    // NAV1 (VIVO30, PROP 13 «búscalo en Google en Edge»: the engine answered with its page for automated requests, in the
+    // person's own browser both times, and one turn said «busqué…»). NAV2 (RVQ21, aviso 1: six words of the path, read as
+    // substrings, took an article titled with one of them, a longer word and a sign-in check for a block): only the form
+    // of the answer is read, no word of it: another path of the site that was asked, which holds in its query the address
+    // asked (its site and path) as the one to go back to. No site is named.
+    internal static bool IsBlockPage(Uri requested, Uri arrived) =>
+        SameSite(requested, arrived)
+        && !string.Equals(PathOf(requested), PathOf(arrived), StringComparison.Ordinal)
+        && QueryOf(arrived).Any(pair => Uri.TryCreate(pair.Value, UriKind.Absolute, out Uri? back)
+            && back.Scheme is "http" or "https" && SameSite(requested, back)
+            && string.Equals(PathOf(requested), PathOf(back), StringComparison.Ordinal));
+
+    // The page did open (an effect), but it is not the page asked: nothing was searched or read there. What it asks (a
+    // check that a person sends the request, a sign-in) is the person's own step; no CAPTCHA is solved by BAXY.
+    internal static ExternalCapabilityReceipt BlockedPage(
+        string operation, string browserName, string? browserFamily, Uri target, Uri arrived, string? defaultBrowser = null) =>
+        ExternalJson.FailureAfterEffect(operation, PageBlocked, effectObserved: true) with
+        {
+            Result = ExternalJson.Create(writer =>
+            {
+                writer.WriteStartObject();
+                writer.WriteNumber("version", 1);
+                writer.WriteString("requestedUrl", target.AbsoluteUri);
+                writer.WriteString("finalUrl", arrived.AbsoluteUri);
+                writer.WriteString("browser", browserName);
+                if (browserFamily is not null)
+                    writer.WriteString("browserFamily", browserFamily);
+                writer.WriteBoolean("blockPage", true);
+                if (defaultBrowser is not null)
+                    writer.WriteString("defaultBrowser", defaultBrowser);
+                // NAV3 (RVS45 §5, p13a: the next only forbade telling a search done and named the web search as a
+                // remark; the model kept to that and answered from memory 8 of 10 without telling the block): it leads
+                // with what happened and what the person is told, and writes the web search as the call (encargo 34).
+                string search = Baxy.Kernel.Operations.WireNames.Call("web.search", new() { ["query"] = QueryWords(target) });
+                writer.WriteString("next", $"no result for what the person asked reached BAXY: the page asked did not "
+                    + $"open in {browserName}. Tell the person the page did not open; anything said about what they asked "
+                    + $"now comes from no source. The site answered with another page of its own, {arrived.AbsoluteUri}, "
+                    + "which holds the address asked as the one to go back to, so nothing was searched or read there and it "
+                    + "must not be told as a search done. What that page asks of the person (a check, a sign-in) is their "
+                    + "own step, and BAXY does not complete it. "
+                    // NAV4 (NAV3 §2, b1: asked for «the browser I always use» after this receipt, the model named this
+                    // browser again 7 of 10): which browser is the default one, and that the address asked again with no
+                    // browser goes there (NAV3, B1). Redacción 2: said as true only once the person asks for it, and with
+                    // nothing opened there yet (redacción 1 was told as an opening done and as the cause of the block).
+                    + (defaultBrowser is null ? string.Empty : "Only if the person asks for their default browser: it is "
+                        + $"{defaultBrowser}, not {browserName}, and nothing was opened in it yet; that same address asked "
+                        + $"with {Baxy.Kernel.Operations.WireNames.Of("browser.navigate")} and no browser named opens there. ")
+                    + $"To get a source, call {search}");
+                writer.WriteEndObject();
+            }),
+        };
+
+    // The words of the query an address asks (its parameters' values, in order); an address with none, its own words.
+    private static string QueryWords(Uri address)
+    {
+        string words = string.Join(' ', QueryOf(address).Select(static pair => pair.Value.Trim()).Where(static value => value.Length > 0));
+        return words.Length > 0 ? words : AddressWords(address);
     }
 
     // Uso-111 (N2, «abre el navegador y busca el clima»: the model opened a site's front page or a guessed one and said it
@@ -270,16 +345,25 @@ internal sealed partial class UserBrowserSurface
     // what they asked is the model's to read. Measured with the real model (held-out, 2 seeds): the search opened 2/21 with
     // no next, 5/18 with the fact first, 10/20 with the request first, as encargo 82 measured; 14/14 controls that asked
     // only for a site did not search.
-    internal static string? SearchNotDone(string operation, UserBrowserIdentity browser, Uri target)
+    internal static string? SearchNotDone(string operation, string? browserFamily, Uri target)
     {
         if (target.Query.Length > 0 || target.Fragment.Length > 0)
             return null;
         var arguments = new System.Text.Json.Nodes.JsonObject();
         if (operation == "browser.navigate.named")
-            arguments["browser"] = browser.Family;
+            arguments["browser"] = browserFamily;
         arguments["url"] = "https://duckduckgo.com/?q=their+words";
-        return "If the person asked to search for something, that is not done yet: only this page opened and nothing was "
-            + $"searched on it; call {Baxy.Kernel.Operations.WireNames.Call(operation, arguments)} to open that search";
+        // NTN2 (Notion N.º 17, a request to open a site and search for something in it: the model opened the site's
+        // front page again 10 of 10, as if the call this next leads with were that). Opening it again searches nothing,
+        // and a search inside the site goes in the page's own field, which a look at the page lists; the web search stays
+        // the call.
+        // NTN3 (a request to look something up on the page it opened: with only that, the model told the page's text
+        // from memory 4 of 10, the base 1 of 10): nothing of the page was read either, and the call that reads it.
+        return "If the person asked to search for something, that is not done yet: only this page opened: nothing was "
+            + $"searched on it and its text was not read ({Baxy.Kernel.Operations.WireNames.Of("browser.page.read")} "
+            + "reads it), and opening it again searches nothing. A search inside this site goes in the page's own "
+            + $"search field, if it has one ({Baxy.Kernel.Operations.WireNames.Of("input.visible.controls")} lists its "
+            + $"fields); a web search: call {Baxy.Kernel.Operations.WireNames.Call(operation, arguments)}";
     }
 
     // Encargo 35 (bancos ab-d4-1d y uso-8ded, U31: a made-up address of a documentation site gave its «Page not
@@ -288,7 +372,7 @@ internal sealed partial class UserBrowserSurface
     // answered that it does not exist: the navigation fails, and its next leads with the search that finds the page's
     // real address, made of the failed address's own site and words (followed 15 of 15 times by the real model).
     private static ExternalCapabilityReceipt NotFound(
-        string operation, UserBrowserIdentity browser, Uri target, Uri arrived, string? pageTitle, int status) =>
+        string operation, string browserName, string? browserFamily, Uri target, Uri arrived, string? pageTitle, int status) =>
         ExternalJson.FailureAfterEffect(operation, PageNotFound, effectObserved: true) with
         {
             Result = ExternalJson.Create(writer =>
@@ -299,8 +383,9 @@ internal sealed partial class UserBrowserSurface
                 writer.WriteString("finalUrl", arrived.AbsoluteUri);
                 if (pageTitle is not null)
                     writer.WriteString("pageTitle", pageTitle);
-                writer.WriteString("browser", browser.DisplayName);
-                writer.WriteString("browserFamily", browser.Family);
+                writer.WriteString("browser", browserName);
+                if (browserFamily is not null)
+                    writer.WriteString("browserFamily", browserFamily);
                 writer.WriteNumber("httpStatus", status);
                 string search = Baxy.Kernel.Operations.WireNames.Call(
                     "web.search", new() { ["query"] = AddressWords(arrived) });
@@ -317,7 +402,7 @@ internal sealed partial class UserBrowserSurface
     // written as the call (encargo 34: a next that starts with the call and its arguments is the one the model follows).
     // arrived: the address whose status was asked (StatusAddress), on the host the call wrote.
     private static ExternalCapabilityReceipt HostNotFound(
-        string operation, UserBrowserIdentity browser, Uri target, Uri arrived, string? pageTitle) =>
+        string operation, string browserName, string? browserFamily, Uri target, Uri arrived, string? pageTitle) =>
         ExternalJson.FailureAfterEffect(operation, PageHostNotFound, effectObserved: true) with
         {
             Result = ExternalJson.Create(writer =>
@@ -328,8 +413,9 @@ internal sealed partial class UserBrowserSurface
                 writer.WriteString("finalUrl", arrived.AbsoluteUri);
                 if (pageTitle is not null)
                     writer.WriteString("pageTitle", pageTitle);
-                writer.WriteString("browser", browser.DisplayName);
-                writer.WriteString("browserFamily", browser.Family);
+                writer.WriteString("browser", browserName);
+                if (browserFamily is not null)
+                    writer.WriteString("browserFamily", browserFamily);
                 writer.WriteBoolean("hostResolved", false);
                 // Encargo 82 (vivo del 81, 0 of 2; banco de decisiones, held-out): with the search written first the model
                 // told the fact and stopped (4/30, rival p 0.000), with or without effectUncertain or a better query; only
@@ -339,7 +425,7 @@ internal sealed partial class UserBrowserSurface
                     "web.search", new() { ["query"] = SiteWords(arrived) });
                 writer.WriteString("next", "the person asked to open this site and it is not open: no site answers at "
                     + $"this address: its host name {arrived.IdnHost} does not resolve (DNS), so the page "
-                    + $"{browser.DisplayName} shows is its own error page; call {search} to find its real address");
+                    + $"{browserName} shows is its own error page; call {search} to find its real address");
                 writer.WriteEndObject();
             }),
         };
@@ -547,8 +633,9 @@ internal sealed partial class UserBrowserSurface
                 if (!TitlesMatch(playing.Title, video.Title))
                 {
                     writer.WriteBoolean("playingIsOpenedVideo", false);
-                    writer.WriteString("next", $"what plays now is titled «{playing.Title}», not «{video.Title}», "
-                        + "the video BAXY opened: YouTube often plays an advertisement before a video, so this may be "
+                    // WIN7 (RVQ28 Q5): both titles are set by the page; they are named by their fields.
+                    writer.WriteString("next", "what plays now (in title) is not the video BAXY opened (in openedTitle): "
+                        + "YouTube often plays an advertisement before a video, so this may be "
                         + "one and the video opened may play after it; neither that it is an advertisement nor that the "
                         + "video opened did not play is known");
                 }
@@ -1305,6 +1392,8 @@ internal sealed partial class UserBrowserSurface
                 seenLast = text is null ? Unreadable : NoAddress;
                 return null;
             }
+            // NAV2: a page the site puts before the one asked (IsBlockPage) settles as a redirect does: a consent page
+            // that gives way to the results arrives at the results, one that stays is what arrived.
             if (ReachedTarget(target, observed))
                 return new(observed, window);
             if (before.ShowedBefore(window, observed))
@@ -1615,7 +1704,10 @@ internal sealed partial class UserBrowserSurface
         string value = text.Trim();
         if (value.Any(char.IsWhiteSpace))
             return false;
-        if (!value.Contains("://", StringComparison.Ordinal))
+        // NAV1: a «://» counts as the scheme only at the start; one inside the path or the query (the block page's
+        // «?continue=https://…») is part of an address the field shows without its scheme.
+        int scheme = value.IndexOf("://", StringComparison.Ordinal);
+        if (scheme < 0 || value.AsSpan(0, scheme).IndexOfAny('/', '?', '#') >= 0)
             value = "https://" + value;
         if (!Uri.TryCreate(value, UriKind.Absolute, out Uri? parsed)
             || parsed.Scheme is not ("http" or "https")

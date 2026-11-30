@@ -186,7 +186,9 @@ def test_changing_a_routine_that_is_not_there_says_the_ones_there_are(tmp_path: 
     mind, server = _guide_mind(tmp_path, [], [HEADSET, MORNING])
     told = mind.decide(1, "modifica la rutina de la tele")
     assert told["kind"] == "conversation"
-    assert told["reply"] == "No tengo ninguna rutina «tele». Tienes: «audifonos» y «buen dia»."
+    # ALAR3 (T15): one at a time is also said by what it is
+    assert told["reply"] == ("No tengo ninguna rutina «tele». Tienes: «audifonos» y «buen dia» (todos los días a las "
+                             "10:00 de la mañana te digo «buen día, hoy es otro día»).")
     # RUT18 B: a name none of theirs is by form is read first (the closed question of which routine); unread, as before
     assert mind._guide is None and len(server.bodies) == 1
     assert server.bodies[0]["response_format"]["json_schema"]["name"] == "rutinas"

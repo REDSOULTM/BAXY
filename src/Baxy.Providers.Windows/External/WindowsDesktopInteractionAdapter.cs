@@ -66,7 +66,16 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
         ChordLease = ForegroundLease.Shared;
         KeySurface = KeySurfaceWitness.Product;
         PointerUnder = VisibleControlSurface.UnderPointer;
+        PointerRoot = static () => VisibleControlSurface.PointerWindow() is var at and not 0
+            ? VisibleControlSurface.RootOf(at)
+            : 0;
     }
+
+    /// <summary>
+    /// SEG1 (RVG14, «haz clic»): the root window under the pointer, where a click where the pointer is lands; null or 0
+    /// reads nothing (the test seams that name none).
+    /// </summary>
+    internal Func<nint>? PointerRoot { get; init; }
 
     /// <summary>
     /// Uso-108 (hondo 11 finding 8, agent-desktop PR #490 window_at_point): the window under the pointer, as a view names
@@ -83,6 +92,10 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
     // Whether the running key's image told nothing (brought up for it, unreadable, or moving by itself): its view after says
     // only what it lists is the same.
     private bool _keyImageUnread;
+
+    // TECLA1: the window the running act's keys went to and until when (TickCount64) it is read for a dialog it may answer
+    // a key with (IViewedFields.WithProvokedDialogAsync); none before the keys go.
+    private (nint Window, long ReadUntil, nint Before)? _keysSent;
 
     /// <summary>
     /// v3 point 0, fix 3: the chords the helper scripts send by SendInput to the window in front (copy, paste, select
@@ -156,6 +169,9 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
         JsonElement arguments,
         CancellationToken cancellationToken)
     {
+        // SEG1: a key that would press an unnamed button of BAXY's close's dialog is refused before the person is asked.
+        if (await UnnamedDialogPressAsync(operation, arguments, cancellationToken).ConfigureAwait(false) is { } refused)
+            return refused;
         bool declared = DeclaredTextFieldPress.Applies(operation, arguments);
         bool answers = AnswersADialog(operation, arguments);
         if (!declared && !answers)
@@ -190,6 +206,81 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
             ? new ExternalCapabilityReceipt(operation, false, false, null, null) { NeedsConfirmation = true }
             : null;
     }
+
+    /// <summary>
+    /// SEG1 (RVG14 N1, input.text.type, «haz clic»): Enter or space, a text typed or a click where the pointer is that
+    /// lands on the dialog an application answered BAXY's own close with (AskedOnCloseDialogs: its answer decides whether
+    /// the work is saved or lost) presses the button that has the focus, the default one, the one a letter is the access
+    /// key of or the one under the pointer: never one the person named, nor one a yes to the key named (GUA7 held the key,
+    /// and the yes pressed whatever had the focus). Refused before any effect, in either mode; a button of that dialog is
+    /// pressed by its label (input.visible.click), which waits for the person's yes to that very label. A typed fact and
+    /// the window the input goes to, never words. Null for any other input or window. SEG4 (RVS3 A-8): a window kept for
+    /// a dialog the application drew inside it (APPC2) refuses only while that dialog is still read there: the person may
+    /// have answered it by hand, and the window itself still shows (before, Enter, a text or a click where the pointer is
+    /// were refused in that application for as long as the Core lived). Not read, it still refuses (nothing is supposed).
+    /// </summary>
+    private async ValueTask<ExternalCapabilityReceipt?> UnnamedDialogPressAsync(
+        string operation, JsonElement arguments, CancellationToken cancellationToken)
+    {
+        if (UnnamedDialogPress(operation, arguments, out nint kept) is not { } refused)
+        {
+            // SEG4 (RVS3 A-6): a dialog that came after the wait of BAXY's last act, kept now, is refused as any kept one.
+            return _fields is not null && arguments.ValueKind == JsonValueKind.Object
+                && UnnamedTarget(operation, arguments) is var target and not 0
+                && await _fields.LateDialogAsync(target, cancellationToken).ConfigureAwait(false)
+                ? UnnamedDialogPressReceipt(operation)
+                : null;
+        }
+
+        return AskedOnCloseDialogs.InsideDialog(kept) is null || _fields is null
+            || await _fields.StillAskingAsync(kept, cancellationToken).ConfigureAwait(false)
+            ? refused
+            : null;
+    }
+
+    private ExternalCapabilityReceipt? UnnamedDialogPress(string operation, JsonElement arguments, out nint kept)
+    {
+        kept = 0;
+        if (!AskedOnCloseDialogs.Any || arguments.ValueKind != JsonValueKind.Object)
+            return null;
+        nint window = UnnamedTarget(operation, arguments);
+        kept = window != 0 ? VisibleControlSurface.ModalSurface(window) : 0;
+        return kept != 0 && AskedOnCloseDialogs.Holds(kept)
+            ? UnnamedDialogPressReceipt(operation)
+            : null;
+    }
+
+    // SEG1: the window Enter or space, a text, or a click where the pointer is goes to; 0 for any other input.
+    private nint UnnamedTarget(string operation, JsonElement arguments) =>
+        operation switch
+        {
+            "input.key.press" when arguments.TryGetProperty("key", out JsonElement key) && key.ValueKind == JsonValueKind.String
+                && key.GetString() is "enter" or "space" => NamedWindow(arguments) is var named and not 0
+                    ? named
+                    : _keyboard.Foreground().Window,
+            "input.text.type" => NamedWindow(arguments) is var named and not 0 ? named : _keyboard.Foreground().Window,
+            "input.pointer.control" when arguments.TryGetProperty("action", out JsonElement act)
+                && act.ValueKind == JsonValueKind.String && act.GetString() == "click" => PointerRoot?.Invoke() ?? 0,
+            _ => 0,
+        };
+
+    /// <summary>SEG1: the error of an input refused because it would press an unnamed button of BAXY's close's dialog.</summary>
+    internal const string UnnamedDialogPressError = "dialog_press_unnamed";
+
+    private static ExternalCapabilityReceipt UnnamedDialogPressReceipt(string operation) =>
+        !Infrastructure.ModelAids.On(Infrastructure.ModelAids.LabelReachNext)
+            ? ExternalJson.FailureBeforeEffect(operation, UnnamedDialogPressError)
+            : new ExternalCapabilityReceipt(operation, false, false, ExternalJson.Create(writer =>
+            {
+                writer.WriteStartObject();
+                // SEG2 (RVS1 A-4): only what is true of every input refused here; which button it would press is not
+                // known (a text may press none, an Enter's «onto» was named by the model, not by the person). SEG3: and
+                // true of a dialog that came after BAXY's click as of a close's (no «answered the close»).
+                writer.WriteString("next", "nothing was sent: this would land on the application's dialog that waits for "
+                    + "the person's answer, where a button is pressed only by its label, with "
+                    + $"{Baxy.Kernel.Operations.WireNames.Of("input.visible.click")}");
+                writer.WriteEndObject();
+            }), UnnamedDialogPressError);
 
     // Pure: K-2's undeclared press (RiskPolicy.PressesUndeclared) of Enter, which sends what a field holds.
     private static bool UndeclaredEnter(string operation, JsonElement arguments) =>
@@ -226,6 +317,7 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
         _fieldTouched = false;
         _onRenderSurface = false;
         _typingPace = 0;
+        _keysSent = null;
         try
         {
             // Ajuste c3 (E017): an Enter that confirms a common file dialog is judged on the dialog, as its button's click.
@@ -235,6 +327,8 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
             ViewedIndex? seenIndex = operation == "input.text.type" && _fields is not null && IndexOf(arguments) is int at
                 ? _fields.ViewedAt(at)
                 : null;
+            if (await UnnamedDialogPressAsync(operation, arguments, cancellationToken).ConfigureAwait(false) is { } refused)
+                return refused;
             ExternalCapabilityReceipt receipt = WindowsVisibleControlAdapter.WithSeenIndex(
                 await InvokeActAsync(operation, arguments, cancellationToken).ConfigureAwait(false), seenIndex);
             if (fileDialog is not null && (receipt.Verified || receipt.EffectObserved))
@@ -256,6 +350,11 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
                 receipt = WindowsVisibleControlAdapter.WithAfter(receipt, _keyImageUnread
                     ? WindowsVisibleControlAdapter.ListedSame(after)
                     : WindowsVisibleControlAdapter.ListedSameWhenSurfaceChanged(receipt.Result, after));
+            // TECLA1: a dialog the key's window answered with, waiting for a decision, is kept and told as after a click
+            // (SEG3); none when the key confirmed a common file dialog, which is judged on its own.
+            if (operation == "input.key.press" && fileDialog is null && _fields is not null && _keysSent is { } sent)
+                receipt = await _fields.WithProvokedDialogAsync(receipt, sent.Window, sent.ReadUntil, [sent.Before])
+                    .ConfigureAwait(false);
             // A failure after the field was written and erased (uso-108, review 3) never says nothing happened.
             if (_fieldTouched && !receipt.Verified && !receipt.EffectMayHaveOccurred)
                 receipt = receipt with { EffectMayHaveOccurred = true };
@@ -361,7 +460,7 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
         };
         if (!File.Exists(script))
             return ExternalJson.Failure(operation, "desktop_interaction_script_missing");
-        var command = new List<string> { "-NoProfile", "-NonInteractive", "-STA", "-File", script };
+        var command = new List<string>(PowerShellScriptWorker.Flags) { "-File", script };
         // The folder script's parameters by position (Folder, Subdirectory), as the worker's runspace takes them.
         var positional = new List<string>();
         try
@@ -508,7 +607,7 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
                                 writer.WriteEndObject();
                             }
 
-                            WriteSelectAllNext(writer, read, sentTo?.Title, front.Window);
+                            WriteSelectAllNext(writer, read, sentTo is not null, front.Window);
                             writer.WriteEndObject();
                         }),
                     };
@@ -518,7 +617,6 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
                 // not: the person sees it, and this call selected nothing.
                 if (root.TryGetProperty("dialogOpened", out JsonElement dialog) && dialog.ValueKind == JsonValueKind.Object)
                 {
-                    string title = dialog.TryGetProperty("title", out JsonElement titled) ? titled.GetString() ?? string.Empty : string.Empty;
                     bool closed = dialog.TryGetProperty("closed", out JsonElement shut) && shut.ValueKind == JsonValueKind.True;
                     return effectBoundary.Failure(operation, error, effect) with
                     {
@@ -527,8 +625,9 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
                             writer.WriteStartObject();
                             writer.WritePropertyName("dialogOpened");
                             dialog.WriteTo(writer);
+                            // WIN6 (B1-bis of RVQ24): the dialog by dialogOpened, never by its title.
                             writer.WriteString("next", $"this call selected nothing: the window took Ctrl+A as another command and "
-                                + $"opened «{title}», {(closed ? "which was closed again" : "which is still open")}");
+                                + $"opened the dialog in dialogOpened, {(closed ? "which was closed again" : "which is still open")}");
                             writer.WriteEndObject();
                         }),
                     };
@@ -545,7 +644,7 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
             if (operation == "clipboard.paste")
             {
                 PasteRead read = await PasteReadsBackAsync(pasteMark, root, cancellationToken).ConfigureAwait(false);
-                JsonElement pasted = AsDelivered(root, PastedInto(root), read);
+                JsonElement pasted = AsDelivered(root, PastedInto(root), read, windowNamed: NamedWindow(arguments) != 0);
                 return read.Found == false
                     ? new ExternalCapabilityReceipt(operation, effect, false, pasted, PasteNotReadBack)
                     {
@@ -745,7 +844,9 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
             return ExternalJson.FailureBeforeEffect(operation, "desktop_interaction_argument_invalid");
         // A replaced value needs the field it replaces: the window's own focus may be a document.
         if (replace && index is null && !block)
-            return ExternalJson.FailureBeforeEffect(operation, "input_field_not_replaceable");
+            return Told(ExternalJson.FailureBeforeEffect(operation, "input_field_not_replaceable"),
+                "nothing was typed: replace changes a field's whole value, and needs that field: its index from a look at the "
+                + "window. Without replace the text goes where the caret is, added to what is there");
         // Review of combos-galerias (finding 1): an entry of a list is chosen only in that list, by pattern, never typed;
         // without its box (or without the field reader) nothing is sent.
         if (entry && (index is null || window == 0 || _delivery is null || _fields is null))
@@ -836,7 +937,10 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
         // Replacing a value needs the field itself (its value or its edit control): the keyboard would add the text
         // to what is there, or select a whole document with Ctrl+A. Nothing is sent.
         if (replace && !_replacedByKeyboard)
-            return ExternalJson.FailureBeforeEffect(operation, "input_field_not_replaceable");
+            return Told(ExternalJson.FailureBeforeEffect(operation, "input_field_not_replaceable"),
+                "nothing was typed: this field did not take a new whole value (neither its value nor an edit control of it "
+                + "took one), and keys would add the text to what it holds. replacing = the part to change changes that part "
+                + "alone, where the field's text can be read");
 
         // Row A10: from here on the text goes by the keyboard, which has a pace (messages and values have none, and went
         // above). A text past the budget would stop half typed in the person's window: nothing is sent, and the receipt
@@ -888,14 +992,19 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
             if (typing && _focusFirst is { } focusField && !await FocusedAsync(window, focusField, cancellationToken).ConfigureAwait(false))
             {
                 _ = burst.Restore();
-                return ExternalJson.FailureAfterEffect(operation, "input_field_not_focused");
+                return Told(ExternalJson.FailureAfterEffect(operation, "input_field_not_focused"),
+                    $"nothing was typed: the field at index {index} of window {window} did not take the keyboard's focus when "
+                    + "it was asked to, so no key went to wherever the focus is. A click on that field (input_visible_click with "
+                    + "its index) gives it the focus as a person's click does");
             }
 
             // The whole text selected and read back (the worker's «focusselect»), or nothing is typed over part of it.
             if (typing && _selectWhole && !await _fields!.SelectFocusedTextAsync(window, cancellationToken).ConfigureAwait(false))
             {
                 _ = burst.Restore();
-                return ExternalJson.FailureAfterEffect(operation, "input_field_not_replaceable");
+                return Told(ExternalJson.FailureAfterEffect(operation, "input_field_not_replaceable"),
+                    $"nothing was typed: the whole text of the field at index {index} of window {window} could not be selected "
+                    + "and read back, so keys would not have replaced it; the field may hold the keyboard's focus now");
             }
 
             // Encargo 36 (banco uso-b4c4, R11, R12, R13, S08): a window drawn by WPF or Chromium has one Win32 control, so
@@ -1022,7 +1131,12 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
         VisibleControlSurface.CapturedWindow? imageBefore = plainKey && !behind
             ? await KeySurface!.BeforeAsync(before.Window, cancellationToken).ConfigureAwait(false)
             : null;
+        // SEG4 (RVS3 A-2): a dialog already over the window did not answer this key.
+        nint modalBefore = _fields?.ModalOverNow(before.Window) ?? 0;
         long pressedAt = Environment.TickCount64;
+        _keysSent = (before.Window, MayAnswerWithADialog(key, chord)
+            ? pressedAt + WindowsVisibleControlAdapter.ProvokedDialogWaitMs
+            : 0, modalBefore);
         effectBoundary.Cross(cancellationToken);
         uint expected = typing ? (uint)text.Length * 2 : (uint)chord.Length * 2;
         // The person touched the keyboard or the mouse between the pause and the first key: nothing goes.
@@ -1161,7 +1275,10 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
             {
                 // Ronda final 17 (regla 3): the focus was asked of the window: it may have moved, an effect either way.
                 if (!await FocusedAsync(window, field, cancellationToken).ConfigureAwait(false))
-                    return ExternalJson.FailureAfterEffect(operation, "input_field_not_focused");
+                    return Told(ExternalJson.FailureAfterEffect(operation, "input_field_not_focused"),
+                        $"the key was not pressed: the field the last text of window {window} was written into did not take "
+                        + "the keyboard's focus back, so the key would have gone elsewhere. A click on that field "
+                        + "(input_visible_click) gives it the focus as a person's click does");
                 if (!_keyboard.Holds(window))
                     return ExternalJson.FailureAfterEffect(operation, "input_window_changed");
                 focusAt = field;
@@ -1355,7 +1472,7 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
                 if (copiedFrom is { } read)
                 {
                     WriteCopiedFrom(writer, read);
-                    WriteSelectAllNext(writer, read, before.Title, before.Window);
+                    WriteSelectAllNext(writer, read, true, before.Window);
                 }
                 // FT/proveedores goal (review of receipts): how much of the text went in (each character is a key down
                 // and up), so a retry does not type its beginning twice.
@@ -1454,7 +1571,7 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
                     writer.WriteBoolean("closed", aftermath.BrowserClosed);
                     writer.WriteEndObject();
                     writer.WriteNumber("selectedCharacters", selection);
-                    writer.WriteString("next", ShortcutTookAsBrowser(browser, aftermath.BrowserClosed, selection));
+                    writer.WriteString("next", ShortcutTookAsBrowser(aftermath.BrowserClosed, selection));
                     writer.WriteEndObject();
                 }),
             };
@@ -1482,7 +1599,7 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
                     writer.WriteStartObject();
                     WriteSentTo(writer, before, sentToProcess);
                     WriteDialogOpened(writer, opened, aftermath.DialogClosed);
-                    writer.WriteString("next", ShortcutTookAsAnother(opened, aftermath.DialogClosed));
+                    writer.WriteString("next", ShortcutTookAsAnother(aftermath.DialogClosed));
                     writer.WriteEndObject();
                 }),
             };
@@ -1607,7 +1724,7 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
                 writer.WriteBoolean("otherTextInField", marked.Expected > text.Length);
             string? typedInto = typing && (window == 0 || openedApplication)
                 && Infrastructure.ModelAids.On(Infrastructure.ModelAids.TypedTargetNext)
-                    ? TypedInto(before.Title, sentToProcess, window == 0, readBack)
+                    ? TypedInto(sentToProcess, window == 0, readBack)
                     : null;
             if (console)
                 writer.WriteBoolean("commandRun", false);
@@ -1635,6 +1752,13 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
             : new ExternalCapabilityReceipt(operation, effect, false, result, unread) { EffectMayHaveOccurred = true };
     }
 
+    // TECLA1: the keys a window may answer with a dialog that waits for a decision, given the click's time from their press
+    // (SEG3): a shortcut (Ctrl+W closes, Ctrl+O or Ctrl+S may ask first; it was already watched up to ShortcutWaitMs), Enter
+    // and space (they press the focused button, its «Cerrar»), Escape (it closes what is in front) and Delete (a window may
+    // ask before it deletes). Any other key moves or edits inside the window: its window is read once, with no pause.
+    private static bool MayAnswerWithADialog(string? key, IReadOnlyList<ushort> chord) =>
+        Shortcut(chord) || key is "enter" or "space" or "escape" or "delete";
+
     // Ajuste c3 (E017): Ctrl or Alt held with another key, a shortcut (Alt+Tab is one too: its change is the front).
     internal static bool Shortcut(IReadOnlyList<ushort> chord) =>
         chord.Count > 1 && chord.Any(static key => key is 0x11 or 0x12);
@@ -1661,9 +1785,10 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
     private static bool OpensNoWindow(string? key) =>
         key is "ctrl_a" or "ctrl_end" or "ctrl_home" or "ctrl_l" or "ctrl_t" or "ctrl_v" or "ctrl_z";
 
-    private static string ShortcutTookAsAnother(string title, bool closed) =>
-        $"this key did not do what it is for here: the window took it as another command and opened «{title}», "
-        + $"{(closed ? "which was closed again" : "which is still open")}; its menus show their own shortcuts in a look "
+    // WIN6 (B1-bis of RVQ24): the dialog by dialogOpened, never by its title, which the application or the document sets.
+    private static string ShortcutTookAsAnother(bool closed) =>
+        "this key did not do what it is for here: the window took it as another command and opened the dialog in "
+        + $"dialogOpened, {(closed ? "which was closed again" : "which is still open")}; its menus show their own shortcuts in a look "
         + "while open ([atajo …]), and a menu entry is pressed by its label (input_visible_click)";
 
     private static void WriteDialogOpened(Utf8JsonWriter writer, string title, bool closed)
@@ -1692,9 +1817,9 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
         + "goes into the person's own text. To find a word in this window, read its text with a look with includeText "
         + "(input_visible_controls) and say where the word is";
 
-    private static string ShortcutTookAsBrowser(string title, bool closed, int selected) =>
-        "this key did not do what it is for here: it opened a browser ("
-        + (title.Length > 0 ? $"«{title}», " : "")
+    // WIN6 (B1-bis of RVQ24): the page by browserOpened, never by its title, which the page sets.
+    private static string ShortcutTookAsBrowser(bool closed, int selected) =>
+        "this key did not do what it is for here: it opened a browser (in browserOpened, "
         + (closed ? "which was closed again" : "which is still open") + "). Tell the person that "
         + (selected > 0 ? $"their {selected} selected characters" : "the word at the caret")
         + " may have gone out to the web in its address, and that closing it does not take that back";
@@ -1881,14 +2006,15 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
     // Renew al máximo (w5, F004): with sentTo «Calculadora» the reply still spoke of the Notepad the person named («no
     // pude comprobar que escribiste hola en el Bloc de notas») and of a focus change never tried. The same fact as a
     // sentence: the one window the text went into, and that nothing was opened or brought up for it.
-    internal static string TypedInto(string title, string process, bool front, bool readBack)
+    // WIN6 (B1-bis of RVQ24): by its program and by sentTo, never by its title, which any page or document sets: the
+    // title stays in sentTo.
+    internal static string TypedInto(string process, bool front, bool readBack)
     {
-        string named = string.IsNullOrWhiteSpace(title) ? process : $"{title} ({process})";
         string where = front
-            ? $"the text went by the keyboard into the window in front, of {named}; no other application received it, "
-              + "and no application was opened or brought to the front for it"
-            : $"the text went by the keyboard into the window of {named}, the application just opened; no other "
-              + "application received it";
+            ? $"the text went by the keyboard into the window in front (in sentTo), of {process}; no other application "
+              + "received it, and no application was opened or brought to the front for it"
+            : $"the text went by the keyboard into the window of {process} (in sentTo), the application just opened; no "
+              + "other application received it";
         where = readBack ? where : where + "; it was not read back there";
         // Holdout v5 (V5E066): the one look that gives another application's open window its number, and the text
         // typed again with it (never app_open, which may open a second window of it).
@@ -2233,7 +2359,8 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
     // selection exists, the key chord is sent directly to the terminal». Measured with held-out phrases (7 × 5 seeds, with
     // the cwd of ShellCommandAdapter read in the home folder): 15/34 with the route, 20/35 with this said as a fact, 25/35
     // with the call first; the model filled in both values every time.
-    private void WriteSelectAllNext(Utf8JsonWriter writer, CopiedFrom read, string? window, nint from)
+    // WIN6 (B1-bis of RVQ24): the window by sentTo (sentToWritten), never by its title, which any page or document sets.
+    private void WriteSelectAllNext(Utf8JsonWriter writer, CopiedFrom read, bool sentToWritten, nint from)
     {
         if (read.SelectionLength != 0 || read.TextLength is not > 0)
             return;
@@ -2248,7 +2375,7 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
 
         string characters = (read.TextBounded ? "at least " : "all ")
             + read.TextLength.Value.ToString(System.Globalization.CultureInfo.InvariantCulture) + " characters of the text"
-            + (string.IsNullOrWhiteSpace(window) ? string.Empty : " in " + window);
+            + (sentToWritten ? " in the window in sentTo" : string.Empty);
         writer.WriteString("next", $"if the person asked for all of its text: {WireNames.Call("input.select.all", new())} and then "
             + $"{WireNames.Call("clipboard.copy", new())} copy {characters}; this call copied nothing: nothing was selected");
     }
@@ -2393,7 +2520,7 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
         if (index is int position)
         {
             if (_fields is null || !SeenField(position, out nint viewed, out string controlId) || viewed != window)
-                return ExternalJson.FailureBeforeEffect(operation, "visible_control_identity_stale");
+                return Stale(operation, position, window, "typed");
             // Ajuste c3 (smoke of 31-10, live on the notebook): «sv1.txt» set by UI Automation's SetValue into a «Guardar
             // como» name field read back as set, and the dialog saved under its old name; the same field written by its
             // edit control's messages is the name it saves. A viewed field that is a Win32 edit control (or an editable
@@ -2403,7 +2530,7 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
             if (NativeControl(controlId, window) is var own and not 0 && delivery.Messages.EditOf(own) is var edit and not 0)
             {
                 if (replace && WindowsTextDelivery.IsMultiline(delivery.Messages.Style(edit)))
-                    return ExternalJson.FailureBeforeEffect(operation, "input_field_not_replaceable");
+                    return Told(ExternalJson.FailureBeforeEffect(operation, "input_field_not_replaceable"), WholeTextKept);
                 replace |= delivery.Messages.FileNameFieldOf(window) == edit;
                 FieldDelivery? written = await delivery.TypeAsync(identity, edit, text, cancellationToken, replace)
                     .ConfigureAwait(false);
@@ -2445,7 +2572,7 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
                         : null;
                 bool ok = root.TryGetProperty("ok", out JsonElement okValue) && okValue.ValueKind == JsonValueKind.True;
                 if (!ok && error is "visible_control_identity_stale" or "active_window_not_found")
-                    return ExternalJson.FailureBeforeEffect(operation, "visible_control_identity_stale");
+                    return Stale(operation, position, window, "typed");
                 // Ronda final 7: the lookup was cut short before anything was set: not found is not said.
                 if (!ok && error == "visible_lookup_timeout")
                     return ExternalJson.FailureBeforeEffect(operation, "visible_lookup_timeout");
@@ -2545,7 +2672,7 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
                 // A document is never replaced whole (goal v3 point 2): its text is the person's work.
                 if (replace && root.TryGetProperty("kind", out JsonElement fieldKind) && fieldKind.ValueKind == JsonValueKind.String
                     && fieldKind.GetString() == "Document")
-                    return ExternalJson.FailureBeforeEffect(operation, "input_field_not_replaceable");
+                    return Told(ExternalJson.FailureBeforeEffect(operation, "input_field_not_replaceable"), field == 0 ? DocumentUnread("typed") : WholeTextKept);
             }
         }
         else
@@ -2657,17 +2784,19 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
     {
         DesktopForeground frontBefore = _keyboard.Foreground();
         if (_delivery is not { } delivery)
-            return ExternalJson.FailureBeforeEffect(operation, "input_field_not_readable");
+            return Told(ExternalJson.FailureBeforeEffect(operation, "input_field_not_readable"), NoFieldRead);
         WindowIdentity identity = delivery.Messages.Identity(window != 0 ? window : frontBefore.Window);
         if (!identity.Alive)
             return window != 0
                 ? WindowNotFound(operation, window)
                 : ExternalJson.FailureBeforeEffect(operation, "input_window_not_found");
         nint field;
+        // OFI3 (revisión de ofi2, A4): a document the worker read, which is never replaced whole either.
+        bool document = false;
         if (index is int position)
         {
             if (_fields is null || !SeenField(position, out nint viewed, out string controlId) || viewed != window)
-                return ExternalJson.FailureBeforeEffect(operation, "visible_control_identity_stale");
+                return Stale(operation, position, window, "changed");
             // Only the field's description: no text is given to the worker, so nothing is written.
             using JsonDocument? answer = await _fields.FieldAsync(window, controlId, null, false, cancellationToken)
                 .ConfigureAwait(false);
@@ -2678,14 +2807,17 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
                 ? errorValue.GetString()
                 : null;
             if (!root.TryGetProperty("ok", out JsonElement ok) || ok.ValueKind != JsonValueKind.True)
-                return ExternalJson.FailureBeforeEffect(operation, error is "active_window_not_found" ? "visible_control_identity_stale"
-                    : error is { Length: > 0 } ? error : "field_no_receipt");
+                return error is "active_window_not_found" or "visible_control_identity_stale"
+                    ? Stale(operation, position, window, "changed")
+                    : ExternalJson.FailureBeforeEffect(operation, error is { Length: > 0 } ? error : "field_no_receipt");
             if (Flag(root, "readOnly", false) || Flag(root, "password", false) || !Flag(root, "enabled", true))
                 return ExternalJson.FailureBeforeEffect(operation, "input_field_not_writable");
             field = root.TryGetProperty("nativeHwnd", out JsonElement native) && native.ValueKind == JsonValueKind.Number
                 && native.TryGetInt64(out long hwnd) && hwnd > 0
                     ? (nint)hwnd
                     : 0;
+            document = root.TryGetProperty("kind", out JsonElement kind) && kind.ValueKind == JsonValueKind.String
+                && kind.GetString() == "Document";
         }
         else
         {
@@ -2694,7 +2826,7 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
 
         FieldDelivery? replaced = field == 0 ? null : delivery.Replace(identity, field, replacing, text);
         if (replaced is not { } done)
-            return ExternalJson.FailureBeforeEffect(operation, "input_field_not_readable");
+            return Told(ExternalJson.FailureBeforeEffect(operation, "input_field_not_readable"), document ? DocumentUnread("changed") : ReplacingUnread);
         if (done.Error is "input_text_replacing_not_found" or "input_text_replacing_ambiguous")
             return new ExternalCapabilityReceipt(operation, false, false, ExternalJson.Create(writer =>
             {
@@ -2712,6 +2844,43 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
         return FieldReceipt(operation, null, text, identity, frontBefore, done);
     }
 
+    // OFI2 (uso real 18-11: 11 refusals of fields in 7 turns, each a bare code): what a refusal of a field did not do and
+    // why, so the next call is not one more guess.
+    private static ExternalCapabilityReceipt Told(ExternalCapabilityReceipt receipt, string next) => receipt with
+    {
+        Result = ExternalJson.Create(writer =>
+        {
+            writer.WriteStartObject();
+            writer.WriteNumber("version", 1);
+            writer.WriteString("next", next);
+            writer.WriteEndObject();
+        }),
+    };
+
+    // An index that names no control of the last look at that window: nothing was typed, changed or chosen.
+    private static ExternalCapabilityReceipt Stale(string operation, int index, nint window, string what) => Told(
+        ExternalJson.FailureBeforeEffect(operation, "visible_control_identity_stale"),
+        $"nothing was {what}: index {index} is not a control of the last look at window {window} (a look at another window, "
+        + "or the window changed since). input_visible_controls of that window gives its controls now, and their indexes");
+
+    private const string WholeTextKept = "nothing was typed: a field of several lines or a document is never replaced whole "
+        + "(its text may be the person's work). replacing = the part to change changes that part alone; without replace the "
+        + "text goes where the caret is";
+
+    private const string ReplacingUnread = "nothing was changed: replacing changes a part of a field whose whole text its own "
+        + "edit control gives, and this field has none to read (an application that draws its own fields). Its whole value "
+        + "can be given with replace true and the field's index, where the field takes one";
+
+    // OFI3 (revisión de ofi2, A4): a document with no edit control to read sent replacing to replace and replace back to
+    // replacing, neither of which changes it. Said as it is, with no call that would not.
+    private static string DocumentUnread(string what) => $"nothing was {what}: this is a document with no edit control "
+        + "whose text can be read (an application that draws it itself), so replacing finds no part of it to change, and "
+        + "a document is never replaced whole (replace true is refused): neither changes this one";
+
+    // OFI3 (A5): no field was read at all (this adapter has no message channel), so nothing is said of the field.
+    private const string NoFieldRead = "nothing was changed: no field's text could be read here, so replacing had no text "
+        + "to find its part in";
+
     /// <summary>
     /// Review of combos-galerias (findings 1 and 2): a closed list's entry named by the goal, chosen in the list box the
     /// view named (the worker's «field» with «entry»: its entry of that name selected by pattern, the selection and the
@@ -2725,7 +2894,7 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
         if (!identity.Alive)
             return WindowNotFound(operation, window);
         if (!SeenField(index, out nint viewed, out string controlId) || viewed != window)
-            return ExternalJson.FailureBeforeEffect(operation, "visible_control_identity_stale");
+            return Stale(operation, index, window, "chosen");
         var effectBoundary = new ExternalEffectBoundary();
         JsonDocument? answer;
         try
@@ -2751,7 +2920,7 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
                 : null;
             bool ok = root.TryGetProperty("ok", out JsonElement okValue) && okValue.ValueKind == JsonValueKind.True;
             if (!ok && error is "visible_control_identity_stale" or "active_window_not_found")
-                return ExternalJson.FailureBeforeEffect(operation, "visible_control_identity_stale");
+                return Stale(operation, index, window, "chosen");
             if (!ok && error == "visible_lookup_timeout")
                 return ExternalJson.FailureBeforeEffect(operation, "visible_lookup_timeout");
             if (!ok && error == VisibleControlSurface.WindowNotResponding)
@@ -3056,7 +3225,8 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
             };
 
     internal static JsonElement AsDelivered(
-        JsonElement root, (string Title, string Process)? sentTo = null, PasteRead? read = null, string? under = null) =>
+        JsonElement root, (string Title, string Process)? sentTo = null, PasteRead? read = null, string? under = null,
+        bool windowNamed = false) =>
         ExternalJson.Create(writer =>
         {
             writer.WriteStartObject();
@@ -3095,10 +3265,15 @@ internal sealed partial class WindowsDesktopInteractionAdapter : IExternalOperat
                 // The reply named the app asked for even with sentTo there (PC, C18): the same fact as a sentence.
                 // INT36B (a11-H1-dp, a11-P1-dp: «Lo pegaste en lista.txt», 5-8 of 10 with the 1.5.3 pieces, the 1.5.2
                 // 0-1): the sentence said where it went and not who pasted it; the person was given BAXY's act. It
-                // says BAXY pasted it.
+                // says BAXY pasted it. WIN6 (B1-bis of RVQ24): by its program and by sentTo, never by its title, which any
+                // page or document sets. WIN6C (banco WIN6B: the window in sentTo, by its program alone, brought «se abrió
+                // automáticamente» 3 of 40): a paste with no window went to the one already in front, and says
+                // so; one to a named window (clipboard_paste_into's, maybe just opened for a new document) does not.
                 if (Infrastructure.ModelAids.On(Infrastructure.ModelAids.PasteTargetNext))
-                    writer.WriteString("next", $"BAXY pasted it into the window of {window.Title} ({window.Process}); "
-                        + "no other application received it");
+                    writer.WriteString("next", windowNamed
+                        ? $"BAXY pasted it into the window in sentTo, of {window.Process}; no other application received it"
+                        : $"BAXY pasted it into the window of {window.Process} that was already open in front (in sentTo); "
+                          + "this paste opened no application, and no other application received it");
             }
 
             writer.WriteEndObject();

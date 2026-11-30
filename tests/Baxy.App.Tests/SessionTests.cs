@@ -148,12 +148,16 @@ public sealed class SessionTests
             // the name is kept first and told to the view right after (FieldProductChannel): under load the disk could be
             // read between the two (APP1, full suite 10-11: 1 of 1185)
             bool told = await ViewModelHarness.UntilAsync(() => SessionsRevision(view) > revision);
+            // the open name of the turn gives the same label: wait for the ask that closes (the second) before reading
+            Assert.That(await fake.WaitSeenAsync("session.title", count: 2), Is.True);
             Assert.Multiple(() =>
             {
-                List<string> seen = [.. fake.Seen];
-                Assert.That(seen.IndexOf("session.title"), Is.GreaterThan(seen.IndexOf("session.new")),
+                // VISTA1: the model is also asked, while the conversation is open, the name it has so far (open: true); that
+                // ask goes before session.new, so it is the one that closes (open is not true) that must come after it (A4).
+                Assert.That(ClosingAskComesAfterNewSession(fake), Is.True,
                     "the person waited for the name before the new conversation opened");
-                Assert.That(Requests(fake, "session.title").Single()["conversation"], Is.InstanceOf<JsonArray>());
+                Assert.That(Requests(fake, "session.title").Single(static r => (bool?)r["open"] != true)["conversation"],
+                    Is.InstanceOf<JsonArray>());
                 Assert.That(told, Is.True, "the view was never told the name changed");
             });
         }
@@ -320,8 +324,8 @@ public sealed class SessionTests
             {
                 Assert.That(written, Is.True, "the turn waited in the App behind the conversation's name");
                 Assert.That(answered, Is.True, "the turn was not answered while the name was still asked");
-                Assert.That(seen.IndexOf("session.title"), Is.GreaterThan(seen.IndexOf("session.new")));
-                Assert.That(seen.LastIndexOf("turn.decide"), Is.GreaterThan(seen.IndexOf("session.title")));
+                Assert.That(ClosingAskComesAfterNewSession(fake), Is.True);
+                Assert.That(seen.LastIndexOf("turn.decide"), Is.GreaterThan(seen.LastIndexOf("session.title")));
                 Assert.That(viewModel.Messages.Select(static message => message.Body), Is.EqualTo(new[] { "sigo", "hola" }),
                     "the new conversation is not the turn and its answer");
                 Assert.That(store.Load(closing)?.Label, Is.EqualTo("hola"), "the conversation that closed lost its first words");
@@ -337,9 +341,16 @@ public sealed class SessionTests
     public async Task AConversationIsNamedOnlyByAModelOnThisPc(bool ollama)
     {
         using var fake = new FakeMind();
+        // A4 (RVL29): the turn's own open ask is answered «Nombre abierto» and the one that closes «Nombre de cierre», so the
+        // test tells them apart and no longer depends on the open ask not having gone out yet.
         fake.Script(new JsonObject
         {
-            ["reply"] = new JsonObject { ["session.title"] = new JsonObject { ["type"] = "session.titled", ["title"] = "Saludo inicial" } },
+            ["replies"] = new JsonObject
+            {
+                ["session.title"] = new JsonArray(
+                    new JsonObject { ["type"] = "session.titled", ["title"] = "Nombre abierto" },
+                    new JsonObject { ["type"] = "session.titled", ["title"] = "Nombre de cierre" }),
+            },
         });
         MainWindowViewModel viewModel = await ViewModelHarness.WithMindAsync();
         await using (viewModel)
@@ -348,19 +359,23 @@ public sealed class SessionTests
             ViewModelHarness.AcceptTurns(viewModel);
             var store = new FieldSessionStore(MemoryOperationProtector.ResolveDataRoot());
             string closing = await TalkAsync(view, viewModel, "hola");
+            // the turn on this PC is named while open; only then is the model switched, so what follows is the close alone
+            Assert.That(await ViewModelHarness.UntilAsync(() => store.Load(closing)?.Label == "Nombre abierto"), Is.True);
+            int asked = fake.Seen.Count(static s => s == "session.title");
             ThinksElsewhere(viewModel.ExternalModelState, local: ollama);
             try
             {
                 Assert.That((await view.SendAsync("POST", "/sessions/new")).Status, Is.EqualTo(200));
                 if (ollama)
                 {
-                    Assert.That(await ViewModelHarness.UntilAsync(() => store.Load(closing)?.Label == "Saludo inicial"), Is.True);
+                    Assert.That(await ViewModelHarness.UntilAsync(() => store.Load(closing)?.Label == "Nombre de cierre"), Is.True);
                 }
                 else
                 {
                     await Task.Delay(800);
-                    Assert.That(fake.Seen, Does.Not.Contain("session.title"), "the conversation went to the company to be named");
-                    Assert.That(store.Load(closing)?.Label, Is.EqualTo("hola"));
+                    Assert.That(fake.Seen.Count(static s => s == "session.title"), Is.EqualTo(asked),
+                        "the conversation went to the company to be named");
+                    Assert.That(store.Load(closing)?.Label, Is.EqualTo("Nombre abierto"));
                 }
             }
             finally
@@ -529,6 +544,19 @@ public sealed class SessionTests
         .Select(static e => (int?)e["sessions_revision"] ?? 0)
         .DefaultIfEmpty(0)
         .Last();
+
+    // A4 (RVL29): the first session.title that is not the open one (the conversation's name at its close) was read after the
+    // session.new that opened the next conversation, whatever open asks went before it.
+    private static bool ClosingAskComesAfterNewSession(FakeMind fake)
+    {
+        List<JsonObject> all =
+        [
+            .. File.ReadAllLines(Path.Combine(fake.Folder, "requests.jsonl")).Select(static line => (JsonObject)JsonNode.Parse(line)!),
+        ];
+        int opened = all.FindIndex(static r => (string?)r["type"] == "session.new");
+        int closing = all.FindIndex(static r => (string?)r["type"] == "session.title" && (bool?)r["open"] != true);
+        return opened >= 0 && closing > opened;
+    }
 
     private static List<JsonObject> Requests(FakeMind fake, string type) =>
     [

@@ -60,7 +60,7 @@ public sealed class PowerShellScriptWorkerTests
     }
 
     private static string[] Arguments(string script, string title, string mode, int deadline = 900) =>
-        ["-NoProfile", "-NonInteractive", "-STA", "-File", script, "-DeadlineMs", deadline.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        [.. PowerShellScriptWorker.Flags, "-File", script, "-DeadlineMs", deadline.ToString(System.Globalization.CultureInfo.InvariantCulture),
             Convert.ToBase64String(Encoding.UTF8.GetBytes(title)), mode];
 
     private static string LastLine(ExternalProcessResult result) =>
@@ -294,7 +294,7 @@ public sealed class PowerShellScriptWorkerTests
     {
         string script = Script("switches.ps1", Switches);
         using var worker = new PowerShellScriptWorker(script);
-        string[] arguments = ["-NoProfile", "-NonInteractive", "-STA", "-File", script, .. named];
+        string[] arguments = [.. PowerShellScriptWorker.Flags, "-File", script, .. named];
 
         string? request = worker.ToRequest("powershell.exe", arguments);
         ExternalProcessResult inWorker = await worker.RunAsync("powershell.exe", arguments, TimeSpan.FromSeconds(60), CancellationToken.None);
@@ -328,7 +328,7 @@ public sealed class PowerShellScriptWorkerTests
         {
             Assert.That(runner, Is.InstanceOf<PowerShellScriptWorker>());
             Assert.That(((PowerShellScriptWorker)runner).ToRequest(
-                "powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-File", script, "-CopySelection"]), Is.Not.Null);
+                "powershell.exe", [.. PowerShellScriptWorker.Flags, "-File", script, "-CopySelection"]), Is.Not.Null);
         });
     }
 
@@ -343,6 +343,42 @@ public sealed class PowerShellScriptWorkerTests
         worker.Dispose();
 
         Assert.That(SpinWait.SpinUntil(() => Exited(pid), 5000), Is.True);
+    }
+
+    // MED3 (grupo 19: media.play.* failed 6 of 6 with spotify_uia_process_failed on one PC and BAXY went around it by
+    // keys): a PC left with Windows' execution policy (Restricted on a client; RemoteSigned with a file marked as
+    // downloaded) refuses to run the helper's .ps1, so the run wrote nothing. The worker and the one-shot run carry the
+    // process-scoped Bypass the other helpers carry (UiaWorkerHost); nothing of the machine's policy changes. The script
+    // is marked as downloaded (Zone.Identifier, zone 3) and the test's own PSExecutionPolicyPreference is taken away, so
+    // the machine's policy is the one a product run meets. Fails before: the run answered nothing and exit 1.
+    [Test]
+    public async Task TheHelperScriptRunsWhateverThePolicyOfTheMachine()
+    {
+        string script = Script("probe.ps1", Probe);
+        File.WriteAllText(script + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n");
+        string? inherited = Environment.GetEnvironmentVariable("PSExecutionPolicyPreference");
+        Environment.SetEnvironmentVariable("PSExecutionPolicyPreference", null);
+        try
+        {
+            using var worker = new PowerShellScriptWorker(script);
+            ExternalProcessResult inWorker = await worker.RunAsync("powershell.exe", Arguments(script, "seguro", "exact"),
+                TimeSpan.FromSeconds(60), CancellationToken.None);
+            ExternalProcessResult alone = await new ExternalProcessRunner().RunAsync("powershell.exe",
+                Arguments(script, "seguro", "exact"), TimeSpan.FromSeconds(60), CancellationToken.None);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(worker.Starts, Is.EqualTo(1), "the run goes to the worker");
+                Assert.That(inWorker.ExitCode, Is.Zero);
+                Assert.That(LastLine(inWorker), Does.Contain("\"title\":\"seguro\""));
+                Assert.That(alone.ExitCode, Is.Zero);
+                Assert.That(LastLine(alone), Does.Contain("\"title\":\"seguro\""));
+            });
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("PSExecutionPolicyPreference", inherited);
+        }
     }
 
     private static bool Exited(int pid)

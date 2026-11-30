@@ -691,6 +691,10 @@ public sealed class ComputerUseChainTests
 
         public ValueTask<JsonDocument?> SendAsync(string commandJson, TimeSpan timeout, CancellationToken cancellationToken)
         {
+            // SEG5 (RVS3 A-1): the read of a dialog drawn inside the window after a click or a key (innerdialogs) is
+            // answered as not read, out of the order: the answers in order are the look's and the click's.
+            if (commandJson.Contains("\"cmd\":\"innerdialogs\"", StringComparison.Ordinal))
+                return ValueTask.FromResult<JsonDocument?>(JsonDocument.Parse("{\"ok\":false}"));
             Commands.Add(commandJson);
             return ValueTask.FromResult<JsonDocument?>(_answers.Count == 0 ? null : JsonDocument.Parse(_answers.Dequeue()));
         }

@@ -935,10 +935,25 @@ public sealed class ExternalModelTests
         });
     }
 
+    // RVT6 X2 (ext1): the badge said «sale de este PC hacia esa empresa» of «Otra» at an address of this very PC. Where the
+    // model answers is read from the address, as the key is (NeedsKey), not from the provider's name.
+    [TestCase("local", "", true)]
+    [TestCase("compatible", "http://127.0.0.1:1234/v1", true)]
+    [TestCase("compatible", "http://localhost:8080", true)]
+    [TestCase("compatible", "http://[::1]:5000/v1", true)]
+    [TestCase("compatible", "https://ejemplo.invalid/v1", false)]
+    [TestCase("compatible", "http://192.168.1.20:1234/v1", false)]
+    [TestCase("compatible", "", false)]
+    [TestCase("anthropic", "", false)]
+    [TestCase("openai", "http://127.0.0.1:1234/v1", false)]
+    public void WhereTheModelAnswersIsReadFromItsAddress(string provider, string url, bool onThisPc) =>
+        Assert.That(ExternalModel.AnswersOnThisPc(provider, url), Is.EqualTo(onThisPc));
+
     // The real translator, with a key no API would take: nothing here reaches a company.
     [TestCase("anthropic", "claude-opus-5-5", null)]
     [TestCase("google", "un-modelo", null)]
     [TestCase("compatible", "un-modelo", "https://ejemplo.invalid/v1")]
+    [TestCase("compatible", "un-modelo", "http://127.0.0.1:9/v1")]
     [TestCase("local", "un-modelo", null)]
     public async Task TheAppStartsTheTranslatorPointsTheMindAtItAndLeavesNothingBehind(string provider, string name, string? url)
     {
@@ -973,6 +988,9 @@ public sealed class ExternalModelTests
             port = int.Parse(Environment.GetEnvironmentVariable("BAXY_MIND_LLAMA_REMOTE")!, System.Globalization.CultureInfo.InvariantCulture);
             Assert.That(Environment.GetEnvironmentVariable("BAXY_MIND_LLAMA_REMOTE"), Is.EqualTo(Environment.GetEnvironmentVariable("BAXY_MIND_LLAMA_PORT")));
             Assert.That((bool?)model.Json()["activeLocal"], Is.EqualTo(provider == "local"));
+            // RVT6 X2: where the model that answers is, by the address the translator was given and not by the provider's name:
+            // «Otra» at an address of this PC sends nothing to any company, and the view must not say it does.
+            Assert.That((bool?)model.Json()["activeOnThisPc"], Is.EqualTo(provider == "local" || url == "http://127.0.0.1:9/v1"));
             // MODX1: the mind is told which model it thinks with.
             Assert.That(Environment.GetEnvironmentVariable(ExternalModel.MindModelVariable), Is.EqualTo($"{name}|{(provider == "local" ? "ollama" : "api")}"));
             using var http = new HttpClient();

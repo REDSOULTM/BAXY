@@ -51,7 +51,8 @@ class _Vad:
         pass
 
     def marks(self, block, settle: bool = False) -> np.ndarray:
-        return np.ones(len(block), bool)
+        self.first = np.ones(len(block), bool)  # Vad.first: the same at SPEECH_FIRST_P
+        return self.first
 
 
 def _hearing(monkeypatch: pytest.MonkeyPatch, written: list[dict]) -> tuple[Voice, _Recognizer]:
@@ -191,7 +192,7 @@ def test_a_repeated_wake_request_gets_its_live_caption_again(monkeypatch: pytest
     listening = Voice(written.append)
     assert listening.start("wake")
     _blocks(listening, 0.1, 15)   # «Baxy» at 0.1 s and the request: its caption
-    _blocks(listening, 0.0, 15)   # 0.9 s of silence ends it
+    _blocks(listening, 0.0, 15)   # 1.5 s of silence ends it
     _blocks(listening, 0.1, 25)   # «Baxy» at 4.0 s, the same request again
     _wait_for(lambda: len(_partials(written)) >= 2)
     assert _partials(written) == ["abre Steam", "abre Steam"]

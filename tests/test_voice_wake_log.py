@@ -47,7 +47,8 @@ class _Vad:
         pass
 
     def marks(self, block, settle: bool = False) -> np.ndarray:
-        return np.ones(len(block), bool)
+        self.first = np.ones(len(block), bool)  # Vad.first: the same at SPEECH_FIRST_P
+        return self.first
 
 
 @dataclass
@@ -57,7 +58,8 @@ class _Hit:
 
 
 class _Detector:
-    """Fires at each (time, probability) of ``fires``; with its trace on, scores a frame every 40 ms as ``score``."""
+    """Fires at each (time, probability) of ``fires``; with its trace on, scores a frame every 40 ms as ``score``. Those
+    times are the microphone's: its own begin with the quiet room StaggeredWake gives it first (WAKE_PRIME_S)."""
 
     shift = 128
 
@@ -72,10 +74,11 @@ class _Detector:
     def accept(self, block: np.ndarray) -> list[_Hit]:
         before, self.samples = self.samples / RATE, self.samples + len(block)
         after = self.samples / RATE
+        lead = voice.wake_primer_s(self.shift)
         if self.trace is not None:
             for k in range(int(round(before / 0.04)) + 1, int(round(after / 0.04)) + 1):
-                self.trace.append((k * 0.04, self.score(k * 0.04)))
-        return [_Hit(t, p) for t, p in self.fires if before < t <= after]
+                self.trace.append((k * 0.04, self.score(k * 0.04 - lead)))
+        return [_Hit(t + lead, p) for t, p in self.fires if before < t + lead <= after]
 
 
 def _listening(monkeypatch: pytest.MonkeyPatch, detector: _Detector) -> Voice:

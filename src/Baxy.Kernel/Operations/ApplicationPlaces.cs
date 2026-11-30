@@ -171,6 +171,16 @@ public static class ApplicationPlaces
                 && string.Equals(declared.GameCatalog, catalog, StringComparison.Ordinal));
 
     /// <summary>
+    /// NTN2 (Notion H-051, H-052, H-053): the application the data name as the launcher of the game store
+    /// <paramref name="store"/> («store»), by the name the data give it; null when none does.
+    /// </summary>
+    public static string? ApplicationOfStore(string? store) =>
+        store is null ? null : Named.Value
+            .Select(entry => entry.Name)
+            .FirstOrDefault(name => Loaded.Value.TryGetValue(Fold(name), out Application? declared)
+                && string.Equals(declared.Store, store, StringComparison.Ordinal));
+
+    /// <summary>
     /// The act <paramref name="act"/> of the application whose data name the game catalog <paramref name="catalog"/>
     /// («gameCatalog»), for the game <paramref name="game"/> (its catalog number): its address and the names of the
     /// control of the application's own dialog that confirms it. Null when the data declare no such act or the game is no
@@ -190,6 +200,51 @@ public static class ApplicationPlaces
         }
 
         return template with { Address = template.Address.Replace("{game}", game, StringComparison.Ordinal) };
+    }
+
+    /// <summary>
+    /// APP2 (grupo 9): the game an address starts, read back from the data: the catalog whose application declares an act
+    /// <paramref name="act"/> with an address of that shape, and the game's catalog number in its slot. A Start entry
+    /// made by a game store is such an address (its «launch»), not a program. Null when no declared act has that shape.
+    /// </summary>
+    public static (string Catalog, string Game)? GameOfAddress(string? address, string act) =>
+        GameOfAddress(Loaded.Value, address, act);
+
+    internal static (string Catalog, string Game)? GameOfAddress(
+        IReadOnlyDictionary<string, Application> applications, string? address, string act)
+    {
+        if (string.IsNullOrWhiteSpace(address))
+        {
+            return null;
+        }
+
+        string given = address.Trim();
+        foreach (Application declared in applications.Values)
+        {
+            if (declared.GameCatalog is not { } catalog || !declared.Acts.TryGetValue(act, out GameAct? template))
+            {
+                continue;
+            }
+
+            int slot = template.Address.IndexOf("{game}", StringComparison.Ordinal);
+            if (slot < 0)
+            {
+                continue;
+            }
+
+            string before = template.Address[..slot];
+            string after = template.Address[(slot + "{game}".Length)..];
+            if (given.Length > before.Length + after.Length
+                && given.StartsWith(before, StringComparison.OrdinalIgnoreCase)
+                && given.EndsWith(after, StringComparison.OrdinalIgnoreCase)
+                && given[before.Length..^after.Length] is { Length: <= GameMaximumDigits } game
+                && game.All(char.IsAsciiDigit))
+            {
+                return (catalog, game);
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -314,6 +369,9 @@ public static class ApplicationPlaces
 
         /// <summary>The read its data declare (<see cref="ReadOf"/>).</summary>
         internal ApplicationRead? Read { get; init; }
+
+        /// <summary>The game store it is the launcher of (<see cref="ApplicationOfStore"/>).</summary>
+        internal string? Store { get; init; }
     }
 
     /// <summary>
@@ -384,6 +442,7 @@ public static class ApplicationPlaces
                 Shows = shows,
                 Web = web,
                 Read = entry.Value.TryGetProperty("read", out JsonElement read) ? ReadRead(entry.Name, read) : null,
+                Store = entry.Value.TryGetProperty("store", out JsonElement store) ? store.GetString() : null,
             };
             foreach (string name in (string[])[entry.Name, .. ReadNames(entry)])
             {

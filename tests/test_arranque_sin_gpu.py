@@ -34,6 +34,12 @@ def _read(pace: float, batches: int, cache: int = 0, batch: int = 2048) -> None:
         watch(_chunk(cache + batch * step, batch * step / pace, cache))
 
 
+def _within_pace(left: int | None, paced: float) -> bool:
+    # ARR2 (P6): what is told is at least the read's own pace, and no more than the least growth measured with this GGUF
+    # adds to it over the prompt (llm_server.TOLD_GROWTH_FLOOR): every token's attention reads the cache.
+    return left is not None and paced * 0.98 <= left <= paced * (1 + llm_server.TOLD_GROWTH_FLOOR * TOTAL)
+
+
 def test_a_read_that_will_not_fit_the_ceiling_says_it_with_its_figures():
     with pytest.raises(ReadTooSlow) as raised:
         _read(pace=20.0, batches=8)
@@ -144,7 +150,7 @@ def test_what_is_left_of_a_read_is_told_while_it_reads():
         watch(_chunk(4096 * step, 100.0 * step))
     # VUL1: nothing is promised from one stretch or two (PREFIX_TOLD_STRETCHES, tests/test_plazo_arranque.py).
     assert told[:3] == [None, None, None]
-    assert told[3] == pytest.approx((TOTAL - 4096 * 3) / 41, rel=0.02)
+    assert _within_pace(told[3], (TOTAL - 4096 * 3) / 41)
 
 
 def test_a_stall_at_a_pace_that_does_not_fit_is_the_slow_read():
@@ -221,7 +227,7 @@ def test_the_read_tells_the_processor_and_what_is_left_through_the_warm_up(monke
     server._stream = stream
     server._read_device = read_device
     server.read_prefix({}, lambda _done, _total: told.append(server.prefix_left))
-    assert told[-1] == pytest.approx((TOTAL - 4096 * 3) / 41, rel=0.02)
+    assert _within_pace(told[-1], (TOTAL - 4096 * 3) / 41)
     assert server.on_processor is True
 
 

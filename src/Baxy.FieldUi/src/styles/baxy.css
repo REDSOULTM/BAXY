@@ -358,6 +358,7 @@ html.lt .bxs.settings-panel{box-shadow:0 0 24px rgba(184,58,74,.14),0 20px 60px 
 .bxs-seg.locked button{cursor:not-allowed}
 /* a card's tag keeps to its words */
 .bx-pick-o .bx-tag{align-self:flex-start;margin-left:0}
+.bx-micfirst p{margin:0 0 4px;font-size:13px;line-height:1.5;color:var(--t-bone)}
 /* Settings → Model: a download's bar (DownloadBar), its percentage, speed and time left */
 .dl{margin:8px 0 4px;padding:10px 12px;border:1px solid var(--hair);border-radius:2px;background:rgba(var(--glass-rgb),.4)}
 .dl-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;font-size:11px;color:var(--t-bone)}

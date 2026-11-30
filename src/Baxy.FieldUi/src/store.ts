@@ -126,7 +126,7 @@ export function reduce(s: BaxyStore, ev: ServerEvent | { type: '_connected'; val
       return { ...s, cardSeen: s.cardSeen || (ev.value === 'thinking' && !!s.boot?.model && !!s.boot.cardProfile), hostState: ev.value, hostQuiet: ev.quiet ?? (ev.value === 'speaking' ? 'idle' : ev.value), live: ev.value === 'listening' ? s.live : '', running: ev.value === 'thinking' ? s.running : null,
         sub: ev.value === 'listening' ? null : s.sub };
     case 'agent':
-      return { ...s, agent: { built: ev.built, ready: ev.ready, failure: ev.failure ?? null, pendingConfirmation: !!ev.pendingConfirmation, waitingForMind: !!ev.waitingForMind, failureCause: ev.failureCause ?? null, failureWhy: ev.failureWhy ?? null, failureKind: ev.failureKind ?? null, failureMemory: ev.failureMemory ?? null, failureRead: ev.failureRead ?? null, failureCard: ev.failureCard ?? null, powered: ev.powered !== false } };
+      return { ...s, agent: { built: ev.built, ready: ev.ready, failure: ev.failure ?? null, pendingConfirmation: !!ev.pendingConfirmation, waitingForMind: !!ev.waitingForMind, engineLate: !!ev.engineLate, failureCause: ev.failureCause ?? null, failureWhy: ev.failureWhy ?? null, failureKind: ev.failureKind ?? null, failureMemory: ev.failureMemory ?? null, failureRead: ev.failureRead ?? null, failureCard: ev.failureCard ?? null, powered: ev.powered !== false } };
     case 'transcript':
       // a session opened or started: its internet log is its own calls' (Ajustes → Privacidad says «de esta sesión»)
       return { ...s, items: lastOf(ev.items), sub: null, mood: null, journey: null, netLog: netOf(ev.items) };
@@ -164,6 +164,7 @@ export function reduce(s: BaxyStore, ev: ServerEvent | { type: '_connected'; val
         voice: {
           available: ev.available, mode: ev.mode, speaking: ev.speaking, last_error: ev.last_error ?? null, waiting_memory: ev.waiting_memory ?? null,
           no_recognizer: ev.no_recognizer === true, no_wake: ev.no_wake === true, wake_problem: ev.wake_problem ?? null,
+          echo_off: ev.echo_off === true,
         },
         voiceErrorAt: failed ? Date.now() : s.voiceErrorAt,
         voiceDroppedAt: ev.last_error === 'voice_dropped_busy' && s.voice.last_error !== 'voice_dropped_busy'

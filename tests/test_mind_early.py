@@ -115,9 +115,10 @@ def test_a_used_early_decision_is_the_decision_the_request_would_make(tmp_path: 
 @pytest.mark.parametrize("how", ["cancelled", "expired", "request", "superseded"])
 def test_a_decision_put_back_leaves_the_mind_the_trace_and_the_slot_as_if_it_never_ran(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str) -> None:
-    control, plain = _mind(tmp_path / "control", _replies(_say("Listo, abro Spotify.")), monkeypatch)
+    # APPB18: a filler answer that asks («Listo, abro Spotify.» with no call of its turn is now a claim to check)
+    control, plain = _mind(tmp_path / "control", _replies(_say("¿Abro Spotify?")), monkeypatch)
     _before(control)
-    mind, server = _mind(tmp_path / "early", _replies(_say("Sí, Paint está abierto."), _say("Listo, abro Spotify.")),
+    mind, server = _mind(tmp_path / "early", _replies(_say("Sí, Paint está abierto."), _say("¿Abro Spotify?")),
                          monkeypatch)
     _before(mind)
     told: list = []
@@ -357,7 +358,8 @@ def test_the_wake_warm_and_the_early_decision_have_their_switches(monkeypatch: p
     monkeypatch.delenv("BAXY_RENEW_EARLY", raising=False)
     monkeypatch.delenv("BAXY_RENEW_WAKE_WARM", raising=False)
     assert early.early_silence() == early.EARLY_SILENCE_S and early.wake_warm() is True
-    for setting, expected in (("0", None), ("1", 0.2), ("0.35", 0.35), ("0.9", 0.2), ("x", 0.2)):
+    # a silence as long as the one that closes the request (END_SILENCE_S) leaves no room for it: the default
+    for setting, expected in (("0", None), ("1", 0.2), ("0.35", 0.35), (str(early.END_SILENCE_S), 0.2), ("x", 0.2)):
         monkeypatch.setenv("BAXY_RENEW_EARLY", setting)
         assert early.early_silence() == expected
     monkeypatch.setenv("BAXY_RENEW_WAKE_WARM", "0")

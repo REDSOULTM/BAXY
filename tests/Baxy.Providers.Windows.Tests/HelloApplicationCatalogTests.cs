@@ -65,7 +65,7 @@ public sealed class HelloApplicationCatalogTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(clock.Elapsed, Is.LessThan(CoreStartupBudget.HelloTimeout - TimeSpan.FromSeconds(2)));
+            Assert.That(clock.Elapsed, Is.LessThan(CoreStartupBudget.HelloLateAfter - TimeSpan.FromSeconds(2)));
             Assert.That(clock.Elapsed, Is.GreaterThanOrEqualTo(CoreStartupBudget.HelloCatalogWait - TimeSpan.FromSeconds(1)));
             Assert.That(hello.Verified, Is.False);
             Assert.That(hello.Entries, Is.Empty);

@@ -43,6 +43,11 @@
     <Compile Include="..\Baxy.Providers.Windows\SystemStatus\WindowsGpuVendors.cs" Link="Providers\WindowsGpuVendors.cs" />
     <Compile Include="..\Baxy.Providers.Windows\SystemStatus\BaxyRamNeed.cs" Link="Providers\BaxyRamNeed.cs" />
   </ItemGroup>
+  <!-- ARR2 (P1): the App's store of its runtime files' hashes, the same source: what the installer leaves is what the App reads. -->
+  <ItemGroup>
+    <Compile Include="..\Baxy.App\RuntimeFileHashCache.cs" Link="App\RuntimeFileHashCache.cs" />
+    <Compile Include="..\Baxy.Kernel\AtomicFileReplacement.cs" Link="Kernel\AtomicFileReplacement.cs" />
+  </ItemGroup>
   <!-- FIR1: the parts' hashes are used only after release.json's signature checks out, with the keys baxy-core trusts. -->
   <ItemGroup>
     <Compile Include="..\Baxy.Core\Operations\ReleaseSignature.cs" Link="Core\ReleaseSignature.cs" />

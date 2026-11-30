@@ -589,6 +589,34 @@ public sealed class MindRuntimeDiscoveryTests
         }
     }
 
+    // ARR2 (P1; VIVR1: the first start read the 5.5 GB of the runtime again, 148 s on a hard disk): the installer leaves the
+    // hashes it took while unpacking in this store (Baxy.Installer.RuntimeHashSeed, RuntimeFileHashCache.Vouch). The first
+    // start uses them for a file whose identity is the one the installer wrote, and reads again, and compares, one changed
+    // since. What is vouched for here is a value only the store has (the file's bytes hash to something else): a start that
+    // accepts it did not read the file; one that refuses it after the file changed read it.
+    [Test]
+    public void TheFirstStartTakesTheInstallersHashOfAnUnchangedFileAndReadsAChangedOneAgain()
+    {
+        string registration = RegisterPackagedWithBothServers();
+        string folder = Path.GetDirectoryName(registration)!;
+        string gguf = Path.Combine(folder, "models", "qwen.gguf");
+        File.SetLastWriteTimeUtc(gguf, DateTime.UtcNow.AddHours(-1));
+        string onlyTheStore = Sha256Text("only the store says this");
+        JsonObject document = JsonNode.Parse(File.ReadAllText(registration))!.AsObject();
+        document["gguf_sha256"] = onlyTheStore;
+        File.WriteAllText(registration, document.ToJsonString());
+        var store = RuntimeFileHashCache.ForRegistration(registration, Sha256File);
+        Assert.That(store.Vouch(gguf, RuntimeFileHashCache.Written(gguf)!.Value, onlyTheStore), Is.True);
+        store.Save();
+
+        Assert.That(MindRuntimeDiscovery.DiscoverVerified(registration, () => [0x1002u]).Runtime, Is.Not.Null,
+            "the installer's hash of the unchanged model is taken: the file is not read");
+
+        File.WriteAllText(gguf, "QWEN");  // the same size, other bytes: a file changed after the install
+        Assert.That(MindRuntimeDiscovery.DiscoverVerified(registration, () => [0x1002u]).Runtime, Is.Null,
+            "the changed model is read again and does not match");
+    }
+
     [Test]
     public async Task AMachineWithNoSupportedGpuIsABreakdownSaidAsItsCauseAndNothingIsRelaunched()
     {

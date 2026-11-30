@@ -38,12 +38,11 @@ public sealed class VisibleRowsTests
     public void AWindowThatIsGoneGivesNoRows()
     {
         var clock = Stopwatch.StartNew();
-        IReadOnlyList<VisibleRow> rows =
-            VisibleRows.Read([0x7FFF_FFF0], static _ => true, static _ => true, TimeSpan.FromSeconds(5));
+        RowsRead read = VisibleRows.Read([0x7FFF_FFF0], static _ => true, static _ => true, TimeSpan.FromSeconds(5));
 
         Assert.Multiple(() =>
         {
-            Assert.That(rows, Is.Empty);
+            Assert.That(read.Rows, Is.Empty);
             Assert.That(clock.Elapsed, Is.LessThan(TimeSpan.FromSeconds(5)));
         });
     }
@@ -101,7 +100,7 @@ public sealed class VisibleRowsTests
                 }
 
                 return row == "Equipo Lunes 🌙";
-            }, static _ => false, VisibleRows.Budget);
+            }, static _ => false, VisibleRows.Budget).Rows;
 
             Assert.Multiple(() =>
             {
@@ -175,7 +174,7 @@ public sealed class VisibleRowsTests
                 }
 
                 return names(tab);
-            }, VisibleRows.Budget);
+            }, VisibleRows.Budget).Rows;
 
             Assert.Multiple(() =>
             {

@@ -26,8 +26,12 @@ public static class CoreExitCodes
 
 /// <summary>
 /// The hello is the core's only startup message, and the App gives up on a
-/// core that does not send it within <see cref="HelloTimeout"/>. Everything the
-/// core waits for before the hello fits inside that budget: the installed
+/// core that does not send it within <see cref="HelloTimeout"/>. ARR3C: a core
+/// that ends before its hello fails the start when it ends; one still alive is
+/// waited for the whole budget, and after <see cref="HelloLateAfter"/> (above
+/// every healthy hello measured, 8.8 s on a 4-core laptop with a hard disk) the
+/// person is told the local engine takes longer than usual. Everything the
+/// core waits for before the hello fits inside the usual time: the installed
 /// application catalog is read from the core's first instant, beside the
 /// journal check, and the hello waits for it at most <see cref="HelloCatalogWait"/>
 /// from the core's start. A slower catalog leaves the hello's catalog marked
@@ -38,7 +42,14 @@ public static class CoreExitCodes
 /// </summary>
 public static class CoreStartupBudget
 {
-    public static readonly TimeSpan HelloTimeout = TimeSpan.FromSeconds(10);
+    public static readonly TimeSpan HelloTimeout = TimeSpan.FromSeconds(60);
+    public static readonly TimeSpan HelloLateAfter = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// ARR3D: how long a message the person writes waits for the engine's recovery before it is answered «not ready»
+    /// (as it was when a live core was cut at 10 s). The recovery itself goes on for the whole <see cref="HelloTimeout"/>.
+    /// </summary>
+    public static readonly TimeSpan TurnWaitsForCoreRecovery = TimeSpan.FromSeconds(10);
     public static readonly TimeSpan HelloCatalogWait = TimeSpan.FromSeconds(6);
     public static readonly TimeSpan HelloJournalWait = TimeSpan.FromSeconds(6);
 }

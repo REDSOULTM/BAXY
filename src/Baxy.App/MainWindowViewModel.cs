@@ -52,6 +52,11 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
     /// </summary>
     internal EarlierWords? WordsOfEarlierVersions { get; init; }
 
+    /// <summary>VROW1 (HANG1): what a turn's rule reads of the other applications on screen, their windows and the rows of
+    /// their lists. Given by <see cref="ForThisPc"/>; a model built for a test reads none of the machine's windows (a
+    /// window of the person's whose accessibility did not answer hung the App's suite).</summary>
+    internal OnScreen OtherApplications { get; init; } = OnScreen.Nothing;
+
     private bool _earlierWordsDone;
 
     /// <summary>The product's view model: the one that keeps this PC's capture folder empty between requests, and that
@@ -61,6 +66,7 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
         {
             CapturesDirectory = Path.Combine(MemoryOperationProtector.ResolveDataRoot(), "captures"),
             WordsOfEarlierVersions = EarlierWords.ForThisPc(),
+            OtherApplications = OnScreen.Desktop,
         };
 
     private RetryableOperationRegistry? _retryableOperations;
@@ -247,6 +253,7 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
                 },
                 BrakeOn = Settings.BrakeOn,
                 Front = HeartbeatMoment.PersonFront,
+                CloseReach = Baxy.Providers.Windows.Windows.ApplicationCloseReach.ReadAsync,
                 OwnReading = (scope, cancellationToken) => OwnReader is { } read
                     ? read(scope, cancellationToken)
                     : Task.FromResult(Baxy.Kernel.Operations.OperationOutcome.Failure(OwnReadings.Unavailable)),
@@ -259,7 +266,8 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
                 MemorySwitched = MemorySwitched,
                 MemoryOff = () => ToolProfileState.MemoryOff,
                 MemoryRecords = () => ToolProfileState.MemoryRecords,
-                Listening = () => NativeTurnLoop.ListeningOf(IsMicAvailable, IsWakeListening),
+                Listening = () => NativeTurnLoop.ListeningOf(IsMicAvailable, IsWakeListening, IsListening),
+                ListeningOffBecause = () => NativeTurnLoop.OffBecause(VoicePieces),
                 InProfile = ToolProfileState.InProfile,
                 ForgotEverything = () =>
                 {
@@ -267,10 +275,14 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
                     EverythingForgotten?.Invoke();
                 },
                 Conversation = (operation, arguments) => Conversation?.Invoke(operation, arguments),
-                Windows = HeartbeatMoment.OtherWindows,
-                Rows = VisibleRows.Read,
+                // VROW1: read when the turn's rule asks, through OtherApplications.
+                Windows = () => OtherApplications.Windows(),
+                Rows = (named, namedTab) => OtherApplications.Rows(named, namedTab),
                 Ringing = RingingNote,
                 Routines = RoutinesNote,
+                // APPC2: a dialog drawn inside the window that asked (no window of its own) is checked there too, its title
+                // read with its buttons (APPC4).
+                DialogRead = DrawnDialog.WaitingRead,
             });
     }
 
@@ -362,6 +374,9 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
     /// then (it looks every 250 ms for the App to have taken it, writes its receipt and exits).</summary>
     private static readonly TimeSpan SpentRingWait = TimeSpan.FromSeconds(5);
 
+    // I163 (RVT16 N1): how long a relaunch waits for the mind that serves to give its conversation to keep.
+    private static readonly TimeSpan KeepConversationLimit = TimeSpan.FromSeconds(5);
+
     // PRV-2: the one-time alarms and reminders that rang leave Windows' Task Scheduler (ScheduledRingsRemoval), off the
     // interface thread. One the scheduler would not let go stays recorded, and the next ring that ends or the next
     // start asks again.
@@ -451,6 +466,9 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
     /// <summary>The start's pieces as the mind reported them (null until it says), and when the model started and was ready.</summary>
     internal MindVoiceStatus? VoicePieces => _voicePieces;
 
+    /// <summary>EXT1: the open microphone hears without the echo cancellation the person's switch asks for (MindSidecarClient.EchoOff).</summary>
+    internal bool EchoOff => (IsListening || IsWakeListening) && _mindClient?.EchoOff == true;
+
     /// <summary>V132: why this start's ear has no wake word although the installation names one (MindRuntimeDiscovery.WakeProblem).</summary>
     internal string? WakeProblem { get; set; }
 
@@ -485,6 +503,48 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
 
     /// <summary>Uso 95 (F9): a message of the person's waits for the mind to come up (it starts or is relaunched).</summary>
     internal bool IsAwaitingMind => Volatile.Read(ref _awaitingMind) > 0;
+
+    private bool _coreLate;
+
+    /// <summary>ARR3C: the core of this start is alive and has not said its hello within the usual time
+    /// (<see cref="CoreStartupBudget.HelloLateAfter"/>); it is waited for, and the view says the engine takes longer
+    /// than usual. Never a failure: it ends when the core is ready or its start fails.</summary>
+    internal bool IsCoreLate => _coreLate;
+
+    internal void MarkCoreLate() => SetCoreLate(true);
+
+    /// <summary>ARR3D: the TimeProvider the wait of a message for the engine's recovery counts on (tests move it).</summary>
+    internal TimeProvider CoreWaitClock { get; init; } = TimeProvider.System;
+
+    internal void HoldCoreRecoveryForTests(Task recovery) => _coreRecovery = recovery;
+
+    internal void UseCoreClientForTests(CoreProcessClient client) => _coreClient = client;
+
+    /// <summary>
+    /// The notice a start gives when its core has not said hello within the usual time. It reaches the interface's thread
+    /// and marks the start only if that core is still the current one and has not said hello by then (ARR3C blind review).
+    /// </summary>
+    internal Action CoreLateNotice(CoreProcessClient client) => () => _uiContext.Post(
+        static state =>
+        {
+            var context = ((MainWindowViewModel Owner, CoreProcessClient Client))state!;
+            if (!context.Owner._isDisposed && ReferenceEquals(context.Owner._coreClient, context.Client)
+                && !context.Client.IsReady)
+            {
+                ShellTraceSink.Record(ShellTraceScopes.Startup, "boot", ShellTraceStages.StartupCoreLate);
+                context.Owner.MarkCoreLate();
+            }
+        },
+        (this, client));
+
+    private void SetCoreLate(bool late)
+    {
+        if (_coreLate != late)
+        {
+            _coreLate = late;
+            OnPropertyChanged(nameof(IsCoreLate));
+        }
+    }
 
     private static string SilentBecause(string activity) => activity switch
     {
@@ -792,6 +852,8 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
         }
 
         _isInitializing = true;
+        // ARR3D: no wait of an earlier start stays on the view (a notice posted late by one that ended).
+        SetCoreLate(false);
         SetStartupFailure(null);
         IsReady = false;
         StatusDescription = "Comprobando BAXY";
@@ -846,7 +908,12 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
                     startupCatalog.Task, startupMindAbandoned.Token, cancellationToken);
             }
 
-            await client.StartAsync(CoreStartupBudget.HelloTimeout, cancellationToken);
+            await client.StartAsync(
+                CoreStartupBudget.HelloLateAfter,
+                CoreStartupBudget.HelloTimeout,
+                CoreLateNotice(client),
+                cancellationToken);
+            SetCoreLate(false);
             if (!client.IsReady || Volatile.Read(ref _coreDisconnectObserved) != 0)
             {
                 throw new IOException("El motor local se desconectó durante el arranque.");
@@ -896,6 +963,9 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
                 OnPropertyChanged(nameof(IsMindPreparing));
             }
 
+            // ARR3C: whatever ended this start (ready, a failure, an unforeseen exception, the App closing), no wait of
+            // its core is left for the next one to show.
+            SetCoreLate(false);
             _isInitializing = false;
         }
     }
@@ -919,18 +989,24 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
     /// they arrived (<see cref="System.Diagnostics.Stopwatch.GetTimestamp"/>), before any wait for the turn (a heartbeat
     /// holds it): the notice of a silent turn counts from then.
     /// </summary>
-    internal async Task SubmitAsync(MissionInput input, long arrivedAt, CancellationToken cancellationToken)
+    /// <returns>Whether the turn took the request. VYT1: false when another turn took the turn first (a voice turn
+    /// that started while a typed request was on its way): the caller tells it, never as taken.</returns>
+    internal async Task<bool> SubmitAsync(MissionInput input, long arrivedAt, CancellationToken cancellationToken)
     {
         if (!IsInputEnabled || _coreClient is null)
         {
-            return;
+            return false;
         }
 
         string text = MissionInputContract.ValidateAndTrim(input);
         // Secrets the person typed never enter the transcript, the conversation log or the voice.
         string visible = SensitiveText.Contains(text) ? SensitiveText.Hidden : text;
         _beatInterrupt?.Cancel();
-        await RunTurnAsync(visible, () => _loop.RunAsync(text, arrivedAt, cancellationToken), cancellationToken);
+        // VIS3: words said while a «sí» is awaited answer it; they never name the conversation.
+        bool answers = _loop.HasPendingConfirmation;
+        await RunTurnAsync(visible, () => _loop.RunAsync(text, arrivedAt, cancellationToken), cancellationToken,
+            heardUnsure: input.HeardUnsure, answers: answers);
+        return true;
     }
 
     /// <summary>
@@ -955,7 +1031,8 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
         return await RunTurnAsync(label, () => _loop.AnswerConfirmationAsync(approve, label, arrivedAt, cancellationToken),
             cancellationToken,
             () => _loop.HasPendingConfirmation
-                && (answering is null || ReferenceEquals(answering, _askedConfirmation)));
+                && (answering is null || ReferenceEquals(answering, _askedConfirmation)),
+            answers: true);
     }
 
     /// <summary>Whether a heartbeat may run now: everything is up and nothing holds the turn or waits for the person.</summary>
@@ -983,9 +1060,15 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
     /// this PC names it (INT17, revisión ciega): by API the whole conversation would go to the company to be named, also one
     /// the person had only on this PC (opened from the history, or before switching); it then keeps its first words.</summary>
     internal async Task<string?> TitleMindSessionAsync(JsonArray conversation, CancellationToken cancellationToken) =>
+        (await TitleMindSessionAnswerAsync(conversation, cancellationToken, open: false)).Title;
+
+    /// <summary>The name of a conversation and whether the model answered the ask (VISTA3, RVL29 A2): with no model on this PC,
+    /// or one that gave way, failed or was asked too early, <c>Answered</c> is false and the App does not count the ask.</summary>
+    internal async Task<(string? Title, bool Answered)> TitleMindSessionAnswerAsync(JsonArray conversation,
+        CancellationToken cancellationToken, bool open = false) =>
         _mindClient is { IsReady: true } mind && (!ExternalModel.Available || ExternalModelState.ThinksOnThisPc)
-            ? await mind.SessionTitleAsync(conversation, cancellationToken)
-            : null;
+            ? await mind.SessionTitleAnswerAsync(conversation, cancellationToken, open)
+            : (null, false);
 
     /// <summary>Auditoría de la mente (2026-10-23): memory forgot everything or every conversation was deleted, and the
     /// mind's trace (%LOCALAPPDATA%\BAXY\renew\turns.jsonl) kept the person's words in clear text: it goes too, with
@@ -1044,6 +1127,10 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
     /// <summary>The mind's conversation of the session the view shows, as the view's channel last kept it, or null: what
     /// a mind that starts is given back.</summary>
     internal Func<JsonArray?>? KeptConversation { get; set; }
+
+    /// <summary>Keeps the conversation the view shows with the mind that serves it (the view's channel asks it for its own
+    /// and saves both), before a relaunch ends that mind.</summary>
+    internal Func<CancellationToken, Task>? KeepConversation { get; set; }
 
     /// <summary>Runs a conversation.* call of the person's turn on the conversations the view's channel keeps
     /// (NativeTurnLoop.Host.Conversation): its result as the model reads it.</summary>
@@ -1128,7 +1215,7 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
 
     // stillAsked: what the turn answers still holds once the turn is its own; false when it no longer does (nothing ran).
     private async Task<bool> RunTurnAsync(string visibleUserText, Func<Task> turn, CancellationToken cancellationToken,
-        Func<bool>? stillAsked = null)
+        Func<bool>? stillAsked = null, bool heardUnsure = false, bool answers = false)
     {
         // Ronda final 41 (regla: doble pulsación): a turn waiting for a heartbeat to end is already busy, so a second
         // Enter (nothing visible had happened yet) is refused instead of queued to run the same request twice.
@@ -1145,7 +1232,7 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
                 return false;
             }
 
-            await RunGatedTurnAsync(visibleUserText, turn, cancellationToken);
+            await RunGatedTurnAsync(visibleUserText, turn, heardUnsure, answers, cancellationToken);
             return true;
         }
         finally
@@ -1163,12 +1250,13 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
         }
     }
 
-    private async Task RunGatedTurnAsync(string visibleUserText, Func<Task> turn, CancellationToken cancellationToken)
+    private async Task RunGatedTurnAsync(string visibleUserText, Func<Task> turn, bool heardUnsure, bool answers,
+        CancellationToken cancellationToken)
     {
         string turnTraceId = "t" + Interlocked.Increment(ref _turnTraceSequence).ToString(CultureInfo.InvariantCulture);
         ShellTraceSink.TurnId = turnTraceId;
         ShellTraceSink.Record(ShellTraceScopes.Turn, turnTraceId, ShellTraceStages.QueueWaitEnd);
-        AddMessageCore("Tú", visibleUserText, isUser: true);
+        AddMessageCore("Tú", visibleUserText, isUser: true, heardUnsure: heardUnsure, answers: answers);
         _turnExecutionActive = true;
         _personActed = false;
         LastTurnFailure = null;
@@ -1588,14 +1676,14 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
         return started;
     }
 
-    private void OnMindTranscript(string transcript)
+    private void OnMindTranscript(string transcript, bool unsure)
     {
         // The person's words arrived now, before the interface's thread takes them.
         long arrivedAt = System.Diagnostics.Stopwatch.GetTimestamp();
-        _uiContext.Post(_ => _ = DispatchTranscriptAsync(transcript, arrivedAt), null);
+        _uiContext.Post(_ => _ = DispatchTranscriptAsync(transcript, unsure, arrivedAt), null);
     }
 
-    private async Task DispatchTranscriptAsync(string transcript, long arrivedAt)
+    private async Task DispatchTranscriptAsync(string transcript, bool unsure, long arrivedAt)
     {
         // 2026-10-22, review of the App: words from a microphone the App does not believe open (a voice.start answered
         // after its deadline, before the stop behind it closed it) start nothing.
@@ -1616,8 +1704,13 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
 
         try
         {
-            await SubmitAsync(new MissionInput(transcript, MissionInputSource.VoiceTranscript), arrivedAt,
-                CancellationToken.None);
+            if (!await SubmitAsync(new MissionInput(transcript, MissionInputSource.VoiceTranscript, unsure), arrivedAt,
+                    CancellationToken.None))
+            {
+                // VYT1: not taken after all (the turn went to another request first): said as any drop while busy.
+                VoiceFailure = "voice_dropped_busy";
+                SoundUnlessMuted(Chime.Wait);
+            }
         }
         catch (MissionInputRejectedException)
         {
@@ -1651,6 +1744,9 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
                 _mindFailureCause = cause;
                 _mindFailureMemory = null;
                 _mindFailureRead = null;
+                // RAIL5 (RVS12 A4; RAIL3: a mind that fails after its hello runs no profile): its count goes with it, not
+                // at the retry's start, after a wait that grows.
+                ToolProfileState.Stopped();
                 RetryMindOrGiveUp(cause);
                 MindRestarts.Record(loss, DateTimeOffset.UtcNow - _mindStartedAt);
             }
@@ -1868,6 +1964,7 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken, startupAbandoned, _mindLifetimeCancellation.Token, _mindStartCut.Token);
         MindSidecarClient? mind = null;
+        long identity = 0;
         bool starting = false;
         TaskCompletionSource? voiceSettled = null;
         bool settling = false;
@@ -1958,27 +2055,40 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
             if (_mindClient is not null)
             {
                 DetachMind(_mindClient);
+                // RAIL5 (RVS12 A4): a mind no longer ready, thrown away for this start, keeps no count, also when this
+                // start is on another model (StartAgain, above, is BAXY's own model's).
+                ToolProfileState.Stopped();
                 await _mindClient.DisposeAsync();
                 _mindClient = null;
             }
 
             // Settings → Behavior: the person's own texts, read as this start begins (PersonBehavior).
             JsonObject? behavior = BehaviorState.ForMind();
+            // RAILU1: this start is the mind the rail counts from here, and each figure it produces (the card's hello, the tools it
+            // is configured with) goes to the rail with its identity: the one of a start cut or replaced before it said it paints
+            // nothing.
+            identity = ToolProfileState.BeginMind();
             // Settings → Tools: the profile, read as this start begins (ToolProfile).
-            IReadOnlySet<string> withheld = ToolProfileState.Withheld(
+            (IReadOnlySet<string> withheld, int keptAtStart) = ToolProfileState.Weigh(
                 Baxy.Kernel.Operations.ProductCatalog.ToolDescriptors.Select(static descriptor => descriptor.Name));
+            int configuredKept = keptAtStart;
             // REM7: read again when the catalog is configured, after the core's hello and memory.status (MEM3), which
             // this start does not wait for.
             mind = new MindSidecarClient
             {
                 Behavior = behavior,
                 Withheld = withheld,
-                WithheldNow = () => ToolProfileState.Withheld(
-                    Baxy.Kernel.Operations.ProductCatalog.ToolDescriptors.Select(static descriptor => descriptor.Name)),
+                WithheldNow = () =>
+                {
+                    // The figure goes with the set the mind is configured with, read from the profile together.
+                    (IReadOnlySet<string> now, configuredKept) = ToolProfileState.Weigh(
+                        Baxy.Kernel.Operations.ProductCatalog.ToolDescriptors.Select(static descriptor => descriptor.Name));
+                    return now;
+                },
                 MemoryOffNow = () => ToolProfileState.MemoryOff,
                 CardSaid = (fit, memory) => ToolProfileState.FitCard(fit is not null && ownModel
                     && orElse.FirstOrDefault(smaller => smaller.Need == fit.Needs) is { Profile: { } fitting }
-                        ? new ToolProfile.CardFitted(fitting, fit.FreeMb, fit.NeedMb) : null, ownModel ? memory?.Short : null),
+                        ? new ToolProfile.CardFitted(fitting, fit.FreeMb, fit.NeedMb) : null, ownModel ? memory?.Short : null, identity),
                 CardProfileNow = () => ToolProfileState.CardProfileFact(),
             };
             mind.ModelReading += OnMindReading;
@@ -2036,7 +2146,7 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
             _voiceSettled = voiceSettled.Task;
             _mindClient = mind;
             BehaviorState.Started(behavior);
-            ToolProfileState.Started(mind.ConfiguredWithheld ?? withheld);
+            ToolProfileState.Started(mind.ConfiguredWithheld ?? withheld, identity, configuredKept);
             LanguageState.Started(mind.ConfiguredLanguage);
             FactoryBehavior = mind.FactoryBehavior ?? FactoryBehavior;
             // MOD1 D5: what this start took to read the prefix whole, if it did, is this PC's measure from now on.
@@ -2126,6 +2236,13 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
             if (starting && _mindStartupState == MindStartupState.Starting)
             {
                 _mindStartupState = MindStartupState.Failed;
+            }
+
+            // RAILU1: a start cut or abandoned after its hello is no mind that runs; with its identity, so that a newer start's
+            // figure stays (identity 0: it never began).
+            if (identity != 0)
+            {
+                ToolProfileState.RetireCount(identity);
             }
         }
         finally
@@ -2273,6 +2390,10 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
         Interlocked.Increment(ref _mindStartsCut);
         cut.Cancel();
         cut.Dispose();
+        // RAILU1 (r404 fila 6: «50» 2 to 8-10 s before «—»): what the cut ends is no longer the mind that answers, and the rail
+        // stops counting it now, not when the switch gets to stop it, after the turn and the unwinding of the cut start. After
+        // the cancel: no start that begins from here takes the old choice.
+        ToolProfileState.RetireCount();
 
         if (model.Switching)
         {
@@ -2469,10 +2590,39 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
                 bool gated = await TurnGateAndMindStartAsync(lifetime);
                 try
                 {
+                    // NTN2 (RVT12 B1 on vis3): a turn's end asks the mind for its conversation to keep it and lets the
+                    // gate go; ended here before it answered, its save fell back to what was kept before that turn
+                    // (nothing, in a first turn) and the next mind began without it while the view still showed it. The
+                    // conversation is kept again with this mind still up, so the next one is given it whole.
+                    if (_mindClient is { IsReady: true } && KeepConversation is { } keep)
+                    {
+                        // I163 (RVT16 N1, N2): with a limit of its own (a mind that does not answer held the relaunch
+                        // up to its request timeout behind the turn's own export), and a keep that fails otherwise
+                        // (the mind lost right then) still lets the switch go on: what was kept before stays.
+                        using var limit = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
+                        limit.CancelAfter(KeepConversationLimit);
+                        try
+                        {
+                            await keep(limit.Token);
+                        }
+                        catch (Exception exception) when (!lifetime.IsCancellationRequested
+                            && exception is OperationCanceledException or ObjectDisposedException or InvalidOperationException
+                                or IOException)
+                        {
+                            ShellTraceSink.Record(ShellTraceScopes.Bridge, ShellTraceSink.TurnId,
+                                "conversation.not_kept_before_switch", exception.GetType().Name.ToLowerInvariant());
+                        }
+                    }
+
                     model.Stop();
                     // MOD5: the person's GGUF took its place after the tuned one, so it goes back first.
                     LocalModelState.Stop();
                     TunedModelState.Stop();
+                    // RAIL4 (RVL37 R3-A1): the count of the mind that ran goes with it, also when another model starts next
+                    // (StartAgain is BAXY's own model's). RAIL5 (RVS12 A1): and that of a start a change of the model cut
+                    // after its hello, which never was _mindClient: holding _mindStart, which that start let go, no hello
+                    // of it comes after this.
+                    ToolProfileState.Stopped();
                     if (_mindClient is { } running)
                     {
                         DetachMind(running);
@@ -2712,7 +2862,19 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
     internal PersonBehavior BehaviorState => _behavior ??= new PersonBehavior(MemoryOperationProtector.ResolveDataRoot());
 
     /// <summary>The person's tool profile (Settings → Tools).</summary>
-    internal ToolProfile ToolProfileState => _toolProfile ??= new ToolProfile(MemoryOperationProtector.ResolveDataRoot());
+    internal ToolProfile ToolProfileState => _toolProfile ??= TellingTheCardsFit(new ToolProfile(MemoryOperationProtector.ResolveDataRoot()));
+
+    /// <summary>I177 (VIVOE2, the first cold start with arr2: «Capacidades 195» with Esencial taken, past «Listo»): the profile
+    /// the card's start took (<see cref="ToolProfile.FitCard"/>), told on the UI thread. FitCard runs on the thread that read
+    /// the mind's hello (MindSidecarClient, ConfigureAwait(false)), and the view takes nothing from another thread (WebView2
+    /// refuses it, and the bridge swallows that), as for the mind's other events (<see cref="OnMindReading"/>).</summary>
+    internal event Action? CardProfileFitted;
+
+    private ToolProfile TellingTheCardsFit(ToolProfile profile)
+    {
+        profile.CardFitDone += () => _uiContext.Post(_ => CardProfileFitted?.Invoke(), null);
+        return profile;
+    }
 
     /// <summary>ING5: the language the running mind was configured in, against the one chosen now.</summary>
     internal MindLanguage LanguageState { get; } = new();
@@ -2820,6 +2982,7 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
     /// </summary>
     internal TimeSpan? CoreStartFailed(Exception exception, DateTimeOffset at)
     {
+        SetCoreLate(false);
         if (exception is CoreProfileUnreadableException)
         {
             SetStartupFailure(ProfileUnreadable);
@@ -3011,6 +3174,22 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
     /// <summary>A turn that arrives while the core restarts waits for it instead of being refused.</summary>
     internal Task WaitForCoreRecoveryAsync() => _coreRecovery;
 
+    /// <summary>
+    /// ARR3D: a message of the person's waits for the engine's recovery at most <paramref name="limit"/>. The recovery is
+    /// not cut: a live core is waited for up to the hello's budget, and the message is answered as «not ready» meanwhile,
+    /// as it was when a live core was cut at 10 s.
+    /// </summary>
+    internal async Task WaitForCoreRecoveryAsync(TimeSpan limit)
+    {
+        try
+        {
+            await _coreRecovery.WaitAsync(limit, CoreWaitClock).ConfigureAwait(true);
+        }
+        catch (TimeoutException) when (!_coreRecovery.IsCompleted)
+        {
+        }
+    }
+
     internal static bool IsExpectedStartupFailure(Exception exception) =>
         exception is IOException
             or InvalidDataException
@@ -3077,11 +3256,11 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
     }
 
     private void AddMessageCore(string speaker, string body, bool isUser, string? route = null, bool speak = true,
-        string? silent = null)
+        string? silent = null, bool heardUnsure = false, bool answers = false)
     {
         // The owner silenced BAXY's voice (Settings): it answers in writing only.
         speak = speak && !Settings.VoiceMuted;
-        var message = new ConversationMessage(speaker, body, isUser, DateTimeOffset.Now, route, silent);
+        var message = new ConversationMessage(speaker, body, isUser, DateTimeOffset.Now, route, silent, heardUnsure, answers);
         Messages.Add(message);
         MessageAdded?.Invoke(message);
         // The private log of the conversation (owner, 2026-09-20): text, route and time of each turn, local only.

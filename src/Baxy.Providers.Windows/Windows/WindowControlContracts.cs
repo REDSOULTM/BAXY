@@ -4,6 +4,9 @@ public static class WindowControlErrorCodes
 {
     public const string InvalidSelector = "invalid_selector";
     public const string WindowNotFound = "window_not_found";
+    // APPC4 (RVA1 N1): the close was taken and the window stayed, showing a modal dialog it draws inside itself that was not
+    // the answer to that close (it already showed it before, or that could not be read): nothing more was sent.
+    public const string WindowDialogOpen = "window_dialog_open";
     // REM5 (VIVO15): window.active with no window of the person's in front (the screen off, only BAXY's own in front):
     // «window_not_found» read as «no hay ninguna ventana abierta» with BAXY's and others open. The result says how many
     // are open (WindowResolveResult.OpenWindows).
@@ -125,7 +128,24 @@ public sealed record WindowCloseResult(
     // Round A: Windows took the close request and the window was still there when the reads ended.
     bool EffectMayHaveOccurred = false,
     // Renew al máximo (8.3): with EffectMayHaveOccurred, the window as one read found it after the failure.
-    WindowStateAfter? StateAfter = null);
+    WindowStateAfter? StateAfter = null,
+    // GUA6/GUA7 (the «¿Guardar?» dialog across turns): with ClosePrompted, the dialog the application answered with, as
+    // read right after the close: its title, its buttons in their order (empty when they could not be read) and its
+    // window; Title is then the title of the window that asked.
+    IReadOnlyList<string>? DialogButtons = null,
+    string? DialogTitle = null,
+    nint Dialog = 0,
+    // GUAR2: of DialogButtons, the one that is the dialog's Cancel by Windows' own contract (its control id is IDCANCEL),
+    // read where the buttons are windows of their own; null when no button is, or the dialog tells no id.
+    string? DialogCancel = null,
+    // APPC4 (RVA1 N1): with window_dialog_open, whether that dialog was read already open before the close (true), or what
+    // was there before could not be read (false).
+    bool DialogOpenBefore = false,
+    // SEG11 (b') (VIVS3, Paint: to «sí» the 4B proposed «No guardar»): of DialogButtons, the one Enter presses now: in a
+    // dialog whose buttons are windows, the push button with the default style (Windows moves it with the focus); in a
+    // dialog the application draws, the one that has the keyboard focus (in a ContentDialog, its DefaultButton only when
+    // the focus is still where it put it); null when none is read.
+    string? DialogDefault = null);
 
 // Auditoría D7: closed (it went away after BAXY's close), alreadyGone (it was gone before BAXY's close reached it) or
 // hidden (it still exists, invisible: an application that hides in the notification area instead of closing).
@@ -276,4 +296,61 @@ public interface IWindowControlProvider
     // v3 r6 lectores: whether the issued window holds no document of the person (closing it loses nothing), read
     // without consuming the id. Fail-closed: a provider that cannot tell says it may hold one.
     bool HoldsNoDocument(string windowId) => false;
+}
+
+/// <summary>
+/// APPC2 (fila 12 en vivo, Paint de la Tienda): a modal dialog a window draws inside itself, with no window of its own (a
+/// UI Automation Window with no handle and WindowPattern.IsModal), as the look's worker reads it: its UI Automation
+/// runtime id (the same dialog while it shows), its title, its enabled invokable buttons in their order and, of them, the
+/// one whose AutomationId is «CloseButton» (a ContentDialog's close, the one Escape presses), or null. SEG5 (RVS3 A-1): the
+/// control kinds inside it, each once (as a look names them: «Edit», «ProgressBar»), or null when the worker did not say;
+/// and its texts, in their order (what it asks, in its own words), or null. SEG11 (b') (VIVS3, Paint): the button of
+/// <see cref="Buttons"/> that has the keyboard focus (the one Enter presses; not always the dialog's DefaultButton), or null.
+/// </summary>
+public sealed record InnerDialog(
+    string Id, string Title, IReadOnlyList<string> Buttons, string? Cancel, IReadOnlyList<string>? Kinds = null,
+    string? Texts = null, string? Focused = null)
+{
+    /// <summary>The worker's «dialogs» array; an entry with no id or no button is no dialog to answer.</summary>
+    public static IReadOnlyList<InnerDialog> Parse(System.Text.Json.JsonElement dialogs)
+    {
+        if (dialogs.ValueKind != System.Text.Json.JsonValueKind.Array)
+            return [];
+        var read = new List<InnerDialog>();
+        foreach (System.Text.Json.JsonElement dialog in dialogs.EnumerateArray())
+        {
+            if (dialog.ValueKind != System.Text.Json.JsonValueKind.Object)
+                continue;
+            string? id = Text(dialog, "id");
+            string[] buttons = dialog.TryGetProperty("buttons", out System.Text.Json.JsonElement names)
+                && names.ValueKind == System.Text.Json.JsonValueKind.Array
+                    ? [.. names.EnumerateArray()
+                        .Where(static name => name.ValueKind == System.Text.Json.JsonValueKind.String)
+                        .Select(static name => name.GetString()!.Trim())
+                        .Where(static name => name.Length > 0)]
+                    : [];
+            if (id is null || buttons.Length == 0)
+                continue;
+            string? cancel = Text(dialog, "cancel");
+            string[]? kinds = dialog.TryGetProperty("kinds", out System.Text.Json.JsonElement shown)
+                && shown.ValueKind == System.Text.Json.JsonValueKind.Array
+                    ? [.. shown.EnumerateArray()
+                        .Where(static kind => kind.ValueKind == System.Text.Json.JsonValueKind.String)
+                        .Select(static kind => kind.GetString()!)]
+                    : null;
+            string? focused = Text(dialog, "focused");
+            read.Add(new InnerDialog(id, Text(dialog, "title") ?? string.Empty, buttons,
+                cancel is not null && buttons.Contains(cancel) ? cancel : null, kinds, Text(dialog, "text"),
+                focused is not null && buttons.Contains(focused) ? focused : null));
+        }
+
+        return read;
+    }
+
+    private static string? Text(System.Text.Json.JsonElement dialog, string name) =>
+        dialog.TryGetProperty(name, out System.Text.Json.JsonElement value)
+        && value.ValueKind == System.Text.Json.JsonValueKind.String
+        && value.GetString()!.Trim() is { Length: > 0 } text
+            ? text
+            : null;
 }

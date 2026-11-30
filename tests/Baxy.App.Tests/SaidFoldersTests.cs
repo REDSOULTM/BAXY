@@ -88,6 +88,26 @@ public sealed class SaidFoldersTests
         Assert.That(next, Does.Contain("archivo-unico\\\\<the name the person gave it>.docx"));
     }
 
+    // OFI3 (revisión de ofi2, bloqueante): which file type the person wanted is not read from their words. A file type
+    // named in them, as the type asked for, as a source («notas.txt») or as another file's, never holds the Office
+    // document the model chose by its typed format: that choice is the model's, and the call runs as it was written.
+    [TestCase("hazme un txt que diga hola", "docx")]
+    [TestCase("pasa lo de notas.txt a un documento", "docx")]
+    [TestCase("haz una hoja con los datos del csv", "xlsx")]
+    [TestCase("convierte este .log en un documento", "docx")]
+    public void AFileTypeInThePersonsWordsNeverHoldsAnOfficeDocument(string words, string format)
+    {
+        SaidFolders said = Heard(words);
+        var call = new JsonObject
+        {
+            ["format"] = format,
+            ["title"] = "Nota",
+            ["paragraphs"] = new JsonArray(JsonValue.Create("hola")),
+        };
+
+        Assert.That(said.Rule("office.document.create", Descriptor("office.document.create"), call)?.Refusal, Is.Null);
+    }
+
     [TestCase("crea un Word que diga hola", "docx")]
     [TestCase("crea una planilla en banco-local", "xlsx")]
     [TestCase("crea un Word en Documentos que diga hola", "docx")]
@@ -1276,6 +1296,84 @@ public sealed class SaidFoldersTests
         Assert.That(said.Rule(operation, Descriptor(operation), call)?.Refusal, Is.Null);
     }
 
+    // FILE3 (RVQ15 A1): the home folder is the place of a call only when its path says so by its form («home/», «~», the
+    // whole path), never because the person's words hold «home» or «mi usuario» (a file called home.txt, a Steam user).
+    // FILE2 routed a name alone to the home folder when those words were anywhere in the request, and told the model «the
+    // person named their home folder» when they had not: a word list deciding the place of a write. A name alone is
+    // refused by the tool (FILE1) with the folders it takes, and the model asks or writes the folder; nothing is routed
+    // here and the result carries no note.
+    [TestCase("crea home.txt con pan dentro", "file.write", "home.txt")]
+    [TestCase("apunta mi usuario de Steam en notas.txt", "file.write", "notas.txt")]
+    [TestCase("guarda home-cinema.txt con la lista de pelis", "file.write", "home-cinema.txt")]
+    [TestCase("crea la carpeta home en el escritorio", "filesystem.create.directory", "home")]
+    [TestCase("guarda recados.txt en mi carpeta de usuario que diga pan", "file.write", "recados.txt")]
+    [TestCase("crea la carpeta recados en mi carpeta de usuario", "filesystem.create.directory", "recados/")]
+    public void AHomeWordInThePersonsWordsDoesNotRouteANameAloneToTheHomeFolder(string words, string operation, string path)
+    {
+        var said = new SaidFolders(Known);
+        said.Heard(words);
+        var call = new JsonObject { ["path"] = path };
+        if (operation == "file.write")
+            call["text"] = "pan";
+
+        SaidFolders.Ruling? ruling = said.Rule(operation, Descriptor(operation), call);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ruling?.Note, Is.Null, "no note: the person named no home folder by the path");
+            Assert.That((string?)(ruling?.Arguments ?? call)["path"], Is.EqualTo(path), "the path is not rewritten");
+            Assert.That((string?)call["path"], Is.EqualTo(path));
+        });
+    }
+
+    // FILE3: the home folder named by the form of the path is written there as it was (the tool takes «~» and the whole
+    // path), and the App adds nothing to the call.
+    [TestCase("~\\notas.txt")]
+    [TestCase("~/notas.txt")]
+    [TestCase("home/notas.txt")]
+    [TestCase("%USERPROFILE%\\notas.txt")]
+    public void TheHomeFolderNamedByTheFormOfThePathIsNotRewrittenNorNoted(string path)
+    {
+        var said = new SaidFolders(Known);
+        said.Heard("apunta mi usuario de Steam en notas.txt");
+        var call = new JsonObject { ["path"] = path, ["text"] = "pan" };
+
+        SaidFolders.Ruling? ruling = said.Rule("file.write", Descriptor("file.write"), call);
+
+        Assert.That(ruling is null || (ruling.Note is null && (string?)ruling.Arguments["path"] == path), Is.True);
+    }
+
+    // FILE3: the whole path of the home folder, said or written, is where it is.
+    [Test]
+    public void TheWholePathOfTheHomeFolderIsNotRewrittenNorNoted()
+    {
+        var said = new SaidFolders(Known);
+        said.Heard("apunta mi usuario de Steam en notas.txt");
+        string whole = Path.Combine(_home, "notas.txt");
+        var call = new JsonObject { ["path"] = whole, ["text"] = "pan" };
+
+        SaidFolders.Ruling? ruling = said.Rule("file.write", Descriptor("file.write"), call);
+
+        Assert.That(ruling is null || (ruling.Note is null && (string?)ruling.Arguments["path"] == whole), Is.True);
+    }
+
+    // FILE2: what is not changed: no home folder said (the call goes on as the model wrote it, to be refused as a name
+    // alone), a path that already names a folder, a read.
+    [TestCase("guarda recados.txt que diga pan", "file.write", "recados.txt")]
+    [TestCase("guarda recados.txt en mi carpeta de usuario que diga pan", "file.write", "documentos/recados.txt")]
+    [TestCase("guarda recados.txt en mi carpeta de usuario que diga pan", "file.write", "home/recados.txt")]
+    [TestCase("guarda recados.txt en mi carpeta de usuario que diga pan", "file.write", "~/recados.txt")]
+    public void AnythingElseThanANameAloneWithTheHomeFolderSaidIsNotRouted(string words, string operation, string path)
+    {
+        var said = new SaidFolders(Known);
+        said.Heard(words);
+        var call = new JsonObject { ["path"] = path, ["text"] = "pan" };
+
+        SaidFolders.Ruling? ruling = said.Rule(operation, Descriptor(operation), call);
+
+        Assert.That(ruling is null || (string?)ruling.Arguments["path"] == path, Is.True);
+    }
+
     // Cosecha 03-11 F15: asked for Descargas, the name alone was typed in «Guardar como», open in the application's own
     // folder, and the file went there. Typed into the name field of a dialog a look showed outside the folder named, a
     // name alone is refused before it is typed with the call that types the whole path; the same call again runs, and
@@ -1399,4 +1497,163 @@ public sealed class SaidFoldersTests
         ProductCatalog.TryGet(operation, out ProductOperationDescriptor? descriptor) && descriptor is not null
             ? descriptor
             : throw new AssertionException("no " + operation);
+
+    // AVIS9 (supervisor 28-11 10:12, retoque 1): Foresee, asked before a call is sent so that no notice is asked for a call
+    // that does not run, gives the ruling Rule gives next and remembers nothing: a write that leaves out the folder named
+    // and a Word document for it are refused, a folder's name spelled otherwise too, a search of the working folder runs
+    // as file.find there and a read is routed there, and a name alone typed in a «Guardar como» open in another folder is
+    // refused; written again, each runs as Rule then lets it. A write inside the folder named is ruled by neither.
+    [TestCase("guarda en {home}\\banco-local un archivo recados.txt que diga: comprar pan", "file.write",
+        """{"path":"home/recados.txt","text":"comprar pan"}""", "refused")]
+    [TestCase("guarda en {home}\\banco-local un archivo recados.txt que diga: comprar pan", "file.write",
+        """{"path":"banco-local/recados.txt","text":"comprar pan"}""", "none")]
+    [TestCase("necesito un Word que diga revisar el inventario y que quede en banco-local con el nombre pendientes",
+        "office.document.create", """{"format":"docx","title":"Inventario","paragraphs":["revisar el inventario"]}""", "refused")]
+    [TestCase("en documentos crea una carpeta que se llame viaje chiloé 2027 y adentro un archivo",
+        "filesystem.create.directory", """{"path":"documents/viaje_chiloe_2027"}""", "refused")]
+    [TestCase("busca el contrato en mis descargas", "filesystem.search", """{"query":"contrato"}""", "file.find")]
+    [TestCase("¿qué archivo pesa más dentro de banco-local, en mi carpeta de usuario?", "file.find",
+        """{"path":"home","order":"size"}""", "routed")]
+    [TestCase("déjalo en Descargas, por favor", "input.text.type", """{"window":7001,"index":12,"text":"notas.py"}""",
+        "refused", true)]
+    public void ForeseeGivesTheRulingRuleGivesNextAndRemembersNothing(string words, string operation, string arguments,
+        string first, bool dialog = false)
+    {
+        SaidFolders said = Heard(words.Replace("{home}", _home, StringComparison.Ordinal));
+        if (dialog)
+        {
+            said.Saw(System.Text.Json.JsonDocument.Parse("""
+                {"version":2,"window":{"title":"Guardar como","hwnd":7001,
+                 "fileDialog":{"folder":"C:\\Program Files\\Editor Libre","name":"","nameIndex":12,"accept":"Guardar"}}}
+                """).RootElement.Clone());
+        }
+
+        ProductOperationDescriptor descriptor = Descriptor(operation);
+        JsonObject call = JsonNode.Parse(arguments)!.AsObject();
+
+        SaidFolders.Ruling? before = said.Foresee(operation, descriptor, call);
+        string? foreseen = Shown(before);
+        string? foreseenTwice = Shown(said.Foresee(operation, descriptor, call));
+        string? ruled = Shown(said.Rule(operation, descriptor, call));
+        string? foreseenAgain = Shown(said.Foresee(operation, descriptor, call));
+        string? ruledAgain = Shown(said.Rule(operation, descriptor, call));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(before is null ? "none" : before.Refusal is not null ? "refused" : before.Operation ?? "routed",
+                Is.EqualTo(first));
+            Assert.That(foreseen, Is.EqualTo(ruled));
+            Assert.That(foreseenTwice, Is.EqualTo(ruled));
+            Assert.That(foreseenAgain, Is.EqualTo(ruledAgain));
+        });
+    }
+
+    // D2AC, AVIS9 (SUPERVISOR_1759 §3; INFORME_RV158D_PC §B.3): one test per rule of SaidFolders that WaitsForTheYes foresees
+    // (Foresee): the same words and state, the call sent through NetworkEgress.Unsaid with the open windows present first
+    // (the order of ExecuteAsync: it must not send the call back, or Rule is never reached), and then Foresee against Rule,
+    // which must give the same ruling, in the same shape (refused, or run as another call), and then, with what Rule told
+    // once, the same again. A call Foresee says is sent back or run as another that Rule then runs as written would run with
+    // no notice asked.
+    private (string? Foreseen, string? Ruled, (string? Foreseen, string? Ruled) Again, string? Egress) ForeseenAndRuled(string words, string operation,
+        string arguments, bool dialog = false)
+    {
+        words = words.Replace("{home}", _home, StringComparison.Ordinal);
+        SaidFolders said = Heard(words);
+        if (dialog)
+        {
+            said.Saw(System.Text.Json.JsonDocument.Parse("""
+                {"version":2,"window":{"title":"Guardar como","hwnd":7001,
+                 "fileDialog":{"folder":"C:\\Program Files\\Editor Libre","name":"","nameIndex":12,"accept":"Guardar"}}}
+                """).RootElement.Clone());
+        }
+
+        var egress = new NetworkEgress();
+        egress.Heard(words);
+        ProductOperationDescriptor descriptor = Descriptor(operation);
+        JsonObject call = JsonNode.Parse(arguments)!.AsObject();
+
+        string? egressSays = egress.Unsaid(operation, call, () => egress.Named([("Calculadora", "calc")]))?.Code;
+        string? foreseen = Shown(said.Foresee(operation, descriptor, call));
+        string? ruled = Shown(said.Rule(operation, descriptor, call));
+        string? foreseenAgain = Shown(said.Foresee(operation, descriptor, call));
+        string? ruledAgain = Shown(said.Rule(operation, descriptor, call));
+        return (foreseen, ruled, (foreseenAgain, ruledAgain), egressSays);
+    }
+
+    [TestCase("en documentos crea una carpeta que se llame viaje chiloé 2027 y adentro un archivo",
+        "filesystem.create.directory", """{"path":"documents/viaje_chiloe_2027"}""", true)]
+    [TestCase("en documentos crea una carpeta que se llame viaje_chiloe_2027 y adentro un archivo",
+        "filesystem.create.directory", """{"path":"documents/viaje_chiloe_2027"}""", false)]
+    public void AvisoNueve_SaidFoldersNameAsSaidIsForeseenAsItIs(string words, string operation, string arguments, bool sentBack)
+    {
+        (string? foreseen, string? ruled, (string? Foreseen, string? Ruled) again, string? egress) = ForeseenAndRuled(words, operation, arguments);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(egress, Is.Null, "Unsaid, with the windows present, lets the call reach SaidFolders");
+            Assert.That(ruled is not null, Is.EqualTo(sentBack));
+            Assert.That(foreseen, Is.EqualTo(ruled));
+            Assert.That(again, Is.EqualTo(((string?)null, (string?)null)), "told once: the same call again is as written");
+        });
+    }
+
+    [TestCase("déjalo en Descargas, por favor", "input.text.type", """{"window":7001,"index":12,"text":"notas.py"}""", true, true)]
+    [TestCase("déjalo en Descargas, por favor", "input.text.type", """{"window":7001,"index":12,"text":"notas.py"}""", false,
+        false)]
+    public void AvisoNueve_SaidFoldersDialogNameIsForeseenAsItIs(string words, string operation, string arguments, bool dialog,
+        bool sentBack)
+    {
+        (string? foreseen, string? ruled, (string? Foreseen, string? Ruled) again, string? egress) = ForeseenAndRuled(words, operation, arguments, dialog);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(egress, Is.Null, "Unsaid, with the windows present, lets the call reach SaidFolders");
+            Assert.That(ruled is not null, Is.EqualTo(sentBack));
+            Assert.That(foreseen, Is.EqualTo(ruled));
+            Assert.That(again, Is.EqualTo(((string?)null, (string?)null)), "told once: the same call again is as written");
+        });
+    }
+
+    [TestCase("necesito un Word que diga revisar el inventario y que quede en banco-local con el nombre pendientes",
+        "office.document.create", """{"format":"docx","title":"Inventario","paragraphs":["revisar el inventario"]}""", true)]
+    [TestCase("necesito un Word que diga revisar el inventario", "office.document.create",
+        """{"format":"docx","title":"Inventario","paragraphs":["revisar el inventario"]}""", false)]
+    public void AvisoNueve_SaidFoldersDocumentPlaceIsForeseenAsItIs(string words, string operation, string arguments,
+        bool sentBack)
+    {
+        (string? foreseen, string? ruled, (string? Foreseen, string? Ruled) again, string? egress) = ForeseenAndRuled(words, operation, arguments);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(egress, Is.Null, "Unsaid, with the windows present, lets the call reach SaidFolders");
+            Assert.That(ruled is not null, Is.EqualTo(sentBack));
+            Assert.That(foreseen, Is.EqualTo(ruled));
+            Assert.That(again, Is.EqualTo(((string?)null, (string?)null)), "told once: the same call again is as written");
+        });
+    }
+
+    // Beyond the three of the order of Rule: the rule of the folder said (a call that leaves it out; a search of the working
+    // folder run as file.find there), the one AVIS9 was made for.
+    [TestCase("guarda en {home}\\banco-local un archivo recados.txt que diga: comprar pan", "file.write",
+        """{"path":"home/recados.txt","text":"comprar pan"}""", true)]
+    [TestCase("guarda en {home}\\banco-local un archivo recados.txt que diga: comprar pan", "file.write",
+        """{"path":"banco-local/recados.txt","text":"comprar pan"}""", false)]
+    [TestCase("busca el contrato en mis descargas", "filesystem.search", """{"query":"contrato"}""", true)]
+    public void AvisoNueve_SaidFoldersFolderSaidIsForeseenAsItIs(string words, string operation, string arguments, bool changes)
+    {
+        (string? foreseen, string? ruled, (string? Foreseen, string? Ruled) again, string? egress) = ForeseenAndRuled(words, operation, arguments);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(egress, Is.Null, "Unsaid, with the windows present, lets the call reach SaidFolders");
+            Assert.That(ruled is not null, Is.EqualTo(changes));
+            Assert.That(foreseen, Is.EqualTo(ruled));
+            Assert.That(again.Foreseen, Is.EqualTo(again.Ruled), "the same call again: foreseen as ruled");
+        });
+    }
+
+    // A ruling as text: what runs (or the refusal), its note and the call it runs as.
+    private static string? Shown(SaidFolders.Ruling? ruling) => ruling is null ? null
+        : string.Join(" | ", ruling.Arguments.ToJsonString(), ruling.Note ?? "-", ruling.Refusal?.ToJsonString() ?? "-",
+            ruling.Operation ?? "-");
 }

@@ -24,7 +24,7 @@ public sealed class UnhandledFailuresTests
                 BindingFlags.Instance | BindingFlags.NonPublic)!;
             Func<Task> turn = static () => throw new KeyNotFoundException("la clave de Viña");
 
-            await (Task)run.Invoke(viewModel, ["hola", turn, CancellationToken.None, null])!;
+            await (Task)run.Invoke(viewModel, ["hola", turn, CancellationToken.None, null, false, false])!;
 
             string log = Path.Combine(fake.DataRoot, "diagnostics", "unhandled.v1.jsonl");
             Assert.Multiple(() =>

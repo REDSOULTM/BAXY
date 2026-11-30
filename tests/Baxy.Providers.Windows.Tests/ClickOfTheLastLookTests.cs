@@ -21,7 +21,7 @@ public sealed class ClickOfTheLastLookTests
     public void AClickWithTheLooksIndexIsJudgedOnThatLooksWindow()
     {
         (ExternalCapabilityReceipt receipt, IReadOnlyList<nint> judged, nint looked) =
-            Click("""{"label":"Comprar","index":0}""", refuseFront: true);
+            Click("""{"label":"Comprar","index":0}""", refuseFront: true, needsALivingLook: true);
 
         Assert.Multiple(() =>
         {
@@ -33,7 +33,8 @@ public sealed class ClickOfTheLastLookTests
     [Test]
     public void TheWindowOfTheLookIsRefusedWhenItIsTheProtectedOne()
     {
-        (ExternalCapabilityReceipt receipt, _, _) = Click("""{"label":"Comprar","index":0}""", refuseFront: false, refuseLooked: true);
+        (ExternalCapabilityReceipt receipt, _, _) = Click("""{"label":"Comprar","index":0}""", refuseFront: false, refuseLooked: true,
+            needsALivingLook: true);
 
         Assert.That(receipt.ErrorCode, Is.EqualTo("protected_window"));
     }
@@ -133,12 +134,20 @@ public sealed class ClickOfTheLastLookTests
 
     // The gate is told the arguments as the seams get them: the window of those arguments, 0 for «the one in front».
     private static (ExternalCapabilityReceipt Receipt, IReadOnlyList<nint> Judged, nint Looked) Click(
-        string arguments, bool refuseFront, bool refuseLooked = false, bool closeTheLookedWindow = false)
+        string arguments, bool refuseFront, bool refuseLooked = false, bool closeTheLookedWindow = false,
+        bool needsALivingLook = false)
     {
         nint window = CreateWindowEx(0x08000080, "STATIC", "BAXY look fixture", 0x90000000u, -31000, -31000, 400, 300, 0, 0, 0, 0);
         Assert.That(window != 0, Is.True, $"CreateWindowEx failed: {Marshal.GetLastPInvokeError()}");
         try
         {
+            // The tests that need the look's window judged (not the one in front) need it to be a living, visible window
+            // by the same measure the provider uses (VisibleControlSurface.IsAlive). Where the session cannot show the
+            // fixture (no desktop: the suites of the 1650) the provider rightly treats the look as gone, and there is
+            // nothing to judge: inconclusive, not a pass and not a failure of the provider.
+            if (needsALivingLook)
+                Assume.That(VisibleControlSurface.IsAlive(window), Is.True,
+                    "this session shows no window for the fixture: the look's window cannot be judged");
             var worker = new ComputerUsePerceptionTests.ScriptedUiaWorker(
                 "{\"ok\":true,\"error\":\"\",\"hwnd\":" + (long)window + ",\"window\":\"Tienda\"," + View);
             var adapter = new WindowsVisibleControlAdapter(worker, null, null, requestedWindow: (_, _) => ValueTask.FromResult(window));

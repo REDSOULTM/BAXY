@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Baxy.Contracts;
 using Baxy.Kernel.Operations;
 using Baxy.Providers.Windows.Applications;
 
@@ -38,6 +39,28 @@ internal sealed class GameLaunchHandler(
         }
 
         ApplicationNameLook? look = await applications.LookForAsync(title, cancellationToken).ConfigureAwait(false);
+        // APP3 (RVT14, condición de «nombres»): the one Start entry bearing the title is a game its store launches (app.open
+        // launches it by that store, AppOpenHandler) and its name is more than the title. The hold weighed the title the
+        // call said, not that game's name: it is said as the one candidate, nothing launched; app_open with its name is
+        // weighed by that name (a game the person did not name waits for their «sí»).
+        if (look?.Name is { } bearing && !SameWords(bearing, title)
+            && await applications.StartAddressAsync(bearing, cancellationToken).ConfigureAwait(false) is { } entry
+            && ApplicationPlaces.GameOfAddress(entry.Address, "launch") is not null)
+        {
+            return OperationOutcome.Failure(
+                ApplicationOpenErrorCodes.ApplicationAmbiguous,
+                result: Facts(writer =>
+                {
+                    writer.WriteString("title", title);
+                    WriteNames(writer, "candidates", [bearing]);
+                    writer.WriteString(
+                        "next",
+                        $"«{title}» is not among the Steam games installed on this PC; the installed game «{bearing}» bears "
+                            + "it in its name and nothing was launched: ask the person whether it is that one, and app_open "
+                            + "with that name launches it");
+                }));
+        }
+
         if (look?.Name is { } name)
         {
             OperationOutcome opened = await open(
@@ -116,12 +139,23 @@ internal sealed class GameLaunchHandler(
 
         writer.WriteString("title", title);
         writer.WriteString("foundIn", "start_menu");
+        // APP3 (RVT14 A1): an entry its store launched (launchedBy) read the game's process: it is not said unread.
         writer.WriteString(
             "next",
-            $"«{title}» is not among the Steam games installed on this PC; the installed application «{name}» was opened "
-                + "for it. Whether the game "
-                + "itself is running was not read: if this is its launcher, starting it is one step more");
+            receipt is { ValueKind: JsonValueKind.Object } launched && launched.TryGetProperty("launchedBy", out _)
+                ? $"«{title}» is not among the Steam games installed on this PC under that name; its Start entry «{name}» "
+                    + "was launched by its store, whose process was read"
+                : $"«{title}» is not among the Steam games installed on this PC; the installed application «{name}» was "
+                    + "opened for it. Whether the game itself is running was not read: if this is its launcher, starting "
+                    + "it is one step more");
     });
+
+    // APP3: two names with the same words, folded, whatever signs stand between them («A: B» is «A B»).
+    private static bool SameWords(string one, string other) => Words(one).SequenceEqual(Words(other));
+
+    private static string[] Words(string name) =>
+        [.. System.Text.RegularExpressions.Regex.Split(CatalogNames.Normalize(name), @"[^\p{L}\p{Nd}+]+")
+            .Where(static word => word.Length > 0)];
 
     private static void WriteNames(Utf8JsonWriter writer, string property, IReadOnlyList<string> names)
     {

@@ -520,7 +520,9 @@ def test_a_name_that_is_no_routine_is_said_with_the_ones_there_are(tmp_path: Pat
     mind, server = _guide_mind(tmp_path, [], [HEADSET, MORNING])
     mind.decide(1, "borra la rutina de la tele")
     told = mind.continue_turn(2, _failed("routine_not_found"))["reply"]
-    assert told == "No tengo ninguna rutina «tele». Tienes: «audifonos» y «buen dia»."
+    # ALAR3 (T15): one at a time is also said by what it is, so the person can tell which one they meant
+    assert told == ("No tengo ninguna rutina «tele». Tienes: «audifonos» y «buen dia» (todos los días a las 10:00 de la "
+                    "mañana te digo «buen día, hoy es otro día»).")
     mind.routines = []
     mind.decide(3, "desactiva la rutina tele")
     assert mind.continue_turn(4, _failed("routine_not_found"))["reply"] == (

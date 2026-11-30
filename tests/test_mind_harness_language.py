@@ -110,7 +110,13 @@ def test_in_english_the_model_reads_no_spanish(tmp_path: Path) -> None:
     assert "Web and browser; Music and audio" in bodies[0]["messages"][0]["content"]
 
 
-def test_in_english_an_update_and_a_repeating_alarm_read_no_spanish(tmp_path: Path) -> None:
+def test_in_english_an_update_and_a_repeating_alarm_read_no_spanish(tmp_path: Path, monkeypatch) -> None:
+    # ALAR5: «from monday» said on a Saturday: the call's first ring (10:10 on Sunday) is not on the day said, so the hold
+    # is the one that tells the dates (it depended on the real day before: on a Monday morning the old text came).
+    import datetime as dt
+    saturday = dt.datetime(2026, 11, 21, 11, 0)
+    monkeypatch.setattr(mind_module.Mind, "_now", staticmethod(lambda: saturday))
+    monkeypatch.setattr(mind_module.Mind, "_today", staticmethod(lambda: saturday.date()))
     # INT36C: the 1.5.3 joins aut1 («actualízate» with no window) and rut15 (an alarm's receipt says what it will do):
     # their turns, a baxy_update check and install and a daily alarm with what it will say, read no Spanish either.
     newer = json.dumps({"status": "completed", "verification": "readback", "observed": {
@@ -121,20 +127,25 @@ def test_in_english_an_update_and_a_repeating_alarm_read_no_spanish(tmp_path: Pa
     alarm = json.dumps({"status": "completed", "verification": "readback", "observed": {
         "kind": "reminder", "title": "Good morning, Aurelio", "dueUtc": "2026-11-16T13:10:00+00:00",
         "dueLocal": "2026-11-16 10:10", "scheduledFor": "Monday 2026-11-16", "recurrence": "daily"}})
-    # INT36E: with rut16 joined, a daily alarm on «every monday» is held once by «said_days»; its data, and the line of
-    # the held call, read no Spanish either, and the same call again sets it.
+    # INT36E: with rut16 joined, a daily alarm on days said (not as every week: VIVA2) is held once by «said_days»; its
+    # data, and the line of the held call, read no Spanish either, and the same call again sets it.
     daily = _call("schedule_alarms", {"action": "create", "kind": "reminder", "at": "10:10",
                                       "title": "Good morning, Aurelio", "recurrence": "daily"})
+    # ALAR5: the call again with the date of the day said sets it (the same call again, with its first ring on another
+    # day, does not run: ring_start_again)
+    dated = _call("schedule_alarms", {"action": "create", "kind": "reminder", "at": "2026-11-23T10:10",
+                                      "title": "Good morning, Aurelio", "recurrence": "daily"})
     mind, server = _mind(tmp_path, [_call("baxy_update", {"action": "check"}), _call("baxy_update", {"action": "install"}),
-                                    _say("Updating now."), daily, daily, _say("Done.")])
+                                    _say("Updating now."), daily, dated, _say("Done.")])
     mind.configure({**CATALOG, "lang": "en"})
     mind.wire_to_op = {**mind.wire_to_op, "baxy_update": "baxy.update", "schedule_alarms": "schedule.alarms"}
     mind.decide(1, "BAXY, update yourself")
     mind.continue_turn(2, newer)
     mind.continue_turn(3, started)
-    mind.decide(4, "every monday at ten past ten in the morning say good morning Aurelio")
+    # I173: a daily call on days said once runs only where the words say something comes back («every morning»)
+    mind.decide(4, "from monday every morning at ten past ten say good morning Aurelio")
     mind.continue_turn(5, alarm)
-    assert len(server.bodies) == 6 and "rings on all seven days" in _read(server.bodies[4])
+    assert len(server.bodies) == 6 and "The next Monday is 2026-11-23" in _read(server.bodies[4])
     for body in server.bodies:
         read = _read(body)
         assert not ACCENTS.search(NAMES.sub("", read)), ACCENTS.findall(read)
@@ -260,3 +271,88 @@ def test_in_english_the_note_after_its_own_question_says_what_a_no_does() -> Non
     assert "a plain no means no tool call this turn" in mind_module.OFFERED_NOTE
     harness_language.use("es")
     assert mind_module.OFFERED_NOTE is spanish
+
+
+def test_in_english_a_daily_alarm_on_days_said_as_every_week_ends_the_turn_in_english(tmp_path: Path) -> None:
+    # VIVA2: the held call and the same call again (which does not run) read no Spanish either.
+    daily = _call("schedule_alarms", {"action": "create", "kind": "reminder", "at": "10:10",
+                                      "title": "Good morning, Aurelio", "recurrence": "daily"})
+    mind, server = _mind(tmp_path, [daily, daily, _say("Done.")])
+    mind.configure({**CATALOG, "lang": "en"})
+    mind.wire_to_op = {**mind.wire_to_op, "schedule_alarms": "schedule.alarms"}
+    assert mind.decide(1, "every monday at ten past ten in the morning say good morning Aurelio")["kind"] != "action"
+    assert len(server.bodies) == 3
+    for body in server.bodies:
+        read = _read(body)
+        assert not ACCENTS.search(NAMES.sub("", read)), ACCENTS.findall(read)
+        assert not WORDS.search(read), WORDS.findall(read)
+    assert "the same call again does not run" in _read(server.bodies[1])
+    assert "nothing ran again" in _read(server.bodies[2])
+
+
+# A4EN1 (RVL31 A4): in English, a «yes» that does not reach a press (no question that named the button, a label not
+# said, the dialog's buttons not read) was told to the model in Spanish: seven texts had no English in the data.
+def _english_dialog_session(tmp_path: Path, question: str, held: str, buttons_read: bool = True) -> tuple[list[dict], dict]:
+    """«close Word» → the dialog the App sends → another request where the model holds the button ``held`` and asks
+    ``question`` → «Yes.»: the bodies the model read from the dialog on, and the step the mind took with the yes."""
+    import test_mind_gua9_cadena as chain
+    mind, server = _mind(tmp_path, [
+        _call("app_close", {"appId": "Word"}), _say("Word asks whether to save."),
+        _call("input_visible_click", {"label": held, "consequence": None}), _say(question),
+        _call("confirm_pending", {"answer": "yes"}), _call("confirm_pending", {"answer": "yes"}),
+        _say("Should I press «%s»?" % held)])
+    mind.use_language("en")
+    mind.system = mind_module.SYSTEM  # what configure sets with the catalog: the system text in the language chosen
+    assert harness_language.current() == "en"
+    mind.decide(1, "close Word")
+    closed = json.loads(chain.CLOSED)
+    if not buttons_read:
+        closed["observed"]["dialog"].pop("buttons")
+    mind.continue_turn(2, json.dumps(closed))
+    told = dict(chain.TOLD)
+    if not buttons_read:
+        told.pop("buttons")
+    step = mind.decide(3, "leave it. Open Notepad, type hello and press enter", dialog=told)
+    if not buttons_read:
+        return server.bodies, step
+    assert step["operation"] == "input_visible_click"
+    pending = chain.PENDING_CLICK if held == "No guardar" else chain.CANCEL["pendingConfirmation"]
+    mind.continue_turn(4, chain.ASK_CLICK, final=True)
+    step = mind.decide(5, "Yes.", pending, dialog=told)
+    assert not chain._ran_yes(step) and step["arguments"] == {"answer": "unclear"}
+    mind.continue_turn(6, chain.ASK_CLICK)
+    return server.bodies, step
+
+
+def _no_spanish(bodies: list[dict]) -> None:
+    for body in bodies:
+        read = _read(body)
+        assert not ACCENTS.search(NAMES.sub("", read)), ACCENTS.findall(read)
+        assert not WORDS.search(read), WORDS.findall(read)
+
+
+def test_in_english_a_yes_that_does_not_reach_a_press_reads_no_spanish(tmp_path: Path, monkeypatch) -> None:
+    # A yes to a question that did not name «No guardar»: the turn's note (UNNAMED_YES_NOTE and its parts) and the
+    # facts line (NOT_LABEL_SAID_REFUSED) are English, and say the same: the yes is no yes to that press.
+    monkeypatch.delenv("BAXY_AYUDAS", raising=False)
+    bodies, _ = _english_dialog_session(tmp_path, "Do you want me to keep the document?", "No guardar")
+    _no_spanish(bodies)
+    read = _read(bodies[-1])
+    assert "does not count as a yes to that press" in read or "not a yes to that press" in read
+    assert "was not pressed" in read
+
+
+def test_in_english_a_yes_to_a_held_button_that_decides_the_work_reads_no_spanish(tmp_path: Path, monkeypatch) -> None:
+    # The other kind (NOT_NAMED_YES_REFUSED): «Cancelar» held, the question did not name it.
+    monkeypatch.delenv("BAXY_AYUDAS", raising=False)
+    bodies, _ = _english_dialog_session(tmp_path, "Shall I close it without saving?", "Cancelar")
+    _no_spanish(bodies)
+    assert "was not pressed" in _read(bodies[-1])
+
+
+def test_in_english_a_dialog_whose_buttons_were_not_read_says_so_in_english(tmp_path: Path, monkeypatch) -> None:
+    # DIALOG_BUTTONS_UNREAD: «Buttons: no leídos» read half in Spanish.
+    monkeypatch.delenv("BAXY_AYUDAS", raising=False)
+    bodies, _ = _english_dialog_session(tmp_path, "unused", "No guardar", buttons_read=False)
+    _no_spanish(bodies)
+    assert "Buttons: not read" in _read(bodies[-1]) or "buttons: not read" in _read(bodies[-1]).lower()

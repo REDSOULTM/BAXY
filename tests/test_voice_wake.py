@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from baxy_mind.voice import RATE, StaggeredWake
+from baxy_mind.voice import RATE, StaggeredWake, wake_primer_s
 
 
 @dataclass
@@ -40,7 +40,7 @@ def test_copies_are_primed_a_fraction_of_a_chunk_apart_and_told_in_the_audios_ti
     made: list[FakeDetector] = []
 
     def make() -> FakeDetector:
-        made.append(FakeDetector(at=2.0))
+        made.append(FakeDetector(at=2.0 + wake_primer_s(FakeDetector.shift)))  # its own time begins with the primer
         return made[-1]
 
     wake = StaggeredWake(make, 2, rearm_s=2.0)
@@ -170,7 +170,8 @@ def _listening_quietly(speech: bool):
             pass
 
         def marks(self, block, settle: bool = False) -> np.ndarray:
-            return np.full(len(block), speech, bool)
+            self.first = np.full(len(block), speech, bool)  # Vad.first: the same at SPEECH_FIRST_P
+            return self.first
 
     listening = object.__new__(_voice.Voice)
     listening._mode, listening._detector, listening._vad = "wake", _CountingWake(), _Marks()
@@ -240,8 +241,8 @@ def test_a_fast_package_that_does_not_load_leaves_k5_alone(tmp_path, monkeypatch
 
 def _either(k5_at: float, fast_at: float):
     from baxy_mind import voice as _voice
-    k5 = StaggeredWake(lambda: FakeDetector(at=k5_at), 1, rearm_s=2.0)
-    fast = StaggeredWake(lambda: FakeDetector(at=fast_at), 1, rearm_s=2.0)
+    k5 = StaggeredWake(lambda: FakeDetector(at=k5_at + wake_primer_s(FakeDetector.shift)), 1, rearm_s=2.0)  # primer first
+    fast = StaggeredWake(lambda: FakeDetector(at=fast_at + wake_primer_s(FakeDetector.shift)), 1, rearm_s=2.0)
     return _voice.EitherWake(k5, fast), k5
 
 
@@ -271,8 +272,8 @@ def test_either_resets_both_and_scores_are_k5s() -> None:
     assert _heard(wake, 2) == [1.0]
     wake.reset()
     assert _heard(wake, 2) == [1.0]  # both heard from zero again, the re-arm with them
-    k5._copies[0].trace = [(0.5, 0.2)]
-    assert wake.scores() == [(0.5, 0.2)]
+    k5._copies[0].trace = [(0.5 + k5.primer_s, 0.2)]
+    assert wake.scores() == [(0.5, 0.2)]  # in the audio's time, the primer taken off
 
 
 def test_a_package_names_how_long_f44_holds_its_firings_and_k5_keeps_the_second(tmp_path) -> None:
@@ -315,3 +316,111 @@ def test_no_wake_folder_given_loads_none_from_the_current_folder(tmp_path, monke
     assert loaded == [] and ear._detector is None
     assert ear.failure == "BAXY_RENEW_WAKE_DIR has no wake word"
     assert "BAXY_RENEW_WAKE_DIR has no wake word" in capsys.readouterr().err
+
+
+class _Listener:
+    """Keeps what it hears since its last reset; «Baxy» once its own time passes `at`, told in that time."""
+
+    shift = 4  # k6r: decides every 40 ms (no chunks)
+
+    def __init__(self, at: float = 99.0) -> None:
+        self.at = at
+        self.reset()
+
+    def reset(self) -> None:
+        self.heard: list[np.ndarray] = []
+
+    def accept(self, audio: np.ndarray) -> list[Hit]:
+        before = sum(len(b) for b in self.heard)
+        self.heard.append(np.array(audio, np.float32, copy=True))
+        at = round(self.at * RATE)
+        return [Hit(self.at, 0.9)] if before < at <= before + len(audio) else []
+
+
+def test_after_each_reset_the_detector_hears_a_quiet_room_before_the_audio() -> None:
+    """WAK1 (real use, 17/18-11): BAXY resets the detector when it starts to speak and feeds it nothing while it speaks,
+    so the next call reached a detector with no past: reset 0.1 s before «Baxi» it heard 83 of 101 real calls it hears
+    with its past. Before the first audio after a reset it hears WAKE_PRIME_S of a quiet room (low noise, never digital
+    silence nor a sound)."""
+    from baxy_mind import voice as _voice
+    made: list[_Listener] = []
+    wake = StaggeredWake(lambda: made.append(_Listener()) or made[-1], 1, rearm_s=2.0)
+    block = np.full(1600, 0.2, np.float32)
+    wake.accept(block)
+    heard = wake._copies[0].heard
+    assert len(heard) == 2 and np.array_equal(heard[1], block)
+    primer = heard[0]
+    assert len(primer) == round(wake.primer_s * RATE) and wake.primer_s == pytest.approx(_voice.WAKE_PRIME_S)
+    assert 0.0 < float(np.sqrt(np.mean(primer ** 2))) <= 0.002 and np.abs(primer).max() < 0.02
+    wake.accept(block)
+    assert len(wake._copies[0].heard) == 3  # once per reset
+    wake.reset()  # BAXY starts to speak
+    wake.accept(block)
+    assert len(wake._copies[0].heard) == 2 and np.array_equal(wake._copies[0].heard[0], primer)
+
+
+def test_a_call_after_the_primer_is_told_in_the_audios_time() -> None:
+    from baxy_mind import voice as _voice
+    wake = StaggeredWake(lambda: _Listener(at=_voice.WAKE_PRIME_S + 0.3), 1, rearm_s=2.0)
+    heard = []
+    for _ in range(5):
+        heard += wake.accept(np.full(1600, 0.2, np.float32))
+    assert [round(h.time_s, 2) for h in heard] == [0.3]
+
+
+def test_a_firing_inside_the_primer_is_neither_told_nor_holds_the_next_call() -> None:
+    made: list[_Listener] = []
+    wake = StaggeredWake(lambda: made.append(_Listener(at=0.1)) or made[-1], 1, rearm_s=2.0)
+    assert wake.accept(np.zeros(1600, np.float32)) == []
+    first = wake._copies[0]
+    first.at = sum(len(b) for b in first.heard) / RATE + 0.1  # a real call 0.2 s into the audio
+    heard = []
+    for _ in range(3):
+        heard += wake.accept(np.full(1600, 0.2, np.float32))
+    assert [round(h.time_s, 2) for h in heard] == [0.2]
+
+
+@pytest.mark.parametrize("shift", [4, 128])
+def test_the_primer_is_a_whole_number_of_the_detectors_decisions(shift) -> None:
+    """A primer of half a decision moved every later decision of the stream (k6r decides every 4 fbank frames, 40 ms:
+    0.5 s is 12.5 of them; a call 27 s later went 0.94 → 0.28): it is whole decisions, so past the detector's reach
+    after a reset it decides as it did without one."""
+    class _Shifted(_Listener):
+        pass
+    _Shifted.shift = shift
+    wake = StaggeredWake(_Shifted, 1, rearm_s=2.0)
+    wake.accept(np.zeros(1600, np.float32))
+    primer = wake._copies[0].heard[0]
+    assert len(primer) % (shift * RATE // 100) == 0 and len(primer) > 0
+    assert len(primer) / RATE == pytest.approx(wake.primer_s)
+
+
+class _Repeated:
+    """«Baxy» each time its own time passes one of `at`, told in that time; it keeps no audio."""
+
+    shift = 4
+
+    def __init__(self, at: list[float]) -> None:
+        self.at = at
+        self.reset()
+
+    def reset(self) -> None:
+        self.samples = 0
+
+    def accept(self, audio: np.ndarray) -> list[Hit]:
+        before, self.samples = self.samples, self.samples + len(audio)
+        return [Hit(t, 0.9) for t in self.at if before < round(t * RATE) <= self.samples]
+
+
+def test_a_call_repeated_exactly_when_the_rearm_ends_is_told() -> None:
+    """RVT7 W1 (the traces of the real sessions, 18-11): the name said again exactly the re-arm after a firing (the
+    detector decides on a 40 ms grid, so 2.00 s is common) was lost: with the primer taken off both times, their
+    difference came out a rounding under the re-arm (3.36 - 0.48 and 1.36 - 0.48 are 1.9999999999999998 s apart)."""
+    step = _Repeated.shift / 100
+    wake = StaggeredWake(lambda: _Repeated([34 * step, 84 * step, 133 * step]), 1, rearm_s=2.0)
+    assert wake.primer_s == 12 * step
+    heard = []
+    for _ in range(60):
+        heard += wake.accept(np.zeros(1600, np.float32))
+    # the third, one decision before the re-arm ends, is still the same «Baxy» as the second
+    assert [round(h.time_s, 2) for h in heard] == [0.88, 2.88]

@@ -13,7 +13,7 @@ internal static class PumpedWindow
 
     private static readonly ConcurrentDictionary<nint, (Thread Thread, uint Id)> Pumps = new();
 
-    internal static nint Create(string title)
+    internal static nint Create(string title, nint owner = 0)
     {
         nint window = 0;
         uint threadId = 0;
@@ -21,7 +21,7 @@ internal static class PumpedWindow
         var thread = new Thread(() =>
         {
             threadId = GetCurrentThreadId();
-            window = CreateWindowExW(0x08000080, "STATIC", title, 0x90000000u, -31000, -31000, 200, 120, 0, 0, 0, 0);
+            window = CreateWindowExW(0x08000080, "STATIC", title, 0x90000000u, -31000, -31000, 200, 120, owner, 0, 0, 0);
             ready.Set();
             while (GetMessageW(out Message message, 0, 0, 0) > 0)
                 _ = DispatchMessageW(ref message);

@@ -363,6 +363,7 @@ internal sealed class Installation(
         InstallPaths.MarkAsBaxys(paths.Staging);
         long unpacked = 0;
         long whole = Math.Max(manifest.InstalledBytes, 1);
+        List<RuntimeHashSeed.Unpacked> hashed = [];
         foreach (ReleaseArchive archive in archives.Where(archive => !plans.ContainsKey(archive)))
         {
             using ConcatenatedStream stream = new(parts[archive]);
@@ -370,7 +371,11 @@ internal sealed class Installation(
             foreach (ZipArchiveEntry entry in zip.Entries)
             {
                 cancellation.ThrowIfCancellationRequested();
-                await UnpackAsync(entry, paths.Staging, cancellation).ConfigureAwait(false);
+                if (await UnpackAsync(entry, paths.Staging, cancellation).ConfigureAwait(false) is { } written)
+                {
+                    hashed.Add(written);
+                }
+
                 unpacked += entry.Length;
                 progress(InstallPhase.Unpacking, unpacked, Math.Max(whole, unpacked));
             }
@@ -416,6 +421,10 @@ internal sealed class Installation(
         {
             Volatile.Write(ref swapping, false);
         }
+
+        // ARR2 (P1): the hashes taken while unpacking, for the App's first start (RuntimeHashSeed).
+        await RuntimeHashSeed.SeedAsync(paths.Root, Directory.Exists(paths.Previous) ? paths.Previous : null, hashed)
+            .ConfigureAwait(false);
 
         if (!keepPrevious)
         {
@@ -574,7 +583,9 @@ internal sealed class Installation(
         return parts;
     }
 
-    private static async Task UnpackAsync(ZipArchiveEntry entry, string root, CancellationToken cancellation)
+    /// <summary>Unpacks <paramref name="entry"/> under <paramref name="root"/>: a file's hash as it was written and its
+    /// identity once closed (ARR2, RuntimeHashSeed), or null for a folder.</summary>
+    private static async Task<RuntimeHashSeed.Unpacked?> UnpackAsync(ZipArchiveEntry entry, string root, CancellationToken cancellation)
     {
         string target = Path.GetFullPath(Path.Combine(root, entry.FullName));
         if (!target.StartsWith(Path.GetFullPath(root) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
@@ -585,13 +596,20 @@ internal sealed class Installation(
         if (entry.FullName.EndsWith('/'))
         {
             Directory.CreateDirectory(target);
-            return;
+            return null;
         }
 
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-        using Stream source = entry.Open();
-        await using FileStream file = new(target, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20, useAsync: true);
-        await source.CopyToAsync(file, 1 << 20, cancellation).ConfigureAwait(false);
+        string sha256;
+        using (Stream source = entry.Open())
+        {
+            await using FileStream file = new(target, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20, useAsync: true);
+            sha256 = await RuntimeHashSeed.CopyHashingAsync(source, file, cancellation).ConfigureAwait(false);
+        }
+
+        return Baxy.App.RuntimeFileHashCache.Written(target) is { } written
+            ? new RuntimeHashSeed.Unpacked(Path.GetRelativePath(root, target), sha256, written)
+            : null;
     }
 
     private void Replace()
@@ -621,6 +639,33 @@ internal sealed class Installation(
             }
 
             throw new InstallBlockedException(failure.Message, failure);
+        }
+
+        CarryTheUninstaller();
+    }
+
+    /// <summary>
+    /// Review RVT4 (I1): the new folder holds only the release's files, and the copy that uninstalls stayed in the one
+    /// replaced (<see cref="InstallPaths.Previous"/>), which is deleted. It is carried over now, so an update whose new
+    /// copy is then refused (<see cref="WindowsIntegration.Register"/>) keeps an entry with the uninstaller it had, there
+    /// to run. The registration that follows puts this installer in its place; a copy refused here is only logged.
+    /// </summary>
+    private void CarryTheUninstaller()
+    {
+        string had = Path.Combine(paths.Previous, WindowsIntegration.InstallerName);
+        string kept = Path.Combine(paths.Root, WindowsIntegration.InstallerName);
+        if (!File.Exists(had) || File.Exists(kept))
+        {
+            return;
+        }
+
+        try
+        {
+            File.Copy(had, kept);
+        }
+        catch (Exception refused) when (refused is IOException or UnauthorizedAccessException)
+        {
+            Program.Log($"the uninstaller of the BAXY replaced was not carried to the new folder: {refused.Message}");
         }
     }
 

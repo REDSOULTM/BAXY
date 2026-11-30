@@ -119,15 +119,80 @@ public sealed class CardProfileTheirsTests
         // MEN3: the whole fact, typed: which was asked, which is active, nothing applied, and why in figures.
         Assert.That(note, Is.Not.Null);
         Assert.That((bool?)note!["applied"], Is.False);
-        Assert.That((string?)note["asked"], Is.EqualTo("Completo").Or.EqualTo("Complete"));
-        Assert.That((string?)note["active"], Is.EqualTo("Esencial").Or.EqualTo("Essential"));
+        // PERF2 (RVS13 A6): in the words of PERF1's note.
+        Assert.That((string?)note["chosen"], Is.EqualTo("Completo").Or.EqualTo("Complete"));
+        Assert.That((string?)note["running"], Is.EqualTo("Esencial").Or.EqualTo("Essential"));
         Assert.That((double?)note["videoMemoryFreeGb"], Is.EqualTo(3.3));
-        Assert.That((double?)note["askedNeedsGb"], Is.EqualTo(3.8));
+        Assert.That((double?)note["chosenNeedsGb"], Is.EqualTo(3.8));
         Assert.That((string?)note["next"], Does.StartWith("Not applied: the active profile is Es").And.Contain("tries it again"));
         Assert.That(note.ToJsonString(), Does.Not.Contain("alreadyChosen").And.Not.Contain("largest"));
-        Assert.That(profile.StandInNote(new JsonObject { ["setting"] = "tool_profile", ["value"] = "diario" }), Is.Null,
-            "another profile asked: the receipt says it changed");
+        // PERF1: another profile asked is saved and the receipt says it changed; one with more tools than what this start
+        // took did not fit whole at it either (the start takes the first that fits), and that is said beside it. PERF2: told
+        // after the engine wrote it, as the loop does.
+        Baxy.Kernel.Policy.ToolProfileStore.WritePreset(_root, "diario");
+        JsonObject? diario = profile.StandInNote(new JsonObject { ["setting"] = "tool_profile", ["value"] = "diario" });
+        Assert.That(diario?["saved"]?.GetValue<bool>(), Is.True);
+        Assert.That(diario!.ContainsKey("applied"), Is.False, "saved, not refused");
+        Assert.That(profile.StandInNote(new JsonObject { ["setting"] = "tool_profile", ["value"] = "esencial" }), Is.Null,
+            "what runs: the receipt is the truth");
         Assert.That(profile.StandInNote(new JsonObject { ["setting"] = "voice", ["value"] = "off" }), Is.Null);
+    }
+
+    [Test]
+    public void AProfileSavedOverWhatTheCardHeldIsToldAsSavedAndNotRunning()
+    {
+        // PERF1 (RAIL4's live run, 4 GB simulated: «pon el perfil Completo» with BAXY's Esencial for the card → the engine's
+        // «changed»: true, «toolsFrom»: «next_request» → «¡Listo, ya tienes el perfil completo activado!» 10 of 10, and the
+        // next start stood in Esencial for it). The figures are the live run's (freeMb 3292, needMb 3704).
+        var profile = new ToolProfile(_root);
+        profile.FitCard(new ToolProfile.CardFitted("esencial", 3292, 3704), shortCard: true);
+        Baxy.Kernel.Policy.ToolProfileStore.WritePreset(_root, ToolProfile.Completo);
+        var completo = new JsonObject { ["setting"] = "tool_profile", ["value"] = ToolProfile.Completo };
+
+        JsonObject? note = profile.StandInNote(completo);
+        Assert.That(note, Is.Not.Null, "the engine cannot know the card; the App does");
+        Assert.That((bool?)note!["saved"], Is.True);
+        Assert.That((string?)note["chosen"], Is.EqualTo("Completo").Or.EqualTo("Complete"));
+        Assert.That((string?)note["running"], Is.EqualTo("Esencial").Or.EqualTo("Essential"));
+        Assert.That((string?)note["measuredAt"], Is.EqualTo("this_start"));
+        Assert.That((double?)note["videoMemoryFreeGb"], Is.EqualTo(3.2));
+        Assert.That((double?)note["chosenNeedsGb"], Is.EqualTo(3.6));
+        Assert.That((string?)note["toolsFrom"], Is.EqualTo("next_request_if_it_fits"));
+        Assert.That((string?)note["next"], Does.Contain("still runs in this reply").And.Contain("by itself"));
+
+        // Diario: it did not fit whole at this start either, its need was not measured.
+        JsonObject? diario = profile.StandInNote(new JsonObject { ["setting"] = "tool_profile", ["value"] = "diario" });
+        Assert.That((string?)diario?["measuredAt"], Is.EqualTo("this_start"));
+        Assert.That(diario!.ContainsKey("chosenNeedsGb"), Is.False, "only the first need asked of the start is known");
+        Assert.That(profile.StandInNote(new JsonObject { ["setting"] = "tool_profile", ["value"] = "esencial" }), Is.Null);
+        Assert.That(profile.StandInNote(new JsonObject { ["setting"] = "voice", ["value"] = "off" }), Is.Null);
+
+        // Another start: nothing measured until its hello; a card that holds the first need says nothing.
+        profile.StartAgain();
+        Assert.That(profile.StandInNote(completo), Is.Null);
+        profile.FitCard(null, shortCard: false);
+        Assert.That(profile.StandInNote(completo), Is.Null, "6 GB: Completo fits, «changed»: true is the truth");
+    }
+
+    [Test]
+    public void TheSavedNoteGoesInsideTheEnginesCompletedReceipt()
+    {
+        // PERF1: saved, so completed; what the App knows replaces the engine's «toolsFrom», which could not know the card.
+        const string engine = """{"status":"completed","verification":"readback","observed":{"version":1,"setting":"tool_profile","value":"completo","changed":true,"toolsFrom":"next_request","modelGetsReady":"after_this_reply","appStaysOpen":true,"conversationKept":true}}""";
+        var profile = new ToolProfile(_root);
+        profile.FitCard(new ToolProfile.CardFitted("esencial", 3292, 3704), shortCard: true);
+        Baxy.Kernel.Policy.ToolProfileStore.WritePreset(_root, ToolProfile.Completo);
+
+        string told = NativeTurnLoop.SavedOverTheCard(
+            engine, profile.StandInNote(new JsonObject { ["setting"] = "tool_profile", ["value"] = ToolProfile.Completo })!);
+        TestContext.Out.WriteLine(told);
+        JsonObject facts = JsonNode.Parse(told)!.AsObject();
+        Assert.That((string?)facts["status"], Is.EqualTo("completed"));
+        JsonObject observed = facts["observed"]!.AsObject();
+        Assert.That((bool?)observed["changed"], Is.True);
+        Assert.That((string?)observed["toolsFrom"], Is.EqualTo("next_request_if_it_fits"));
+        Assert.That((string?)observed["measuredAt"], Is.EqualTo("this_start"));
+        Assert.That((string?)observed["running"], Is.EqualTo("Esencial").Or.EqualTo("Essential"));
     }
 
     [Test]
@@ -135,13 +200,13 @@ public sealed class CardProfileTheirsTests
     {
         // The live ARR3 runs: «changed»: false (their file named it) was read as «Ya estás en el perfil Completo».
         string told = NativeTurnLoop.StoodIn("""{"setting":"tool_profile","value":"completo","changed":false}""",
-            new JsonObject { ["applied"] = false, ["active"] = "Esencial" });
+            new JsonObject { ["applied"] = false, ["running"] = "Esencial" });
         JsonObject facts = JsonNode.Parse(told)!.AsObject();
         Assert.That(facts.ContainsKey("changed"), Is.False);
         Assert.That((string?)facts["status"], Is.EqualTo("failed"), "what was asked does not run now");
         Assert.That((string?)facts["error"], Is.EqualTo(ToolProfile.StoodInCode));
         Assert.That((bool?)facts["applied"], Is.False);
-        Assert.That((string?)facts["active"], Is.EqualTo("Esencial"));
+        Assert.That((string?)facts["running"], Is.EqualTo("Esencial"));
     }
 
     [Test]

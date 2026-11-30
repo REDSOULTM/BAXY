@@ -161,6 +161,34 @@ public sealed class OverlayModelTests
         });
     }
 
+    // CLI3 (sessions of 17/18-11) and review RVT4 (B1): a look that read the window and the click that failed on it said
+    // «◐ Hecho en parte» while the reply said «No pude»; but in «dime X y haz Y» the read was asked and done, and «No pude»
+    // would say less than was done. No typed fact of a step says whether a read was asked (V5.md, known limit): the
+    // doubtful case stays «Hecho en parte», which is true (a read was done); only a turn with nothing done is «No pude».
+    [Test]
+    public void ATurnWithAReadDoneAndAFailedStepIsPartlyDoneAndOneWithNothingDoneIsNot()
+    {
+        var looked = new OverlayModel();
+        looked.Apply(You("y1", "pulsa el botón"), T0);
+        looked.Apply(Reply("No pude.", ("s1", "Mirar la ventana", "read"), ("s2", "Pulsar en la ventana", "fail")), T0.AddSeconds(2));
+        var typed = new OverlayModel();
+        typed.Apply(You("y1", "escribe en la caja"), T0);
+        typed.Apply(Reply("No pude.", ("s1", "Mirar la ventana", "read"), ("s2", "Pulsar en la ventana", "fail"),
+            ("s3", "Escribir texto", "sent")), T0.AddSeconds(2));
+        var nothing = new OverlayModel();
+        nothing.Apply(You("y1", "pulsa el botón"), T0);
+        nothing.Apply(Reply("No pude.", ("s1", "Mirar la ventana", "fail"), ("s2", "Pulsar en la ventana", "skip")), T0.AddSeconds(2));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(looked.Snapshot(T0.AddSeconds(3), 8, false)!.Title, Is.EqualTo("◐ Hecho en parte"),
+                "a read was done; whether it was asked no typed fact says");
+            Assert.That(typed.Snapshot(T0.AddSeconds(3), 8, false)!.Title, Is.EqualTo("◐ Hecho en parte"),
+                "a text went out: something was done, if not checked");
+            Assert.That(nothing.Snapshot(T0.AddSeconds(3), 8, false)!.Title, Is.EqualTo("✕ No pude"));
+        });
+    }
+
     // INT16, blind review of the texts: Personalización says «Si algo falla, se queda 20 s»; a turn partly done has a
     // step that failed too.
     [Test]

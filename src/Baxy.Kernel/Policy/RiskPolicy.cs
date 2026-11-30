@@ -61,6 +61,16 @@ public static partial class RiskPolicy
         "memory.enable",
     };
 
+    // GUAM2 (MEM1, banco: «quita la memoria» / «no quiero que recuerdes nada, apaga la memoria» → memory.session.clear
+    // borró lo recordado sin «sí» y dejó la memoria encendida, 4-5 de 15 en Diario y Completo; la respuesta dijo «Olvidé lo
+    // de esta conversación.» de algo que nadie pidió). What BAXY remembers is the person's to see, edit and erase
+    // (identity, «Memoria y privacidad»): erasing it waits for their «sí», as memory.forget does (confirmationRequired,
+    // irreversible); the catalog's label (low_reversible) is cited by historical seals and does not change. Bypass asks nothing.
+    private static readonly HashSet<string> ErasuresRequiringConfirmation = new(StringComparer.Ordinal)
+    {
+        "memory.session.clear",
+    };
+
     // landingRead: the handler's preflight read where this exact invocation lands and lowered its risk; only the
     // undeclared Enter or space rule (K-2, PressesUndeclared), which stands because this policy cannot see that, yields.
     public static PolicyDecision Evaluate(
@@ -102,7 +112,9 @@ public static partial class RiskPolicy
         return risk switch
         {
             OperationRisk.ReadOnly => PolicyDecision.Allow,
-            OperationRisk.Reversible => PolicyDecision.Allow,
+            OperationRisk.Reversible => operation is not null && ErasuresRequiringConfirmation.Contains(operation)
+                ? PolicyDecision.RequireConfirmation
+                : PolicyDecision.Allow,
             // privacy_sensitive: leer, copiar, capturar, escribir, radios y ajustes no
             // destruyen nada (D3); instalar pregunta desde la decisión 8 del dueño. Encender una guarda de privacidad
             // de BAXY que el dueño apagó (la memoria) pregunta (encargo 76).

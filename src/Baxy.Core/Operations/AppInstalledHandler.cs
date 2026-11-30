@@ -49,6 +49,17 @@ internal sealed class AppInstalledHandler(IApplicationInventoryProvider provider
                 writer.WriteEndArray();
             }
 
+            // APP2 (grupo 9): the installed names with every word asked, apart from the closest ones (as app.open says
+            // them); a name the catalog lacks with such names around it was told «not installed».
+            if (!observed.Installed && observed.WithEveryWord is { Count: > 0 } every)
+            {
+                AppOpenHandler.WriteEveryWord(writer, every);
+                if (ModelAids.On(ModelAids.NameHolderNext))
+                {
+                    writer.WriteString("next", AppOpenHandler.InstalledEveryWordNext(observed.RequestedName, every));
+                }
+            }
+
             writer.WriteString(
                 "authority",
                 observed.InstalledVersion is null
@@ -63,7 +74,8 @@ internal sealed class AppInstalledHandler(IApplicationInventoryProvider provider
 
 internal sealed class ApplicationWindowStatusHandler(
     IApplicationInventoryProvider provider,
-    LaunchProvenance? provenance = null)
+    LaunchProvenance? provenance = null,
+    IWindowControlProvider? windows = null)
     : IOperationHandler
 {
     private readonly IApplicationInventoryProvider _provider =
@@ -85,6 +97,8 @@ internal sealed class ApplicationWindowStatusHandler(
             return OperationOutcome.Failure(observed.ErrorCode ?? "app_window_status_not_verified");
         }
 
+        IReadOnlyList<WindowCandidate>? named = observed.Installed ? null : await OpenWindowsNamedAsync(name, cancellationToken)
+            .ConfigureAwait(false);
         var buffer = new ArrayBufferWriter<byte>();
         using (var writer = new Utf8JsonWriter(buffer))
         {
@@ -118,12 +132,55 @@ internal sealed class ApplicationWindowStatusHandler(
                     }
                 }
             }
-            else writer.WriteBoolean("inStartCatalog", false);
+            else
+            {
+                // CONS1 (VIVO33 caso 30, F 2 de 2): «¿está abierta la consola X?» with the console in front was read from
+                // {"inStartCatalog":false} as «no está abierta». The result says what it looked at, and the open window that
+                // bears the name, if there is one, by its own field (never its title in a sentence).
+                writer.WriteBoolean("inStartCatalog", false);
+                writer.WriteStartArray("lookedAt");
+                writer.WriteStringValue("start_catalog");
+                if (windows is not null)
+                    writer.WriteStringValue("exact_window_names");
+                writer.WriteEndArray();
+                if (named is { Count: > 0 })
+                    WindowControlResultJson.WriteCandidates(writer, "openWindows", named);
+                writer.WriteString("next", CatalogOnlyNext(named is { Count: > 0 }));
+            }
+
             writer.WriteString("authority", "windows_start_catalog_and_visible_window_snapshot");
             writer.WriteEndObject();
         }
         using JsonDocument document = JsonDocument.Parse(buffer.WrittenMemory);
         return OperationOutcome.Success(document.RootElement.Clone());
+    }
+
+    // CONS1: the open windows that bear the name as a whole title or as a program's name, which is all a name outside the
+    // Start catalog can be looked for by; none when the provider is not given or finds none.
+    private async ValueTask<IReadOnlyList<WindowCandidate>> OpenWindowsNamedAsync(
+        string name, CancellationToken cancellationToken)
+    {
+        if (windows is null)
+            return [];
+        WindowResolveResult byTitle = await windows.ResolveAsync(name, 20, cancellationToken, byTitle: true)
+            .ConfigureAwait(false);
+        if (byTitle.Succeeded && byTitle.Verified && byTitle.Windows.Count > 0)
+            return byTitle.Windows;
+        WindowResolveResult byProgram = await windows.ResolveAsync(name, 20, cancellationToken).ConfigureAwait(false);
+        return byProgram.Succeeded && byProgram.Verified ? byProgram.Windows : [];
+    }
+
+    private string CatalogOnlyNext(bool found)
+    {
+        string resolve = WireNames.Of("window.resolve");
+        string look = WireNames.Of("input.visible.controls");
+        return found
+            ? "the Start catalog does not list that name; the open windows that bear it as their whole title or as their "
+                + "program are in openWindows (their windowId, program and state): a window with that name is open"
+            : "the Start catalog does not list that name"
+                + (windows is null ? string.Empty : ", and no open window bears it as its whole title or as its program")
+                + $"; that does not say that no window holds it: {resolve} with it as applicationName, or {look} with it "
+                + "as application, looks at the open windows";
     }
 
     // True when BAXY launched any of the windows, false when it launched none of them, null with no window or when one

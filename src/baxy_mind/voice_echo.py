@@ -2,8 +2,8 @@
 (acoustic echo cancellation).
 
 Real use (2026-11-03): the owner listened to a song on the PC's speakers and its words went into the transcript. The
-reference is what Windows sends to the default output device (WASAPI loopback, PyAudioWPatch), the canceller WebRTC's
-AEC3 (pywebrtc-audio), both already pinned in the runtime lock; it runs in the microphone's own callback, so each block
+reference is what Windows sends to the default output device (WASAPI loopback, read with ctypes: voice_loopback.py), the
+canceller WebRTC's AEC3 (pywebrtc-audio, runtime_wheels); it runs in the microphone's own callback, so each block
 is paired with the reference of the moment it arrived and nothing waits for the recognizer. The choice (AEC3 against
 Windows' Voice Capture DSP, the Communications category, SpeexDSP and neural cancellers) and what was measured live in
 documentacion/CANCELACION_DE_ECO.md.
@@ -18,7 +18,7 @@ import sys
 import threading
 from collections import deque
 from fractions import Fraction
-from typing import Any, Callable, NamedTuple
+from typing import Callable, NamedTuple
 
 import numpy as np
 
@@ -88,34 +88,24 @@ class Loopback:
     """What the default output device plays, as mono at ``rate``; silence when nothing plays (WASAPI sends nothing)."""
 
     def __init__(self, rate: int) -> None:
-        import pyaudiowpatch as pa
+        from .voice_loopback import WasapiLoopback
         self._lock = threading.Lock()
         self._held: deque[np.ndarray] = deque()
         self._samples = 0
         self._rate = rate
+        self._resample: Resampler | None = None
         self.trimmed = 0                # samples dropped to keep the lead (SLACK_HIGH_S); measured, never used to decide
-        self._audio = pa.PyAudio()
-        try:
-            device = self._audio.get_default_wasapi_loopback()
-            source = int(device["defaultSampleRate"])
-            self._channels = int(device["maxInputChannels"])
-            self._resample = Resampler(source, rate)
-            self._stream = self._audio.open(format=pa.paFloat32, channels=self._channels, rate=source, input=True,
-                                            input_device_index=device["index"], frames_per_buffer=source // 100,
-                                            stream_callback=self._heard)
-            self.name = str(device["name"])
-        except BaseException:
-            self._audio.terminate()
-            raise
-        self._continue = pa.paContinue
+        self._reader = WasapiLoopback(self._heard)
+        self.name = self._reader.name
 
-    def _heard(self, data: bytes, _frames: int, _time: Any, _status: int) -> tuple[None, int]:
-        audio = np.frombuffer(data, np.float32).reshape(-1, self._channels).mean(axis=1)
-        out = self._resample(audio)
+    def _heard(self, audio: np.ndarray, source: int) -> None:
+        """One packet of the loopback (frames × channels at ``source`` Hz), on the reader's thread."""
+        if self._resample is None:
+            self._resample = Resampler(source, self._rate)
+        out = self._resample(audio.mean(axis=1))
         with self._lock:
             self._held.append(out)
             self._samples += len(out)
-        return None, self._continue
 
     def take(self, count: int) -> np.ndarray:
         """The ``count`` oldest samples held, after dropping what makes the lead too long; zeros before what came when
@@ -149,11 +139,12 @@ class Loopback:
                 self._held[0] = head[count:]
                 count = 0
 
+    def failed(self) -> bool:
+        """Whether the reader ended by itself (voice_loopback): ``take`` hands zeros from then on."""
+        return self._reader.failed
+
     def close(self) -> None:
-        try:
-            self._stream.close()
-        finally:
-            self._audio.terminate()
+        self._reader.close()
 
 
 class ReferenceGain:
@@ -204,10 +195,12 @@ class EchoCanceller:
 
 
 class Stage(NamedTuple):
-    """What the microphone's opening holds: each block through the canceller, the closing, and what was played."""
+    """What the microphone's opening holds: each block through the canceller, the closing, what was played, and
+    whether its loopback ended by itself (RVT6 E2: then nothing is taken out any more)."""
     cancel: Callable[[np.ndarray], np.ndarray]
     close: Callable[[], None]
     played: Callable[[float], np.ndarray]
+    failed: Callable[[], bool] = lambda: False
 
 
 def open_stage(rate: int) -> Stage | None:
@@ -228,4 +221,4 @@ def open_stage(rate: int) -> Stage | None:
         return None
     sys.stderr.write(f"baxy_mind_renew_voice: echo cancellation on: {loopback.name}\n")
     sys.stderr.flush()
-    return Stage(canceller, loopback.close, canceller.played)
+    return Stage(canceller, loopback.close, canceller.played, loopback.failed)

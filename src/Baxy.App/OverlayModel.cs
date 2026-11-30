@@ -43,6 +43,7 @@ internal sealed class OverlayModel
     private bool _busy;
     private DateTimeOffset? _startedAt;
     private DateTimeOffset? _endedAt;
+    private bool _aside;
     private (string Id, string Said, string? Risk, string? Context, bool EffectStarted, DateTimeOffset Expires)? _card;
 
     internal void Apply(JsonObject eventData, DateTimeOffset now)
@@ -85,6 +86,30 @@ internal sealed class OverlayModel
             _notTaken = card;
         }
     }
+
+    /// <summary>
+    /// VIS3 (real session, 17-11-2026: BAXY asked the person to press a button that its own overlay covered, where a failed
+    /// step keeps it 20 s): the pointer came onto the overlay. Unless its card waits for a «sí» (the pointer comes for its
+    /// answers), it steps aside to the other corner of its side until the next request (<see cref="CornerFor"/>); once, so
+    /// the pointer that follows it can click it there.
+    /// </summary>
+    internal void PointerOn(DateTimeOffset now, bool english)
+    {
+        if (Snapshot(now, 0, english) is { Kind: not "ask" })
+        {
+            _aside = true;
+        }
+    }
+
+    /// <summary>Where the overlay goes: the corner the person chose (tl, tr, bl, br) or, once the pointer came onto it in
+    /// this request, the other one of the same side.</summary>
+    internal string CornerFor(string chosen) => !_aside ? chosen : chosen switch
+    {
+        "tl" => "bl",
+        "bl" => "tl",
+        "tr" => "br",
+        _ => "tr",
+    };
 
     /// <summary>Null when there is nothing to show: no request yet, or the end was shown long enough.</summary>
     /// <param name="hideSeconds">How long the end stays; 0 keeps it until the next request.</param>
@@ -149,6 +174,7 @@ internal sealed class OverlayModel
                 _card = null;
                 _startedAt = now;
                 _endedAt = null;
+                _aside = false;
                 break;
             case "baxy":
                 if (item["steps"] is JsonArray list)

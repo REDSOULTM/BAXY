@@ -176,6 +176,33 @@ public static partial class WindowsModelResourceReader
     }
 
     /// <summary>
+    /// The process table: every process id this process can read, with its parent's id and when it started (MSES2: BAXY's
+    /// own tree, to tell its voice from what else sounds; I171, A3 of RVL26: Windows keeps the parent's id after the parent
+    /// ended and ids are reused, so a child is the parent's only if it started after it). A process that ended or is not
+    /// readable is left out.
+    /// </summary>
+    public static IReadOnlyDictionary<int, (int Parent, DateTime Started)> ProcessParents()
+    {
+        var parents = new Dictionary<int, (int Parent, DateTime Started)>();
+        foreach (Process process in Process.GetProcesses())
+        {
+            using (process)
+            {
+                try
+                {
+                    parents[process.Id] = (ParentOf(process.Handle), process.StartTime.ToUniversalTime());
+                }
+                catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException)
+                {
+                    // Ended, or not ours to read: not one of BAXY's.
+                }
+            }
+        }
+
+        return parents;
+    }
+
+    /// <summary>
     /// The process and every process under it, at any depth, with their executable's name. It lists the process table
     /// once, so it is read only when asked (Settings › Modelo open), never on the rail's every sample.
     /// </summary>

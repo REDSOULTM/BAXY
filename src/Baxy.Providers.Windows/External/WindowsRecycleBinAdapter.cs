@@ -5,14 +5,17 @@ namespace Baxy.Providers.Windows.External;
 
 internal sealed class WindowsRecycleBinAdapter : IExternalOperationAdapter
 {
+    // RCB1 (S2·13): Clear-RecycleBin reports an error for a drive whose bin it cannot reach after emptying the others;
+    // stopping there failed an emptying that left the bin with 0 items. Its error decides nothing: the count after does,
+    // and an effect is observed only when that count went down.
     private const string EmptyScript = """
         $ErrorActionPreference='Stop'
         $shell=New-Object -ComObject Shell.Application
         function Get-BaxyRecycleCount { @($shell.Namespace(10).Items()).Count }
         $before=Get-BaxyRecycleCount
-        if($before -gt 0){Clear-RecycleBin -Force -ErrorAction Stop}
+        if($before -gt 0){try{Clear-RecycleBin -Force -ErrorAction Stop}catch{}}
         $after=Get-BaxyRecycleCount
-        [pscustomobject]@{version=1;ok=($after -eq 0);beforeCount=$before;afterCount=$after;effectObserved=($before -gt 0);authority='windows_recycle_bin_empty_postread'}|ConvertTo-Json -Compress
+        [pscustomobject]@{version=1;ok=($after -eq 0);beforeCount=$before;afterCount=$after;effectObserved=($after -lt $before);authority='windows_recycle_bin_empty_postread'}|ConvertTo-Json -Compress
         """;
 
     private readonly IExternalProcessRunner _runner;

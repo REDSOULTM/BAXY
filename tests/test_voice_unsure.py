@@ -75,6 +75,7 @@ def _finished(heard: Heard) -> tuple[Voice, list[dict]]:
     listening._write, listening._mode, listening._released, listening._first = written.append, "wake", False, 0
     listening._audio = numpy.full(int(2.5 * voice.RATE), 0.05, numpy.float32)
     listening._speech = numpy.ones(len(listening._audio), bool)
+    listening._soft = listening._speech  # the same marks at SPEECH_FIRST_P (Voice._feed)
     listening._total, listening._start, listening._early_at = len(listening._audio), 0.0, None
     listening._lock, listening._told = threading.Lock(), Heard("")
     listening._event = listening._state = lambda *a: None
@@ -87,7 +88,7 @@ def test_an_unsure_transcript_is_told_as_any_other_and_the_mind_takes_its_doubts
     misheard = Heard.of("Vole, ¿qué tal?", [" Vo", "le", ",", " ¿", "qué", " tal", "?"],
                         [MIDDLE, SURE, SURE, SURE, SURE, SURE, SURE])
     listening, written = _finished(misheard)
-    assert written == [{"type": "voice.transcript", "text": "Vole, ¿qué tal?"}]
+    assert written == [{"type": "voice.transcript", "text": "Vole, ¿qué tal?", "unsure": True}]  # VIS3: and that the ear doubted it
     assert listening.unsure("otra cosa escrita") == []  # typed words are not what was heard
     listening, _ = _finished(misheard)
     assert listening.unsure("Vole, ¿qué tal?") == [("Vole,", math.exp(MIDDLE))]
@@ -95,7 +96,7 @@ def test_an_unsure_transcript_is_told_as_any_other_and_the_mind_takes_its_doubts
     listening, _ = _finished(misheard)
     assert listening.unsure("otra cosa escrita") == [] and listening.unsure("Vole, ¿qué tal?") == []  # taken once
     listening, written = _finished(Heard.of("Lu.", [" Lu", "."], [UNSURE, SURE]))
-    assert written == [{"type": "voice.transcript", "text": "Lu."}]  # however unsure, the model reads it
+    assert written == [{"type": "voice.transcript", "text": "Lu.", "unsure": True}]  # however unsure, the model reads it
     listening, _ = _finished(Heard.of("Cinco.", [" Cinco", "."], [SURE, SURE]))
     assert listening.unsure("Cinco.") == []
 
@@ -156,5 +157,5 @@ def test_a_direct_request_told_from_its_early_transcript_keeps_that_transcripts_
                                       [UNSURE, SURE, SURE, MIDDLE, SURE, SURE])
     _, _, then = listening._finish(0.0)
     then(Heard(""))  # nothing decoded again: the early transcript is the request's
-    assert written == [{"type": "voice.transcript", "text": "abre Steam."}]
+    assert written == [{"type": "voice.transcript", "text": "abre Steam.", "unsure": True}]
     assert listening.unsure("abre Steam.") == [("Steam.", math.exp(MIDDLE))]

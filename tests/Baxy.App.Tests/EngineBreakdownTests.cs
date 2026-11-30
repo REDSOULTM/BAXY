@@ -98,6 +98,18 @@ public sealed class EngineBreakdownTests
         });
     }
 
+    // ARR3B (28-11, laptop of the 1650, 4 cores, HDD; 1.5.7 and pre-v2, 41 cold starts a minute apart, no model): the core's
+    // hello took 6 s at the median and up to 8.8 s in a healthy start, and in 14 of 41 starts it went past the App's 10 s.
+    // Each of those killed a core that was only slow and relaunched it after 10, 20 and 40 s (StartupRetries): 30 to 60 s
+    // of «Arrancando» with nothing said. The budget has to leave room above the slowest healthy hello, not 1.1 times it.
+    [Test]
+    public void TheHelloBudgetLeavesRoomAboveTheSlowestHealthyHello()
+    {
+        TimeSpan slowestHealthyHello = TimeSpan.FromSeconds(8.8);
+
+        Assert.That(CoreStartupBudget.HelloTimeout, Is.GreaterThanOrEqualTo(slowestHealthyHello * 2));
+    }
+
     [Test]
     public void APieceThatStayedUpStartsCountingAgainAndOneThatFellAtOnceDoesNot()
     {

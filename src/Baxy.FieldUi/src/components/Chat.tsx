@@ -26,11 +26,14 @@ const ST: Record<StepStatus, { ic: string | null; label: Words }> = {
    observation that only repeats the status («Leído») is left out instead of said twice. It is open while a step runs,
    when one failed and when one changed a setting of BAXY's own (COR1: a change of the person's settings is never
    only behind the fold); otherwise a click away. Its title says a check only when every step was checked or read (INT13):
-   a step sent without a check, failed, skipped or still running is told as what was done. What went online is said
-   once: a step's line leaves out what the card's foot already says (DEP5: the same search showed twice). */
+   a step sent without a check, failed or skipped is told as what was done. While every step still runs nothing was
+   done yet: it says it is being done, with the overlay's word (APPB9D, VIVO41: on a slow PC «Qué hice» stood 1.6-3.5 s
+   over a call the kernel was about to hold). What went online is said once: a step's line leaves out what the card's
+   foot already says (DEP5: the same search showed twice). */
 function HowChecked({ steps, net, open: always }: { steps: Step[]; net: string | null; open: boolean }) {
   const t = useT();
   const live = steps.some((s) => s.status === 'run' || s.status === 'fail' || s.pin);
+  const working = steps.every((s) => s.status === 'run');
   const checked = steps.every((s) => s.status === 'ok' || s.status === 'same' || s.status === 'read');
   const [mine, setOpen] = useState<boolean | null>(null);
   if (!steps.length) return null;
@@ -39,7 +42,7 @@ function HowChecked({ steps, net, open: always }: { steps: Step[]; net: string |
   return (
     <div className="bx-how">
       <button className="bx-how-t" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {checked ? t('Cómo lo comprobé', 'How I checked it') : t('Qué hice', 'What I did')} · {n} {n === 1 ? t('paso', 'step') : t('pasos', 'steps')}<span className="ar" aria-hidden="true">{open ? '▴' : '▾'}</span>
+        {working ? t('Trabajando', 'Working') : checked ? t('Cómo lo comprobé', 'How I checked it') : t('Qué hice', 'What I did')} · {n} {n === 1 ? t('paso', 'step') : t('pasos', 'steps')}<span className="ar" aria-hidden="true">{open ? '▴' : '▾'}</span>
       </button>
       {open ? (
         <ol className="bx-how-l">

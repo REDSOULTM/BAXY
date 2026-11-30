@@ -43,14 +43,32 @@ public sealed class DesktopMessagingAdapterTests
     public void ADiscordTitleNamesTheRecipientOnlyAsItsConversation(string title, string recipient, bool named) =>
         Assert.That(WindowsDesktopMessagingAutomation.TitleNamesRecipient(title, recipient), Is.EqualTo(named));
 
-    // A quick-switcher row writes the account after the name; it is opened on the name's whole words (C1).
-    [TestCase("Nube77 .nubecita.0001", "Nube77", true)]
+    // A quick-switcher row writes the account after the name. DEMA1 (FALLOS #4: chats of people whose name only began as
+    // the one asked were opened): it is opened only when its own name, the account set aside, is the recipient, as the
+    // title must be; a longer name of the same first words is someone else's and is not pressed.
+    [TestCase("Nube77 .brindlemar.7310", "Nube77", true)]
+    [TestCase("Ana, usuario, ana.91", "Ana", true)]
     [TestCase("Ronaldo", "Ron", false)]
+    [TestCase("Nube77 Fan", "Nube77", false)]
+    [TestCase("Nube77 Fan .ronfan_2", "Nube77", false)]
+    [TestCase("Ana Pérez, usuario, anap", "Ana", false)]
+    [TestCase("Ana Pérez (mensaje directo)", "Ana", false)]
+    [TestCase("Ana Pérez (mensaje directo)", "ana perez", true)]
+    // DEMA2 (RVQ de dema1-bc): a last word is an account only when the switcher writes it as one, after a space and with a dot
+    // before it; «v2», «22», «p.» or «3b» close a name (a group, a person) and set nothing aside.
+    [TestCase("Equipo v2", "Equipo", false)]
+    [TestCase("Ana 22", "Ana", false)]
+    [TestCase("Juan p.", "Juan", false)]
+    [TestCase("Grupo de clase 3b", "Grupo de clase", false)]
+    [TestCase("Ana 22, usuario, ana22", "Ana", false)]
+    [TestCase("Equipo v2", "Equipo v2", true)]
+    [TestCase("Nora Bustos .norab_7", "Nora Bustos", true)]
+    [TestCase("Nora Bustos .norab_7", "Nora", false)]
     // Ronda final 30: a voice channel's row is never opened (it could join the call); a text channel's is.
     [TestCase("Sala de Pedro, Canal de voz, Amigos", "Pedro", false)]
     [TestCase("Pedro's room, Voice channel, Friends", "Pedro", false)]
     [TestCase("pedro, Canal de texto, Amigos", "Pedro", true)]
-    public void ASwitcherRowHoldsTheRecipientsWholeWords(string row, string recipient, bool named) =>
+    public void ASwitcherRowIsOpenedOnlyWhenItsOwnNameIsTheRecipient(string row, string recipient, bool named) =>
         Assert.That(WindowsDesktopMessagingAutomation.RowNamesRecipient(row, recipient), Is.EqualTo(named));
 
     // Auditoría final: the WhatsApp chat list is read before anything is opened; only a row that is the recipient,
@@ -1247,5 +1265,17 @@ public sealed class DesktopMessagingAdapterTests
             SentText = text;
             return ValueTask.FromResult(send);
         }
+    }
+
+    // DEMA2 (RVQ de dema1-bc): the names the window is said to show are the names as it writes them: «Equipo v2» is not
+    // «Equipo», and two people whose rows differ only by their accounts are two rows.
+    [Test]
+    public void TheNamesCloseToTheOneAskedAreWrittenAsTheRowsHoldThem()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(WindowsDesktopMessagingAutomation.AlikeNames("Ekipo", ["Equipo v2", "Zeta"]), Is.EqualTo(new[] { "Equipo v2" }));
+            Assert.That(WindowsDesktopMessagingAutomation.AlikeNames("Rocío", ["Rocío Valdés .rociov_2"]), Is.EqualTo(new[] { "Rocío Valdés" }));
+        });
     }
 }

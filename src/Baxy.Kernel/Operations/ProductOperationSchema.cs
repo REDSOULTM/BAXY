@@ -421,7 +421,8 @@ public sealed class ProductOperationDescriptor
         string description,
         bool? requiresObservedEffect = null,
         IReadOnlyList<OperationEffect>? effects = null,
-        TimeSpan? budget = null)
+        TimeSpan? budget = null,
+        OperationRepeat? addsOnRepeat = null)
     {
         if (!Baxy.Contracts.ContractValidator.IsOperationName(name))
         {
@@ -477,7 +478,37 @@ public sealed class ProductOperationDescriptor
 
         EffectKinds = Effects.Select(static effect => effect.Kind).Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal).ToArray();
+        // REPE1: only an operation with an effect to observe says whether doing it again adds one more.
+        if (addsOnRepeat is not null && !(RequiresObservedEffect && risk != Baxy.Contracts.OperationRisks.ReadOnly))
+        {
+            throw new ArgumentException("Only an operation with an observed effect declares that a repeat adds one.",
+                nameof(addsOnRepeat));
+        }
+
+        if (addsOnRepeat is not null && addsOnRepeat.When.Any(condition =>
+                !argumentsSchema.Properties.Any(property => property.Name == condition.Argument)))
+        {
+            throw new ArgumentException("A repeat's condition names an argument the schema does not have.",
+                nameof(addsOnRepeat));
+        }
+
+        AddsOnRepeat = addsOnRepeat;
     }
+
+    /// <summary>
+    /// REPE1: when the same call made again in the turn is one more step of what was asked (<see cref="OperationRepeat"/>);
+    /// null: never (a duplicate), or the operation has no effect to observe (<see cref="RepeatAdds"/>).
+    /// </summary>
+    public OperationRepeat? AddsOnRepeat { get; }
+
+    /// <summary>
+    /// Whether making this call again in the turn, with these arguments, is one more step: null for an operation with no
+    /// effect to observe (a read; one that only reports what it did), false for one whose repeat is taken as a duplicate.
+    /// </summary>
+    public bool? RepeatAdds(JsonElement arguments) =>
+        RequiresObservedEffect && Risk != Baxy.Contracts.OperationRisks.ReadOnly
+            ? AddsOnRepeat?.Adds(arguments) ?? false
+            : null;
 
     public string Name { get; }
 

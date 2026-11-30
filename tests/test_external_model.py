@@ -149,7 +149,8 @@ def test_a_decision_becomes_a_messages_request_with_nothing_this_model_refuses(s
     assert not {"temperature", "top_p", "top_k", "min_p", "seed", "logprobs", "thinking", "id_slot"} & set(sent)
     assert sent["model"] == "claude-opus-5-5"
     assert sent["max_tokens"] == traductor.MIN_MAX_TOKENS
-    assert sent["system"] == [{"type": "text", "text": "Eres BAXY"}]
+    # EXT1 C: the mind's system text closes the prefix that never changes, with its own cache entry
+    assert sent["system"] == [{"type": "text", "text": "Eres BAXY", "cache_control": {"type": "ephemeral"}}]
     assert sent["tools"][0]["input_schema"]["properties"] == {"query": {"type": "string"}}
     assert sent["output_config"] == {"effort": "medium"}
     assert sent["cache_control"] == {"type": "ephemeral"}

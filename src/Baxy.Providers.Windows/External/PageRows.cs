@@ -98,9 +98,12 @@ internal static partial class PageRows
                 continue;
             if (read.Date == DateTime.MinValue.Date)
                 return now.Date + read.TimeOfDay;
-            return read > now.AddDays(1) && !said.Contains(read.Year.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
-                ? read.AddYears(-1)
-                : read;
+            // The parser fills a missing year with the machine's clock year, not with that of <paramref name="now"/>: the
+            // date is placed in now's year first, so the answer is a function of its arguments and not of the day it runs.
+            bool yearless = !said.Contains(read.Year.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+            if (yearless && read.Year != now.Year)
+                read = read.AddYears(now.Year - read.Year);
+            return yearless && read > now.AddDays(1) ? read.AddYears(-1) : read;
         }
 
         return null;

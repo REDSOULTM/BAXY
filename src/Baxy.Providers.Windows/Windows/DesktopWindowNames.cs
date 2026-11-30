@@ -55,6 +55,27 @@ public static partial class DesktopWindowNames
         return windows;
     }
 
+    /// <summary>
+    /// WIN2 (P4): the one window of <paramref name="windows"/> whose title is <paramref name="name"/> whole, folded, with or
+    /// without its file's extension (<see cref="External.VisibleControlSurface.TitleNamesWholeDocument"/>); null when none is
+    /// or when two are (it never chooses between them). A minimized window's mark is no part of its title. WIN3 (RVQ16
+    /// A1): a window of a protected process is named only by its whole title, folded, as window.resolve finds it
+    /// (<see cref="Win32WindowControlPlatform.TitleIsAsked"/>): what is said here is what that call will return.
+    /// </summary>
+    public static (string Process, string Title)? OnlyWindowNamed(IReadOnlyList<(string Process, string Title)> windows, string name)
+    {
+        string mark = MinimizedMark;
+        string whole = External.VisibleControlSurface.FoldTitle(name);
+        (string Process, string Title)[] named = [.. windows.Where(window =>
+        {
+            string title = window.Title.EndsWith(mark, StringComparison.Ordinal) ? window.Title[..^mark.Length] : window.Title;
+            return External.VisibleControlSurface.ProtectedFrom(window.Process, null)
+                ? whole.Length > 0 && External.VisibleControlSurface.FoldTitle(title) == whole
+                : External.VisibleControlSurface.TitleNamesWholeDocument(title, name);
+        })];
+        return named.Length == 1 ? named[0] : null;
+    }
+
     /// <summary>The person's web browser (the one Windows opens a link with): its name and process; null if unknown.</summary>
     public static (string Name, string Process)? PersonBrowser() =>
         External.UserBrowserIdentityResolver.ResolveFromRegistry() is { } browser

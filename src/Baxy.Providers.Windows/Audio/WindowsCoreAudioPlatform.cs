@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Baxy.Contracts;
 using Baxy.Kernel.Operations;
+using Baxy.Providers.Windows.SystemStatus;
 
 namespace Baxy.Providers.Windows.Audio;
 
@@ -698,6 +699,175 @@ internal sealed partial class WindowsCoreAudioPlatform
             return (IReadOnlyList<AudioSessionProgram>)names;
         });
 
+    // MSES1 (LIMITES fila 1): AudioSessionStateActive (audiosessiontypes.h): the session has a stream running.
+    private const int AudioSessionStateActive = 1;
+    // MSES1: the peak meter is read this many times, this far apart: a sound with a short silence still reads as sound
+    // (MED3 R1 read 4 times 50 ms apart: 0.2 s on a laptop with nothing sounding).
+    private const int SoundingReads = 4;
+    private static readonly TimeSpan SoundingReadInterval = TimeSpan.FromMilliseconds(50);
+    private static readonly Guid IidAudioMeterInformation =
+        new("c02216f6-8c67-4b5b-9d00-d008e73e0064");
+
+    /// <summary>
+    /// MSES1 (LIMITES fila 1; MED3 punto 1b): the applications whose audio session on the default output sounds now: the
+    /// session is active and its peak meter (IAudioMeterInformation, asked of the session's control) reads above zero in
+    /// one of <see cref="SoundingReads"/> reads. The system sounds session and this process's own are left out. A read
+    /// only; each with the name Windows shows for it, as <see cref="ApplicationSessionPrograms"/>.
+    /// </summary>
+    internal static IReadOnlyList<AudioSessionProgram> SoundingApplicationPrograms() =>
+        OutsideBaxy(SoundingSessions(), BaxyProcessIds(Environment.ProcessId, WindowsModelResourceReader.ProcessParents()));
+
+    /// <summary>
+    /// MSES2 (RVL14 A-3): the sounding sessions without BAXY's own. BAXY's voice leaves through the mind's Python process,
+    /// not through the .NET one, so excluding this process alone left the voice of BAXY counted as «something sounds».
+    /// <paramref name="baxy"/> are the process ids of BAXY (<see cref="BaxyProcessIds"/>).
+    /// </summary>
+    internal static IReadOnlyList<AudioSessionProgram> OutsideBaxy(
+        IReadOnlyList<(uint ProcessId, AudioSessionProgram Program)> sounding, IReadOnlySet<uint> baxy) =>
+        sounding.Where(item => !baxy.Contains(item.ProcessId)).Select(static item => item.Program).ToArray();
+
+    /// <summary>
+    /// The process ids that are BAXY's, given the process table (process id → parent id). This process is the core, which
+    /// the App started; the App also started the mind, whose Python process speaks (<c>voice_output.py</c>), so BAXY's
+    /// tree is this process, its parent (the App) and the subtrees of the parent's other children (the mind and what it
+    /// started). MSES3 (RVL24 B1): what this process starts is not BAXY's: it opens applications for the person (a video
+    /// with its associated application, the browser with its UIA flag), and those must still count as what sounds. With no
+    /// parent in the table (it ended, or is not readable) it is this process alone. I171 (A3 of RVL26): Windows keeps a
+    /// process's parent id after that parent ended, and ids are reused soon, so a process is taken for a child only if it
+    /// started after the process now holding its parent's id (the usual check of a process table): a program of the
+    /// person whose old parent's id is now BAXY's is not BAXY's, and a parent that started after this process is not
+    /// the App that started it.
+    /// </summary>
+    internal static IReadOnlySet<uint> BaxyProcessIds(
+        int ownId, IReadOnlyDictionary<int, (int Parent, DateTime Started)> parentOf)
+    {
+        bool ChildOf(int id, int parent) =>
+            parentOf.TryGetValue(id, out (int Parent, DateTime Started) child) && child.Parent == parent
+            && parentOf.TryGetValue(parent, out (int Parent, DateTime Started) of) && of.Started <= child.Started;
+
+        int root = parentOf.TryGetValue(ownId, out (int Parent, DateTime Started) own) && ChildOf(ownId, own.Parent)
+            ? own.Parent
+            : ownId;
+        var tree = new HashSet<int> { root, ownId };
+        var queue = new Queue<int>(tree);
+        while (queue.TryDequeue(out int next))
+        {
+            if (next == ownId)
+            {
+                continue;
+            }
+
+            foreach (int id in parentOf.Keys)
+            {
+                if (id != ownId && ChildOf(id, next) && tree.Add(id))
+                {
+                    queue.Enqueue(id);
+                }
+            }
+        }
+
+        return tree.Select(static id => (uint)id).ToHashSet();
+    }
+
+    private static IReadOnlyList<(uint ProcessId, AudioSessionProgram Program)> SoundingSessions() =>
+        WithDefaultOutputSessions(static (sessions, _) =>
+        {
+            ThrowForHResult(sessions.GetCount(out int count), AudioControlErrorCodes.EndpointUnavailable);
+            var meters = new List<(IAudioMeterInformation Meter, IDisposable Lease, uint ProcessId, AudioSessionProgram Program)>();
+            try
+            {
+                for (int index = 0; index < count; index++)
+                {
+                    int result = sessions.GetSession(index, out nint sessionPointer);
+                    ReleaseOnFailure(result, sessionPointer);
+                    if (result < 0 || sessionPointer == 0)
+                    {
+                        continue;
+                    }
+
+                    nint controlPointer;
+                    nint meterPointer = 0;
+                    try
+                    {
+                        if (Marshal.QueryInterface(sessionPointer, in IidAudioSessionControl2, out controlPointer) < 0)
+                        {
+                            continue;
+                        }
+
+                        if (Marshal.QueryInterface(sessionPointer, in IidAudioMeterInformation, out meterPointer) < 0)
+                        {
+                            meterPointer = 0;
+                        }
+                    }
+                    finally
+                    {
+                        ReleaseIUnknown(sessionPointer);
+                    }
+
+                    AudioSessionProgram? program = null;
+                    uint sessionProcess = 0;
+                    IAudioSessionControl2 control = WrapUnique<IAudioSessionControl2>(controlPointer, out IDisposable lease);
+                    using (lease)
+                    {
+                        if (control.IsSystemSoundsSession() != 0
+                            && control.GetState(out int state) >= 0 && state == AudioSessionStateActive
+                            && control.GetProcessId(out uint processId) >= 0 && processId != 0
+                            && ProcessNameOf(processId) is { } processName)
+                        {
+                            program = new AudioSessionProgram(processName, SessionShownName(control, processId));
+                            sessionProcess = processId;
+                        }
+                    }
+
+                    if (meterPointer == 0)
+                    {
+                        continue;
+                    }
+
+                    if (program is null)
+                    {
+                        ReleaseIUnknown(meterPointer);
+                        continue;
+                    }
+
+                    IAudioMeterInformation meter = WrapUnique<IAudioMeterInformation>(meterPointer, out IDisposable meterLease);
+                    meters.Add((meter, meterLease, sessionProcess, program));
+                }
+
+                var peaks = meters.Select(static _ => new List<float>(SoundingReads)).ToArray();
+                for (int read = 0; read < SoundingReads && meters.Count > 0; read++)
+                {
+                    if (read > 0)
+                    {
+                        Thread.Sleep(SoundingReadInterval);
+                    }
+
+                    for (int index = 0; index < meters.Count; index++)
+                    {
+                        if (meters[index].Meter.GetPeakValue(out float peak) >= 0)
+                        {
+                            peaks[index].Add(peak);
+                        }
+                    }
+                }
+
+                return (IReadOnlyList<(uint ProcessId, AudioSessionProgram Program)>)meters
+                    .Where((_, index) => Sounds(peaks[index]))
+                    .Select(static item => (item.ProcessId, item.Program))
+                    .ToArray();
+            }
+            finally
+            {
+                foreach ((IAudioMeterInformation Meter, IDisposable Lease, uint ProcessId, AudioSessionProgram Program) item in meters)
+                {
+                    item.Lease.Dispose();
+                }
+            }
+        });
+
+    /// <summary>MSES1: an active session sounds when one of its peak reads is above zero (silence reads exactly 0).</summary>
+    internal static bool Sounds(IReadOnlyList<float> peaks) => peaks.Any(static peak => peak > 0f);
+
     /// <summary>
     /// Uso 81: the name Windows shows for a session's application: the session's own display name
     /// (IAudioSessionControl::GetDisplayName, set by the application; an indirect «@dll,-id» resource string is left
@@ -1306,6 +1476,24 @@ internal partial interface IAudioSessionControl2
 
     [PreserveSig]
     int SetDuckingPreference(int optOut);
+}
+
+/// <summary>MSES1: a session's peak meter (endpointvolume.h), asked of the session's control by QueryInterface.</summary>
+[GeneratedComInterface(Options = ComInterfaceOptions.ComObjectWrapper)]
+[Guid("c02216f6-8c67-4b5b-9d00-d008e73e0064")]
+internal partial interface IAudioMeterInformation
+{
+    [PreserveSig]
+    int GetPeakValue(out float peak);
+
+    [PreserveSig]
+    int GetMeteringChannelCount(out uint channelCount);
+
+    [PreserveSig]
+    int GetChannelsPeakValues(uint channelCount, nint peakValues);
+
+    [PreserveSig]
+    int QueryHardwareSupport(out uint hardwareSupportMask);
 }
 
 [GeneratedComInterface(Options = ComInterfaceOptions.ComObjectWrapper)]

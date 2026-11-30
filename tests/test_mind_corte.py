@@ -63,7 +63,8 @@ def test_an_ordinary_decision_is_asked_once_with_the_same_cap(tmp_path: Path) ->
     from baxy_mind.mind import DECISION_TOKENS
     from test_mind_final import _call, _mind
     mind, server = _mind(tmp_path, [_call("office_document_create", STORY)])
-    assert mind.decide(1, "crea un documento corto")["kind"] == "action"
+    # APPB14: «sobre un faro» gives the text a word of theirs (said_title holds a new document with none).
+    assert mind.decide(1, "crea un documento corto sobre un faro")["kind"] == "action"
     assert [b["max_tokens"] for b in server.bodies] == [DECISION_TOKENS]
 
 

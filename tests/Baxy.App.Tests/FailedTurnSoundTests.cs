@@ -109,5 +109,5 @@ public sealed class FailedTurnSoundTests
     private static Task RunTurnAsync(MainWindowViewModel viewModel, Func<Task> turn,
         CancellationToken cancellationToken = default) =>
         (Task)typeof(MainWindowViewModel).GetMethod("RunTurnAsync", Private)!.Invoke(viewModel,
-            ["hola", turn, cancellationToken, null])!;
+            ["hola", turn, cancellationToken, null, false, false])!;
 }

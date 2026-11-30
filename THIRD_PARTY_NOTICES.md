@@ -34,7 +34,7 @@ Cómo leer la columna «Cómo llega»:
 
 - **1.2.0 sí lo lleva** (medido en el zip): eSpeak NG (GPL-3.0-or-later) dentro de sherpa-onnx, que declara Apache-2.0;
   libquadmath (LGPL-2.1-or-later) en la OpenBLAS de numpy, y autocommand (LGPLv3) vendorizado en setuptools. Ver obligación 0.
-- **Ningún paquete distribuido declara GPL/LGPL/AGPL** en el lock de Python (28 paquetes de runtime y 11 de pruebas; scipy, sólo de pruebas y no distribuido, lleva el runtime de GCC, GPL-3.0-or-later con excepción), ni en NuGet, ni en el grafo npm
+- **Ningún paquete distribuido declara GPL/LGPL/AGPL** en el lock de Python (29 paquetes de runtime y 11 de pruebas; scipy, sólo de pruebas y no distribuido, lleva el runtime de GCC, GPL-3.0-or-later con excepción), ni en NuGet, ni en el grafo npm
   de la interfaz (191 paquetes), y la búsqueda de cabeceras GPL/LGPL en `src/`, `scripts/` y `tests/` no devolvió nada.
 - Los parches de `runtime_wheels/` modifican código **Apache-2.0** (sherpa-onnx y pywebrtc-audio) y el de
   `scripts/llama/` modifica código **MIT** (llama.cpp). Ambas licencias son compatibles con MIT.
@@ -244,7 +244,7 @@ licencias dentro del paquete.
 ### 2. Python (runtime de la mente y la voz)
 
 Se instalan desde PyPI con `--require-hashes` (`pylock.runtime-win-x64.toml`, `scripts/setup_mind_voice.ps1`), salvo
-sherpa-onnx, numpy y silero-vad, de la tabla 6, que vienen del repo. Licencia leída de los metadatos PyPI de **esa versión
+sherpa-onnx, numpy, silero-vad y pywebrtc-audio, de la tabla 6, que vienen del repo. Licencia leída de los metadatos PyPI de **esa versión
 exacta** y, cuando faltaban, del repositorio del proyecto.
 
 | Paquete | Versión | Licencia (SPDX) | Paquete | Versión | Licencia (SPDX) |
@@ -263,10 +263,11 @@ exacta** y, cuando faltaban, del repositorio del proyecto.
 | kaldi-native-fbank | 1.22.3 | Apache-2.0 | sounddevice | 0.5.5 | MIT (incluye PortAudio, licencia tipo MIT) |
 | **numpy** | 1.26.4+baxy.1 | BSD-3-Clause (tabla 6) | truststore | 0.10.5 | MIT |
 | typing-extensions | 4.16.0 | PSF-2.0 | typing-inspection | 0.4.5 | MIT |
+| **pywebrtc-audio** | 0.2.0+baxy.1 | Apache-2.0 (tabla 6; lleva WebRTC AEC3, BSD-3-Clause + patentes) | | | |
 
 Notas:
 
-- **Lock regenerado el 2026-11-06 con `lock_python_dependencies.ps1`: de 69 a 28 paquetes;** el paquete armado lleva 27, sin protobuf. Son los que
+- **Lock regenerado el 2026-11-06 con `lock_python_dependencies.ps1`: de 69 a 28 paquetes;** con pywebrtc-audio de vuelta (DIAX4, 2026-11-16) son 29, y el paquete armado lleva 28, sin protobuf. Son los que
   necesitan la mente, el texto de los PDF y el modelo por API. El resto sólo lo piden scripts de investigación (`requirements-research-win-x64.txt`) y no va en el paquete.
 - **Sin el texto de su licencia en la rueda** (medido en el zip de 1.2.0): flatbuffers, Apache-2.0: va en `licenses/Apache-2.0.txt`.
   onnxruntime lo trae en su carpeta, no en `dist-info`.
@@ -276,8 +277,9 @@ Notas:
   con Zlib, según las listas CycloneDX de sus ruedas: `licenses/CRATES_RUST.md`. El aviso MIT, con su copyright, de los crates que sólo
   se ofrecen bajo MIT va desde el 2026-11-07 en `licenses/Rust-crates-MIT-LICENSES.txt`; los que dan a elegir Apache-2.0 quedan cubiertos
   por `licenses/Apache-2.0.txt`.
-- **La cancelación de eco no va en el paquete, y no es de 1.3.0:** `voice_echo.py` importa `pyaudiowpatch` y `pywebrtc_audio`, que salieron del
-  lock en `22b470dd0`. Sin ellos, la voz sigue con el eco apagado. Sus filas de abajo describen la rueda que queda en el repo.
+- **La cancelación de eco vuelve al paquete (DIAX4, 2026-11-16):** `pywebrtc_audio` (la rueda de `runtime_wheels`, compilada con MSVC) vuelve
+  al lock; `pyaudiowpatch` no (su binario lleva el runtime de mingw-w64): el loopback lo lee `voice_loopback.py` con ctypes, sin paquete.
+  Entre `22b470dd0` y esto la voz iba con el eco apagado.
 - **El Python embebido lleva OpenSSL 3.0.16** (`libcrypto-3.dll`, `libssl-3.dll`, Apache-2.0), expat, libmpdec y zlib, que su
   `LICENSE.txt` no cita: `licenses/OpenSSL-LICENSE.txt` y `Python-Licenses-and-Acknowledgements.txt`, la lista oficial de CPython
   para esa versión. Esa lista tampoco cita HACL*, el código de los hashes de CPython 3.12 (MIT), dentro de `python312.dll`:
@@ -485,7 +487,7 @@ cambió, con la condición de cada servicio leída en su fuente el 2026-11-07:
 | Pieza | Licencia | Qué exige al redistribuirla |
 |---|---|---|
 | CPython 3.12.10 embebido (python.org) | PSF-2.0 | Su `LICENSE.txt`, copiado a `licenses/Python-LICENSE.txt` |
-| Lock de runtime (27 de sus 28 paquetes desde 1.3.0: protobuf no va) | Las de la tabla de Python | Las licencias que trae cada paquete dentro de `Lib/site-packages` |
+| Lock de runtime (28 de sus 29 paquetes: protobuf no va) | Las de la tabla de Python | Las licencias que trae cada paquete dentro de `Lib/site-packages` |
 | llama.cpp b11609 (oficial, CUDA) | MIT | Su aviso MIT, en `licenses/LICENSE-llama.cpp.txt` |
 | Runtime CUDA 12 | NVIDIA CUDA EULA | Ver [«Runtime CUDA 12»](#runtime-cuda-12-en-el-paquete) |
 | Qwen3.5-4B de serie y proyector de visión | Apache-2.0 | Copia de Apache-2.0 (obligación 4; van sin modificar), en `licenses/` |

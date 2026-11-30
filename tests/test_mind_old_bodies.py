@@ -57,8 +57,11 @@ def test_the_system_and_the_catalog_reach_every_chat_of_a_long_session_unchanged
     # PC-R1-W12: the slot's cache (cache_prompt) is reused from the front, so whatever cuts or ages the history, nothing
     # before it may change between chats; the clock, the only part that varies, is a message of the history.
     session = Session(tmp_path)
+    # CALC4: with a verified list, as the App configures it; with none, an app_open of «App1» nobody named waits for the
+    # person's «sí» (the opening is only this test's way to bring results).
     session.mind.configure({"capabilities": [{"name": "app.open", "risk": "low_reversible", "argumentsSchema": {
-        "type": "object", "properties": {"appId": {"type": "string"}}}}]})
+        "type": "object", "properties": {"appId": {"type": "string"}}}}],
+        "applicationCatalog": {"version": 1, "verified": True, "complete": True, "names": ["Calculadora"]}})
     for turn in range(1, 21):
         session.say(f"pedido {turn}", _body(OLD_BODY_CHARS * 3), reply=f"Hecho {turn}.")
     bodies = session.server.bodies

@@ -44,7 +44,7 @@ def test_the_cores_aids_are_traced_by_their_fields_and_never_change_the_result(t
     calculator = json.dumps({"status": "failed", "error": "calculator_window_not_found",
                              "observed": {"next": "app_open can start the Calculator"}})
     mind, server = _mind(tmp_path, [_call("calculator_expression_evaluate", {"expression": "6*7"}),
-                                    _say("Abro la Calculadora.")])
+                                    _say("¿Abro la Calculadora?")])  # APPB18: «Abro…» with nothing opened is a claim
     mind.decide(1, "cuánto es 6 por 7 en la calculadora")
     mind.continue_turn(2, calculator)
     tool = [m["content"] for m in server.bodies[-1]["messages"] if m["role"] == "tool"][-1]

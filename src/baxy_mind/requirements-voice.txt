@@ -5,3 +5,6 @@ sherpa-onnx==1.13.4+baxy.3
 silero-vad==6.2.1+baxy.1
 sounddevice==0.5.5
 kaldi-native-fbank==1.22.3
+# La cancelación de eco (voice_echo.py): AEC3 de WebRTC, la rueda de runtime_wheels (MSVC, sin GCC). El loopback lo lee
+# voice_loopback.py con ctypes: PyAudioWPatch (mingw-w64) no vuelve.
+pywebrtc-audio==0.2.0+baxy.1

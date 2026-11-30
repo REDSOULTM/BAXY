@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Baxy.Providers.Windows.Audio;
+using Baxy.Providers.Windows.Infrastructure;
 using Windows.Media.Control;
 
 namespace Baxy.Providers.Windows.External;
@@ -9,6 +11,9 @@ internal sealed class WindowsMediaSessionAdapter : IExternalOperationAdapter
 {
     private const int SmtcPostreadPollIntervals = 7;
     private const int SmtcControlPostreadPollIntervals = 40;
+    // TEC1 (camino A): a short margin (≈0,8 s at 50 ms) for a player to take the media key media.control delivered when
+    // it had no session, and publish one. None after it is the honest «not confirmed»; a playing one «it plays now».
+    private const int SmtcMediaKeyPollIntervals = 16;
     private static readonly TimeSpan SmtcPostreadPollInterval =
         TimeSpan.FromMilliseconds(50);
     // Renew al máximo (6.1): media.status names the other sessions too, few and with short titles (the model reads
@@ -17,17 +22,45 @@ internal sealed class WindowsMediaSessionAdapter : IExternalOperationAdapter
     private const int StatusOtherTitleLimit = 60;
     private readonly Func<TimeSpan, CancellationToken, ValueTask> _delay;
     private readonly MediaSessionAccess _sessions;
+    // TEC1 (camino A): the seam that delivers a media key when media.control has no session — the same SendInput every
+    // key uses (a fake in tests). media.control is still catalog, kernel and provider; only its no-session branch now
+    // reaches the keyboard, so no description or schema changes.
+    private readonly IDesktopKeyboard _keyboard;
 
     /// <summary>Revisión nb-q-apps2: Windows' media session manager as the adapter asks for it (a fake in tests).</summary>
     internal Func<CancellationToken, Task<GlobalSystemMediaTransportControlsSessionManager>> RequestManager { get; init; } =
         static token => GlobalSystemMediaTransportControlsSessionManager.RequestAsync().Bounded(token);
 
+    /// <summary>
+    /// TEC3: Windows' current media session and all of them, as the manager gives them; null asks
+    /// <see cref="RequestManager"/>. A seam for the provider's chain tests, which need «Windows has no media session»
+    /// without the system's manager (a session cannot be faked, an empty list can).
+    /// </summary>
+    internal Func<CancellationToken, Task<(GlobalSystemMediaTransportControlsSession? Current,
+        IReadOnlyList<GlobalSystemMediaTransportControlsSession> All)>>? RequestSessions { get; init; }
+
+    private async Task<(GlobalSystemMediaTransportControlsSession? Current,
+        IReadOnlyList<GlobalSystemMediaTransportControlsSession> All)> SessionsOfWindowsAsync(
+        CancellationToken cancellationToken)
+    {
+        if (RequestSessions is { } requested)
+        {
+            return await requested(cancellationToken).ConfigureAwait(false);
+        }
+
+        GlobalSystemMediaTransportControlsSessionManager manager =
+            await RequestManager(cancellationToken).ConfigureAwait(false);
+        return (manager.GetCurrentSession(), manager.GetSessions());
+    }
+
     internal WindowsMediaSessionAdapter(
         Func<TimeSpan, CancellationToken, ValueTask>? delay = null,
-        MediaSessionAccess? sessions = null)
+        MediaSessionAccess? sessions = null,
+        IDesktopKeyboard? keyboard = null)
     {
         _delay = delay ?? DefaultDelayAsync;
         _sessions = sessions ?? MediaSessionAccess.System;
+        _keyboard = keyboard ?? new WindowsDesktopKeyboard();
     }
 
     /// <summary>
@@ -43,10 +76,15 @@ internal sealed class WindowsMediaSessionAdapter : IExternalOperationAdapter
             new(SnapshotAsync, PauseSystemSessionAsync, ResumeSystemSessionAsync)
             {
                 CompleteSnapshot = CompleteSnapshotAsync,
+                Sounding = WindowsCoreAudioPlatform.SoundingApplicationPrograms,
             };
 
         // The complete read (MediaSessionCalls.ReadCompleteAsync), or null; a fake without it uses Snapshot.
         internal Func<ValueTask<IReadOnlyList<(string Source, string Title, bool Playing)>?>>? CompleteSnapshot { get; init; }
+
+        // MSES1 (LIMITES fila 1): the applications whose audio session on the default output sounds now, as Core Audio
+        // reads them (WindowsCoreAudioPlatform.SoundingApplicationPrograms); null in a fake: nothing is read.
+        internal Func<IReadOnlyList<AudioSessionProgram>>? Sounding { get; init; }
     }
 
     /// <summary>The system media sessions now, as this adapter reads them.</summary>
@@ -111,7 +149,7 @@ internal sealed class WindowsMediaSessionAdapter : IExternalOperationAdapter
     /// Only that session (the same source still playing the same title BAXY left playing) and only while it plays.
     /// Revisión 2: a session of the person's is never touched, not even in the app BAXY used (the person's own stream
     /// in the browser after BAXY's video ended, a song the person put on by hand in the client), and a new track in
-    /// the desktop client replaces its own there. Uso real 2026-11-02 («para la canción y pon otra»): a new page in the
+    /// the desktop client replaces its own there. Uso real 2026-11-02 (stop it, play another): a new page in the
     /// browser replaces nothing (it opens in another tab, and the browser then shows only the newest media session, so
     /// the old one can no longer be stopped): BAXY's own playback there is paused too.
     /// </summary>
@@ -306,6 +344,33 @@ internal sealed class WindowsMediaSessionAdapter : IExternalOperationAdapter
         };
 
     /// <summary>
+    /// The session that answers instead of a closed one (owner's test 2026-09-21: Edge kept a Closed session in front of
+    /// the tab that played): a session of the same application that is not closed. MED3 (grupo 10: «no hay sesión de
+    /// reproducción» with a tab playing; the current session was a closed one of another application): for an unnamed
+    /// request, else the open session that plays. I163 (RVT13 aviso 1): another application's paused player answers
+    /// only a «play» (<paramref name="firstOpenWillDo"/>): a pause, stop, toggle, skip or status with nothing playing
+    /// goes on down the chain (a tab that plays without a session), as before. A session the model named
+    /// (<paramref name="named"/>) is never replaced by another application's. Null: no open session to answer.
+    /// </summary>
+    internal static int? OpenInsteadOfClosed(
+        IReadOnlyList<(string Source, bool Closed, bool Playing)> sessions, string closedSource, bool named,
+        bool firstOpenWillDo = false)
+    {
+        int[] open = Enumerable.Range(0, sessions.Count).Where(index => !sessions[index].Closed).ToArray();
+        int[] sameApplication = open
+            .Where(index => sessions[index].Source.Contains(closedSource, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        if (sameApplication.Length > 0)
+            return sameApplication[0];
+        if (named || open.Length == 0)
+            return null;
+        int[] playing = open.Where(index => sessions[index].Playing).ToArray();
+        if (playing.Length > 0)
+            return playing[0];
+        return firstOpenWillDo ? open[0] : null;
+    }
+
+    /// <summary>
     /// The desktop music client's session media.play.exact checks (the operation plays on that client by its schema):
     /// the index of one whose source names it, or null. Renew al máximo (R6.5): with several, the one playing, else
     /// the first (its title and play are read back on it); two used to throw and read as smtc_session_access_failed.
@@ -328,15 +393,19 @@ internal sealed class WindowsMediaSessionAdapter : IExternalOperationAdapter
         IReadOnlyList<GlobalSystemMediaTransportControlsSession> others = [];
         string? insteadOfCurrent = null;
         bool namedSource = false;
+        // MSES1 (LIMITES fila 1): how many sessions Windows lists that are not closed; with none, nothing on this PC
+        // publishes media controls Windows can reach.
+        int openSessions = 0;
         try
         {
-            GlobalSystemMediaTransportControlsSessionManager manager =
-                await RequestManager(cancellationToken).ConfigureAwait(false);
+            (GlobalSystemMediaTransportControlsSession? current,
+                IReadOnlyList<GlobalSystemMediaTransportControlsSession> sessions) =
+                await SessionsOfWindowsAsync(cancellationToken).ConfigureAwait(false);
             if (operation is "media.status" or "media.control" or "media.seek.relative")
             {
-                session = manager.GetCurrentSession();
-                IReadOnlyList<GlobalSystemMediaTransportControlsSession> sessions =
-                    manager.GetSessions();
+                session = current;
+                openSessions = sessions.Count(candidate => candidate.GetPlaybackInfo().PlaybackStatus
+                    != GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed);
                 if (session is null)
                 {
                     foreach (GlobalSystemMediaTransportControlsSession candidate in sessions)
@@ -376,7 +445,7 @@ internal sealed class WindowsMediaSessionAdapter : IExternalOperationAdapter
                     session = sessions.FirstOrDefault(candidate => string.Equals(
                         candidate.SourceAppUserModelId, requestedSource, StringComparison.OrdinalIgnoreCase));
                 }
-                // Owner's test 2026-09-21 (turn 148, «para la canción» right after a
+                // Owner's test 2026-09-21 (turn 148, a request to stop the song right after a
                 // YouTube playback): Edge kept a session whose status was Closed, so
                 // «stop» was verified against nothing and the final said nothing was
                 // playing. A closed session is not a player: it stands aside so the
@@ -385,12 +454,19 @@ internal sealed class WindowsMediaSessionAdapter : IExternalOperationAdapter
                     && session.GetPlaybackInfo().PlaybackStatus
                         == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed)
                 {
-                    string closedSource = session.SourceAppUserModelId;
-                    session = sessions.FirstOrDefault(candidate =>
-                        candidate.GetPlaybackInfo().PlaybackStatus
-                            != GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed
-                        && candidate.SourceAppUserModelId.Contains(
-                            closedSource, StringComparison.OrdinalIgnoreCase));
+                    session = OpenInsteadOfClosed(
+                        sessions.Select(candidate => (candidate.SourceAppUserModelId,
+                            candidate.GetPlaybackInfo().PlaybackStatus
+                                == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed,
+                            candidate.GetPlaybackInfo().PlaybackStatus
+                                == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)).ToArray(),
+                        session.SourceAppUserModelId,
+                        namedSource,
+                        firstOpenWillDo: operation == "media.control"
+                            && arguments.ValueKind == JsonValueKind.Object
+                            && arguments.TryGetProperty("action", out JsonElement playAction)
+                            && playAction.ValueKind == JsonValueKind.String
+                            && playAction.GetString() == "play") is int open ? sessions[open] : null;
                 }
                 if (session is not null
                     && !namedSource
@@ -421,7 +497,6 @@ internal sealed class WindowsMediaSessionAdapter : IExternalOperationAdapter
             }
             else
             {
-                IReadOnlyList<GlobalSystemMediaTransportControlsSession> sessions = manager.GetSessions();
                 session = ClientSession(sessions.Select(item => (item.SourceAppUserModelId,
                         item.GetPlaybackInfo().PlaybackStatus
                             == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)).ToArray())
@@ -437,11 +512,15 @@ internal sealed class WindowsMediaSessionAdapter : IExternalOperationAdapter
 
         if (session is null)
         {
-            return ExternalJson.Failure(
-                operation,
-                operation is "media.status" or "media.control" or "media.seek.relative"
-                    ? "media_session_not_found"
-                    : "spotify_smtc_session_not_found");
+            // TEC3 (RVT1 T1): no media key here. BAXY's own browser tab, next in the provider's chain, may play where
+            // Windows publishes no session; the key is the chain's last resort (WindowsExternalCapabilityProvider).
+            // MSES1: the failure itself says what sounds without media controls (read only when Windows lists no open
+            // session and no source was named); the provider decides afterwards whether the key replaces it (PINT2 A-1).
+            return operation is "media.status" or "media.control" or "media.seek.relative"
+                ? NoSession(operation, openSessions == 0 && !namedSource
+                    ? await SoundingNowAsync(cancellationToken).ConfigureAwait(false)
+                    : null)
+                : ExternalJson.Failure(operation, "spotify_smtc_session_not_found");
         }
 
         return operation switch
@@ -455,6 +534,170 @@ internal sealed class WindowsMediaSessionAdapter : IExternalOperationAdapter
             _ => await ControlAsync(
                 operation, arguments, session, insteadOfCurrent, cancellationToken).ConfigureAwait(false),
         };
+    }
+
+    // VK_MEDIA_PLAY_PAUSE 0xB3 (learn.microsoft.com/windows/win32/inputdev/virtual-key-codes, leído 16-11-2026): Windows
+    // hands it to whatever takes it, with or without a media session.
+    private const ushort VkMediaPlayPause = 0xB3;
+
+    // TEC2 (CEN2 sobre tec1: with «keyDelivered» and a sentence, 20 of 170 answers claimed the effect — «pausado»,
+    // «pasaste a la siguiente», «el reproductor la recibió»). The receipt is typed data, no sentence: what was done, that
+    // no player of any kind had a media session, that the effect was not checked and the player that took the key is
+    // unknown. effectReadBack false makes the Kernel say «enviado sin verificar» (not «completado y verificado»), the
+    // program's own words for a delivered act nothing read back. Measured against two other typed forms on the 1650: a
+    // receipt without «done» (only «sentTo»/«playerSessions: none») read as «no hay nada, no se pudo» — denying the key.
+    internal const string MediaKeyDone = "media key sent to Windows";
+
+    /// <summary>
+    /// TEC1 (camino A): the keyboard's media key (its name and virtual-key code) that asks what the
+    /// <paramref name="arguments"/>' <c>action</c> asks, for a media.control that names no other player (a key cannot
+    /// choose one); null when it names a player, has no key-mappable action, or is not an object. No description or
+    /// schema carries this: the model reaches it only through media.control, so the prefix does not change.
+    /// The criterion for each action: can its key produce the opposite of what was asked? TEC2: «pause» gets no key —
+    /// with no session there is nothing to pause, and the only key for it alternates: it could start music. TEC3 (RVT1
+    /// T6): nor «play», by the same criterion — that alternating key reaches players that take media keys without
+    /// publishing a session, and one of them playing would be paused by «play». «toggle» asks for the alternating key
+    /// itself (whatever it does is what was asked), and it is the one key left. TEC3, by the regla de corte (what lowers
+    /// a figure goes): «next» and «previous» got their keys out — measured with the 4B, the key sent with no player made
+    /// the reply claim the skip («te he pasado la siguiente», 2 of 5 held-out in English; base 0) or deny the key sent
+    /// («no pude pasar a la siguiente», 3 of 10 with a player named) — and «stop» too: the same kind of change of state,
+    /// that nothing here can read, with no measurement that its key helps. They keep the base's honest failure.
+    /// </summary>
+    internal static (ushort Vk, string Key)? MediaKeyForNoSession(JsonElement arguments)
+    {
+        if (arguments.ValueKind != JsonValueKind.Object
+            || (arguments.TryGetProperty("sourceApp", out JsonElement source) && source.ValueKind != JsonValueKind.Null)
+            || !arguments.TryGetProperty("action", out JsonElement action) || action.ValueKind != JsonValueKind.String)
+        {
+            return null;
+        }
+
+        return action.GetString() == "toggle" ? (VkMediaPlayPause, "media_play_pause") : null;
+    }
+
+    /// <summary>
+    /// TEC1-TEC3: a media.control that no player answered — the provider's chain ended with no media session to act on
+    /// and no tab of BAXY's — is when a keyboard sends the media key (a real case of 16-11: the play key asked for with
+    /// nothing playing or paused). Called only by the provider, last (RVT1 T1: before the tab, the key hid BAXY's own
+    /// playback there). TEC3 (RVT1 T2-T3): the sessions are read whole first; any session of any player (playing, paused
+    /// or closed: Windows' pick may have passed it by) or a read that did not answer means no key (null: the caller
+    /// keeps the chain's failure). After the key the sessions are read again, each time after a wait, and the receipt
+    /// states only what was read: «it started» only when a session now plays that did not before (a read success: the
+    /// one key sent is the alternating one, asked as such by «toggle»); otherwise the key was sent and the effect not checked, with the read after it as it
+    /// came — no session («none»), the sessions seen, or «not_read». A player a key starts is not remembered as BAXY's
+    /// own: a key did not choose it. Returns null too for any operation but media.control and an action with no key.
+    /// The input lease the other keys wait for (the person's pause, the window holding the front) does not apply: a media
+    /// key names no window and types nothing into the one in front; Windows routes it past the front (the shell, the
+    /// player that registered for it), so it cannot land in what the person is writing nor split their keys.
+    /// </summary>
+    internal async ValueTask<ExternalCapabilityReceipt?> TryMediaKeyNoSessionAsync(
+        string operation, JsonElement arguments, CancellationToken cancellationToken)
+    {
+        if (operation != "media.control" || MediaKeyForNoSession(arguments) is not { } mediaKey)
+        {
+            return null;
+        }
+
+        IReadOnlyList<(string Source, string Title, bool Playing)>? before =
+            await WholeSessionsOrNullAsync().ConfigureAwait(false);
+        if (before is not { Count: 0 })
+        {
+            return null;
+        }
+
+        uint accepted = _keyboard.PressChord([mediaKey.Vk], () => !cancellationToken.IsCancellationRequested);
+        if (accepted == 0)
+        {
+            // The key reached nothing (cancelled before its first event): honest, and not a session failure.
+            return ExternalJson.Failure(operation, "media_key_not_delivered");
+        }
+
+        IReadOnlyList<(string Source, string Title, bool Playing)>? after = null;
+        for (int attempt = 0; attempt < SmtcMediaKeyPollIntervals; attempt++)
+        {
+            await _delay(SmtcPostreadPollInterval, cancellationToken).ConfigureAwait(false);
+            after = await WholeSessionsOrNullAsync().ConfigureAwait(false);
+            if (after is not null && after.Any(session => session.Playing))
+            {
+                break;
+            }
+        }
+
+        (string Source, string Title, bool Playing)[] started =
+            after is not null ? Started(before, after, source: null).ToArray() : [];
+        if (started.Length > 0)
+        {
+            (string Source, string Title, bool Playing) player = started[0];
+            return ExternalJson.Success(operation, ExternalJson.Create(writer =>
+            {
+                writer.WriteStartObject();
+                writer.WriteNumber("version", 1);
+                writer.WriteString("done", MediaKeyDone);
+                writer.WriteString("key", mediaKey.Key);
+                writer.WriteString("mediaSessionsBefore", "none");
+                writer.WriteString("sourceAppUserModelId", player.Source);
+                writer.WriteString("title", player.Title);
+                writer.WriteString("playbackStatus", "playing");
+                writer.WriteString("authority", "windows_smtc");
+                writer.WriteEndObject();
+            }));
+        }
+
+        // The observed effect is the key's delivery to Windows (PressChord accepted its events), not a playback the
+        // receipt does not claim: effectObserved is true so the Core's RequiresObservedEffect gate (media.control,
+        // LowReversible) reads this as the honest completed fallback it is, not «no pude»; the Kernel's verification
+        // reads effectReadBack false and tells the model it was sent, not verified.
+        return ExternalJson.Success(operation, ExternalJson.Create(writer =>
+        {
+            writer.WriteStartObject();
+            writer.WriteNumber("version", 1);
+            writer.WriteString("done", MediaKeyDone);
+            writer.WriteString("key", mediaKey.Key);
+            if (after is { Count: 0 })
+            {
+                // TEC2: no session of any player, read before and after the key: the model cannot credit one with it.
+                writer.WriteString("mediaSessionOfAnyPlayer", "none");
+            }
+            else
+            {
+                writer.WriteString("mediaSessionsBefore", "none");
+                if (after is null)
+                {
+                    writer.WriteString("mediaSessionsAfter", "not_read");
+                }
+                else
+                {
+                    writer.WriteStartArray("mediaSessionsAfter");
+                    foreach ((string source, _, bool playing) in after)
+                    {
+                        writer.WriteStartObject();
+                        writer.WriteString("sourceAppUserModelId", source);
+                        writer.WriteBoolean("playing", playing);
+                        writer.WriteEndObject();
+                    }
+
+                    writer.WriteEndArray();
+                }
+            }
+
+            writer.WriteString("effect", "not_checked");
+            writer.WriteString("playerThatTookIt", "unknown");
+            writer.WriteBoolean("effectReadBack", false);
+            writer.WriteEndObject();
+        }), effectObserved: true);
+    }
+
+    // The sessions read whole, or null when the read did not answer (or failed): never an unread «none».
+    private async ValueTask<IReadOnlyList<(string Source, string Title, bool Playing)>?> WholeSessionsOrNullAsync()
+    {
+        try
+        {
+            return await CompleteSessionsAsync().ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return null;
+        }
     }
 
     private async ValueTask<ExternalCapabilityReceipt> PlayExactCurrentAsync(
@@ -546,7 +789,7 @@ internal sealed class WindowsMediaSessionAdapter : IExternalOperationAdapter
 
     /// <summary>
     /// The command media.control sends to a session that reads <paramref name="before"/>, or null when it already reads
-    /// the state asked for. Uso real 2026-11-02 («para la canción y pon otra»): SMTC hands a Play or a Pause to the app,
+    /// the state asked for. Uso real 2026-11-02 (stop it, play another): SMTC hands a Play or a Pause to the app,
     /// which may take it as its play/pause key, so a play sent to what already plays can pause it; nothing is sent then.
     /// </summary>
     internal static string? ControlCommand(string action, GlobalSystemMediaTransportControlsSessionPlaybackStatus before) =>
@@ -742,8 +985,122 @@ internal sealed class WindowsMediaSessionAdapter : IExternalOperationAdapter
                     writer.WriteString("sessionFrom", "only_playing_session");
                     writer.WriteString("currentSourceAppUserModelId", insteadOfCurrent);
                 }
+                // MSES1 (LIMITES fila 4; MED3 punto 4: «siguiente» on a single video, then full screen or new tabs in
+                // Completo): the refusal says as a fact that nothing was pressed and the session is as it was. No call is
+                // named: what the model does next with what the session offers is its own choice.
+                if (ModelAids.On(ModelAids.MediaNothingPressed))
+                {
+                    writer.WriteBoolean("pressed", false);
+                    // MSES2: only what is known (I166: «it is playing as before» made 4 of 10 explain «porque la música ya
+                    // está sonando»): the session does not offer it, what it does offer, and that nothing was pressed.
+                    // How it is (status) is the receipt's own playbackStatus.
+                    IReadOnlyList<string> names = offered.Names;
+                    writer.WriteString("next", $"this session does not offer \"{command}\""
+                        + (names.Count > 0 ? $" (it offers: {string.Join(", ", names)})" : string.Empty)
+                        + ": nothing was pressed");
+                }
                 writer.WriteEndObject();
             }), "media_action_not_offered");
+
+    // MSES1: at most this many sounding applications are named in a media_session_not_found.
+    private const int SoundingLimit = 4;
+
+    /// <summary>
+    /// MSES1 (LIMITES fila 1; MED3 punto 1b: a request to pause a video, with a video playing in a browser that publishes no media
+    /// session → media_session_not_found alone, told as «no hay nada reproduciéndose» 15 of 15): the failure when Windows
+    /// lists no media session. With applications whose audio session sounds now (<paramref name="sounding"/>, read from
+    /// Core Audio, as the volume adapter reads the mixer), the failure says first what is true: sound plays in them, they
+    /// publish no media controls, this call cannot pause them and nothing was pressed (only what was read: RVP1 hallazgo 1).
+    /// It offers no call (MED3 R1 named the browser and the model offered to pause it, which it cannot). With none, as
+    /// before.
+    /// </summary>
+    internal static ExternalCapabilityReceipt NoSession(string operation, IReadOnlyList<AudioSessionProgram>? sounding)
+    {
+        ExternalCapabilityReceipt failure = ExternalJson.Failure(operation, "media_session_not_found");
+        // MSES2 (RVL14 A-2): null is a mixer nobody read (a fake, the aid off, a source named, a read that threw): the
+        // failure alone, as before. An empty list is a mixer that WAS read with nothing sounding in it: that is a fact, and
+        // it carries mixerRead, so the two are no longer the same receipt.
+        if (sounding is null || !ModelAids.On(ModelAids.MediaSoundWithoutSession))
+        {
+            return failure;
+        }
+
+        AudioSessionProgram[] shown = sounding
+            .Where(static program => !string.IsNullOrWhiteSpace(program.Process))
+            .DistinctBy(static program => program.Process, StringComparer.OrdinalIgnoreCase)
+            .Take(SoundingLimit)
+            .ToArray();
+        if (shown.Length == 0)
+        {
+            // Something sounded that has no name to say: «nothing sounds» would be false; only an empty read says it.
+            return sounding.Count > 0
+                ? failure
+                : failure with
+                {
+                    Result = ExternalJson.Create(writer =>
+                    {
+                        writer.WriteStartObject();
+                        writer.WriteNumber("version", 1);
+                        writer.WriteBoolean("mixerRead", true);
+                        writer.WriteStartArray("soundWithoutMediaControls");
+                        writer.WriteEndArray();
+                        writer.WriteNumber("mediaSessions", 0);
+                        writer.WriteString("authority", "windows_core_audio_session_meter");
+                        writer.WriteEndObject();
+                    }),
+                };
+        }
+
+        string named = string.Join(", ", shown.Select(static program => program.Name is { } name
+            && WindowsCoreAudioPlatform.FoldToken(name) != WindowsCoreAudioPlatform.FoldToken(program.Process)
+                ? $"{program.Process} ({name})"
+                : program.Process));
+        return failure with
+        {
+            Result = ExternalJson.Create(writer =>
+            {
+                writer.WriteStartObject();
+                writer.WriteNumber("version", 1);
+                writer.WriteBoolean("mixerRead", true);
+                writer.WriteStartArray("soundWithoutMediaControls");
+                foreach (AudioSessionProgram program in shown)
+                {
+                    writer.WriteStartObject();
+                    writer.WriteString("process", program.Process);
+                    if (program.Name is { } name)
+                        writer.WriteString("name", name);
+                    writer.WriteEndObject();
+                }
+                writer.WriteEndArray();
+                writer.WriteNumber("mediaSessions", 0);
+                writer.WriteBoolean("pressed", false);
+                writer.WriteString("next", $"sound plays in {named}, which publishes no media controls to Windows: "
+                    + "this call cannot pause, resume or skip it, and nothing was pressed");
+                writer.WriteString("authority", "windows_core_audio_session_meter");
+                writer.WriteEndObject();
+            }),
+        };
+    }
+
+    // MSES1: the sounding applications now. MSES2 (RVL14 A-2): null when nobody read the mixer (no reader: a fake; the aid
+    // off; the read threw): an unread mixer is no list, the code alone stands. An empty list is a mixer read with nothing
+    // sounding.
+    private async ValueTask<IReadOnlyList<AudioSessionProgram>?> SoundingNowAsync(CancellationToken cancellationToken)
+    {
+        if (_sessions.Sounding is not { } sounding || !ModelAids.On(ModelAids.MediaSoundWithoutSession))
+        {
+            return null;
+        }
+
+        try
+        {
+            return await Task.Run(sounding, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return null;
+        }
+    }
 
     private static void WriteActionsOffered(Utf8JsonWriter writer, IReadOnlyList<string> offered)
     {

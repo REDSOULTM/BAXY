@@ -208,6 +208,9 @@ test('la insignia de un pedido dice cómo terminó sólo con los estados de sus 
   expect(kind('ok', 'sent')).toBe('sent');
   expect(kind('ok', 'maybe')).toBe('maybe');
   expect(kind('ok', 'fail')).toBe('part');
+  // RVT4 B1: no typed fact says whether a read was asked (V5.md, known limit): a read done keeps «Hecho en parte».
+  expect(kind('read', 'fail')).toBe('part');
+  expect(kind('read', 'sent', 'fail')).toBe('part');
   expect(kind('fail', 'skip')).toBe('fail');
   expect(kind('ok', 'skip')).toBe('part');
   expect(kind('skip')).toBe('skip');

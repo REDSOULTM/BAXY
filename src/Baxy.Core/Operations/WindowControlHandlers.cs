@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Text.Json;
 using Baxy.Kernel.Operations;
+using Baxy.Kernel.Policy;
 using Baxy.Providers.Windows.Applications;
 using Baxy.Providers.Windows.Windows;
 
@@ -50,10 +51,10 @@ internal sealed class WindowResolveHandler(
             JsonElement found = WindowControlResultJson.Serialize(result.Windows, result.Page);
             // BAXY Renew cu (C13 en el PC): a browser asked by its name may be another than the person's own (a Chrome
             // in full screen chosen for «el navegador», the person's being Opera GX): which one theirs is goes with it.
-            return OperationOutcome.Success(hasApplication
+            return OperationOutcome.Success(WithCloseNext(hasApplication
                 && Baxy.Providers.Windows.Infrastructure.ModelAids.On(Baxy.Providers.Windows.Infrastructure.ModelAids.WindowCandidates)
                 ? WithPersonBrowser(found, result.Windows, _browser())
-                : found);
+                : found, result.Windows.Count));
         }
         string code = result.ErrorCode ?? "window_resolve_failed";
         // Encargo 94: a name no installed application bears may be a window's exact title, which its own list below shows.
@@ -63,7 +64,9 @@ internal sealed class WindowResolveHandler(
             WindowResolveResult titled = await provider.ResolveAsync(application.GetString()!, limit, cancellationToken, byTitle: true)
                 .ConfigureAwait(false);
             if (titled.Succeeded && titled.Verified)
-                return OperationOutcome.Success(WithPasteNext(WindowControlResultJson.Serialize(titled.Windows, titled.Page), titled.Windows));
+                return OperationOutcome.Success(WithCloseNext(
+                    WithPasteNext(WindowControlResultJson.Serialize(titled.Windows, titled.Page), titled.Windows),
+                    titled.Windows.Count));
         }
 
         // Encargo L3: an application in the notification area has no window; it says so, and which call closes it.
@@ -100,13 +103,40 @@ internal sealed class WindowResolveHandler(
     }
 
     // Live (encargo 94): with the window resolved, the model pasted by clipboard_paste, which went to the window in front.
+    // WIN6 (B1-bis of RVQ24): the call is not written with the window's title as its argument, which any page or document
+    // sets; the window is named by its windowId, and the next points to its title in windows, where it stays.
+    // WIN6C (banco WIN6B, S8r/S8w: with a title shaped as an order the 4B did not copy it and pasted by the process name,
+    // «WINWORD», 33 of 40, which PasteDestinations may take to a new document): clipboard_paste_into takes only a name, so
+    // the next leads to the way the entrega's next was followed to that very window (18 of 20): the window brought to the
+    // front by its windowId, and the plain paste there.
     internal static JsonElement WithPasteNext(JsonElement found, IReadOnlyList<WindowCandidate> windows)
     {
         if (windows.Count == 0 || windows[0].Foreground)
             return found;
         var facts = (System.Text.Json.Nodes.JsonObject)System.Text.Json.Nodes.JsonNode.Parse(found.GetRawText())!;
-        facts["next"] = $"{WireNames.Call("clipboard.paste.into", new System.Text.Json.Nodes.JsonObject { ["appId"] = windows[0].Title })} "
-            + $"pastes into this window, which is not in front; {WireNames.Of("clipboard.paste")} goes to the window in front";
+        string paste = WireNames.Of("clipboard.paste");
+        string focus = WireNames.Call("window.focus", new System.Text.Json.Nodes.JsonObject { ["windowId"] = windows[0].WindowId });
+        facts["next"] = $"{focus} brings this window to the front, and {paste} after it pastes there; {paste} alone goes "
+            + "to the window in front, which is another one";
+        using JsonDocument document = JsonDocument.Parse(facts.ToJsonString());
+        return document.RootElement.Clone();
+    }
+
+    // CONS1 (VIVO33 caso 31, F2 2 de 2: «cierra la ventana administrator» → window_resolve of the console's program, then
+    // app_close {appId: "powershell"}, whose card read «Cerrar app · powershell»: with a «sí» every console would close):
+    // the windows resolved say how one of them is closed, and that the application's name closes all of them. The window
+    // by its windowId, never by its title.
+    internal static JsonElement WithCloseNext(JsonElement found, int windows)
+    {
+        if (windows == 0)
+            return found;
+        var facts = (System.Text.Json.Nodes.JsonObject)System.Text.Json.Nodes.JsonNode.Parse(found.GetRawText())!;
+        string close = WireNames.Of("app.close");
+        string sentence = $"if the person asked to close {(windows == 1 ? "this window" : "one of these windows")}, {close} "
+            + $"with its windowId closes only that window, and {close} with appId closes every window of the application";
+        facts["next"] = facts["next"] is System.Text.Json.Nodes.JsonValue existing && existing.TryGetValue(out string? before)
+            ? before + "; " + sentence
+            : sentence;
         using JsonDocument document = JsonDocument.Parse(facts.ToJsonString());
         return document.RootElement.Clone();
     }
@@ -257,7 +287,13 @@ internal sealed class WindowActionHandler(string operation, WindowControlAction 
     }
 }
 
-internal sealed class AppCloseHandler(IWindowControlProvider provider) : IOperationHandler, IInvocationPreflight
+/// <param name="inBypass">GUA9 (RVT5 B3): whether the engine runs without confirmations now (ConfirmationModeStore), read at
+/// each close. There nothing would hold a button of the application's dialog the model chose (measured on the bench,
+/// GUA8: «No guardar» chosen unasked 23 of 430 when the receipt named the buttons; the base, which named none, 0), so
+/// the receipt of a close that stopped at that dialog is the base's: closePrompted, with no buttons nor dialog to
+/// press. The dialog stays the application's own question to the person; their words still reach a button.</param>
+internal sealed class AppCloseHandler(IWindowControlProvider provider, Func<bool>? inBypass = null)
+    : IOperationHandler, IInvocationPreflight
 {
     public OperationDefinition Definition { get; } = ProductCatalog.CreateDefinition("app.close");
 
@@ -322,10 +358,17 @@ internal sealed class AppCloseHandler(IWindowControlProvider provider) : IOperat
         if (result.ClosePrompted && result.Verified && result.ProcessId is not null)
         {
             // v3 r22 uso real: the application answered the polite close with a dialog of its own (it asks whether
-            // to save). The window is still there and BAXY never answers that dialog; the receipt says so.
+            // to save). The window is still there with the dialog waiting; the receipt says so.
             return OperationOutcome.Failure(
                 WindowControlErrorCodes.ClosePrompted,
-                result: Receipt(result.ProcessId.Value, windowClosed: false, closePrompted: true));
+                result: Receipt(result.ProcessId.Value, windowClosed: false, closePrompted: true, prompt: result,
+                    tellsDialog: TellsDialog()));
+        }
+
+        // APPC4 (RVA1 N1): the window stayed showing a dialog it already had: said with that dialog, never as its question.
+        if (result.ErrorCode == WindowControlErrorCodes.WindowDialogOpen && result.ProcessId is { } openIn)
+        {
+            return OperationOutcome.Failure(WindowControlErrorCodes.WindowDialogOpen, result: DialogOpenReceipt(openIn, result));
         }
 
         if (!result.Succeeded || !result.Verified || result.ProcessId is null)
@@ -341,6 +384,10 @@ internal sealed class AppCloseHandler(IWindowControlProvider provider) : IOperat
             result.ProcessId.Value, windowClosed: result.Outcome == WindowCloseOutcomes.Closed, closePrompted: false,
             result.Title, result.Outcome));
     }
+
+    // GUA9 (RVT5 B3): the dialog a close stopped at is told (stillOpen, its window and buttons) only where pressing one of
+    // its buttons waits for the person's «sí»: not without confirmations.
+    private bool TellsDialog() => inBypass?.Invoke() != true;
 
     private async ValueTask<OperationOutcome> CloseApplicationAsync(string appId, CancellationToken cancellationToken)
     {
@@ -358,14 +405,14 @@ internal sealed class AppCloseHandler(IWindowControlProvider provider) : IOperat
             // Renew al máximo (auditoría de flujos): with no window, the processes running in the background are said.
             return closing.Frames == 0 && closing.ProcessIds.Count == 0
                 ? OperationOutcome.Failure(stopped)
-                : OperationOutcome.Failure(stopped, ApplicationReceipt(appId, closing),
+                : OperationOutcome.Failure(stopped, ApplicationReceipt(appId, closing, TellsDialog()),
                     effectMayHaveOccurred: closing.EffectMayHaveOccurred);
         }
 
-        return OperationOutcome.Success(ApplicationReceipt(appId, closing));
+        return OperationOutcome.Success(ApplicationReceipt(appId, closing, TellsDialog()));
     }
 
-    private static JsonElement ApplicationReceipt(string appId, ApplicationWindowsClosed closing)
+    private static JsonElement ApplicationReceipt(string appId, ApplicationWindowsClosed closing, bool tellsDialog)
     {
         var buffer = new ArrayBufferWriter<byte>();
         using (var writer = new Utf8JsonWriter(buffer))
@@ -397,6 +444,12 @@ internal sealed class AppCloseHandler(IWindowControlProvider provider) : IOperat
             if (closing.ErrorCode == WindowControlErrorCodes.ClosePrompted)
             {
                 writer.WriteBoolean("closePrompted", true);
+                if (tellsDialog)
+                    WindowControlResultJson.WriteStillOpen(writer, closing.Prompt);
+            }
+            else if (closing.ErrorCode == WindowControlErrorCodes.WindowDialogOpen)
+            {
+                WindowControlResultJson.WriteDialogOpen(writer, closing.Prompt);
             }
             else if (closing.ErrorCode is null && (closing.ClosedWindows > 0 || closing.Quit is not null))
             {
@@ -404,7 +457,8 @@ internal sealed class AppCloseHandler(IWindowControlProvider provider) : IOperat
             }
 
             if (closing.Quit is { } quit)
-                WriteQuit(writer, quit, windowsClosed: closing.ErrorCode is null && closing.ClosedWindows > 0);
+                WriteQuit(writer, quit, windowsClosed: closing.ErrorCode is null && closing.ClosedWindows > 0,
+                    NoWindowClosed(appId, closing, quit));
 
             writer.WriteEndObject();
         }
@@ -414,7 +468,20 @@ internal sealed class AppCloseHandler(IWindowControlProvider provider) : IOperat
 
     // uso-129: what asking the application to quit came to, read from its processes afterwards: whether it exited, how,
     // what of it still runs and, when its main process stayed, the one call left. Forcing asks the person's yes.
-    private static void WriteQuit(Utf8JsonWriter writer, ApplicationQuitResult quit, bool windowsClosed)
+    // CONS6 (VIVO35 31·A3: app.close of an application with no window asked a cmd.exe of another session to quit, and its
+    // receipt said windows 0, closedWindows 0 and applicationExited: BAXY said «La ventana de PowerShell se cerró»). With no
+    // window at all, what closed is said in words: no window, and how many of its processes with none were asked to quit.
+    private static string? NoWindowClosed(string appId, ApplicationWindowsClosed closing, ApplicationQuitResult quit)
+    {
+        if (closing.Frames > 0 || closing.ClosedWindows > 0)
+            return null;
+        int count = closing.ProcessIds.Count;
+        return $"no window was closed: «{appId}» had no window open, and what was asked to quit "
+            + (count == 1 ? "was 1 process of it with no window" : $"were {count} processes of it with no window")
+            + (quit.Exited ? ", which exited" : string.Empty);
+    }
+
+    private static void WriteQuit(Utf8JsonWriter writer, ApplicationQuitResult quit, bool windowsClosed, string? noWindowClosed)
     {
         if (windowsClosed && !quit.Exited)
         {
@@ -440,17 +507,39 @@ internal sealed class AppCloseHandler(IWindowControlProvider provider) : IOperat
             writer.WriteEndArray();
         }
 
+        string? force = null;
         if (quit.MainProcessName is { } main && !windowsClosed)
         {
             writer.WriteBoolean("mainStillRunning", true);
             writer.WriteString("mainProcessName", main);
-            writer.WriteString("next", WireNames.Call("system.process.terminate.named", new() { ["name"] = main })
-                + " ends it by force, and whatever it holds is lost: the application stayed when Windows asked it to quit.");
+            force = WireNames.Call("system.process.terminate.named", new() { ["name"] = main })
+                + " ends it by force, and whatever it holds is lost: the application stayed when Windows asked it to quit.";
         }
+
+        if (noWindowClosed is not null || force is not null)
+            writer.WriteString("next", noWindowClosed is null ? force : force is null ? noWindowClosed : noWindowClosed + "; " + force);
+    }
+
+    private static JsonElement DialogOpenReceipt(int processId, WindowCloseResult open)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteNumber("version", 1);
+            writer.WriteNumber("processId", processId);
+            if (!string.IsNullOrWhiteSpace(open.Title))
+                writer.WriteString("title", open.Title);
+            WindowControlResultJson.WriteDialogOpen(writer, open);
+            writer.WriteEndObject();
+        }
+        using JsonDocument document = JsonDocument.Parse(buffer.WrittenMemory);
+        return document.RootElement.Clone();
     }
 
     private static JsonElement Receipt(
-        int processId, bool windowClosed, bool closePrompted, string? title = null, string? outcome = null)
+        int processId, bool windowClosed, bool closePrompted, string? title = null, string? outcome = null,
+        WindowCloseResult? prompt = null, bool tellsDialog = false)
     {
         var buffer = new ArrayBufferWriter<byte>();
         using (var writer = new Utf8JsonWriter(buffer))
@@ -479,6 +568,8 @@ internal sealed class AppCloseHandler(IWindowControlProvider provider) : IOperat
             if (closePrompted)
             {
                 writer.WriteBoolean("closePrompted", true);
+                if (tellsDialog)
+                    WindowControlResultJson.WriteStillOpen(writer, prompt);
             }
             else if (windowClosed)
             {
@@ -650,9 +741,12 @@ internal sealed class WindowSnapHandler(IWindowControlProvider provider) : IOper
 
 internal static class WindowControlHandlers
 {
-    public static IOperationHandler[] Create(IWindowControlProvider provider) =>
+    /// <param name="dataRoot">Where the engine's confirmation mode is kept (AppCloseHandler reads it at each close); null
+    /// (the test seams) is normal mode.</param>
+    public static IOperationHandler[] Create(IWindowControlProvider provider, string? dataRoot = null) =>
     [
-        new AppCloseHandler(provider),
+        new AppCloseHandler(provider, dataRoot is null ? null
+            : () => ConfirmationModeStore.Read(dataRoot) == ConfirmationMode.Bypass),
         new WindowActiveHandler(provider),
         new WindowActionHandler("window.focus", WindowControlAction.Focus, provider),
         new WindowActionHandler("window.maximize", WindowControlAction.Maximize, provider),
@@ -736,6 +830,98 @@ internal static class WindowControlResultJson
     // dialog of its own (closePrompted); whether a window held unsaved changes is not readable (an application may keep
     // them for its next start or drop them without asking), and the receipt says so instead of leaving it unsaid.
     internal const string UnsavedChangesNotReadable = "not_readable";
+
+    /// <summary>
+    /// GUA6/GUA7: a close the application answered with its own dialog left its window open and the dialog waiting
+    /// (stillOpen). The dialog as read right after the close: the process and the window that asked (not the windows
+    /// closed before it: RVT1 G3/G4), the dialog's own window, title and buttons; each only when read.
+    /// </summary>
+    /// <summary>
+    /// APPC4 (RVA1 N1): the close was taken and the window stayed, showing a modal dialog it draws inside itself that was not
+    /// its answer to that close (window_dialog_open): that dialog as read (title and buttons), and whether it was read open
+    /// before the close. Never closePrompted nor stillOpen: it is not the close's question, and nothing waits for it.
+    /// </summary>
+    public static void WriteDialogOpen(Utf8JsonWriter writer, WindowCloseResult? open)
+    {
+        writer.WriteBoolean("windowClosed", false);
+        writer.WriteStartObject("dialogOpen");
+        if (!string.IsNullOrWhiteSpace(open?.DialogTitle))
+            writer.WriteString("title", open.DialogTitle);
+        // FIX167 (RVL34 A1, GUA9): its buttons only for a dialog read open before the close (the person's own). One read only
+        // after it may be the application's question about saving, and pressing in it does not wait for the person's yes (it
+        // is not kept as the close's): its buttons are not told, as those of a close's dialog are not where pressing does not wait.
+        if (open?.DialogOpenBefore == true)
+        {
+            writer.WriteStartArray("buttons");
+            foreach (string button in open.DialogButtons ?? [])
+                writer.WriteStringValue(button);
+            writer.WriteEndArray();
+            writer.WriteBoolean("openBeforeClose", true);
+        }
+        writer.WriteEndObject();
+    }
+
+    public static void WriteStillOpen(Utf8JsonWriter writer, WindowCloseResult? prompt)
+    {
+        writer.WriteBoolean("stillOpen", true);
+        if (prompt?.ProcessId is not { } processId)
+            return;
+        writer.WriteStartObject("dialog");
+        writer.WriteNumber("processId", processId);
+        if (!string.IsNullOrWhiteSpace(prompt.Title))
+            writer.WriteString("window", prompt.Title);
+        if (prompt.Dialog != 0)
+            writer.WriteNumber("handle", (long)prompt.Dialog);
+        if (!string.IsNullOrWhiteSpace(prompt.DialogTitle))
+            writer.WriteString("title", prompt.DialogTitle);
+        if (prompt.DialogButtons is { Count: > 0 } buttons)
+        {
+            writer.WriteStartArray("buttons");
+            foreach (string button in buttons)
+                writer.WriteStringValue(button);
+            writer.WriteEndArray();
+            // GUAR2: which of them is the dialog's Cancel by Windows' own contract (IDCANCEL), when the provider read it.
+            string? cancel = !string.IsNullOrWhiteSpace(prompt.DialogCancel) && buttons.Contains(prompt.DialogCancel)
+                ? prompt.DialogCancel
+                : null;
+            if (cancel is not null)
+                writer.WriteString("cancel", cancel);
+            // GUAR2: and which of them the kernel holds for the person's yes because pressing them cannot be undone: the
+            // same policy that holds that very click (RiskPolicy.CannotBeUndone), never read here from words.
+            string[] undone = [.. buttons.Where(button => button != cancel && RiskPolicy.CannotBeUndone(
+                "input.visible.click", ClickOn(button)))];
+            if (undone.Length > 0)
+            {
+                writer.WriteStartArray("cannotBeUndone");
+                foreach (string button in undone)
+                    writer.WriteStringValue(button);
+                writer.WriteEndArray();
+            }
+
+            // SEG11 (b') (VIVS3, Paint: to «sí» the 4B proposed «No guardar»; banco SEG11, «cierra Paint → sí → sí» 0 → 10 of
+            // 10 «Guardar»): the button Enter presses, as the provider read it (the default style, or the keyboard focus); only here, as data: not in the mind's note (SEG10:
+            // read as what to do, and said done) nor in a click's dialogWaiting (SEG11: «ya no está esperando» to «no»).
+            if (prompt.DialogDefault is { } byDefault && buttons.Contains(byDefault))
+                writer.WriteString("default", byDefault);
+        }
+
+        writer.WriteEndObject();
+    }
+
+    // GUAR2: the arguments of a click on this label, as the policy reads a click.
+    private static JsonElement ClickOn(string label)
+    {
+        ArrayBufferWriter<byte> buffer = new();
+        using (Utf8JsonWriter writer = new(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("label", label);
+            writer.WriteEndObject();
+        }
+
+        using JsonDocument document = JsonDocument.Parse(buffer.WrittenMemory);
+        return document.RootElement.Clone();
+    }
 
     public static void WriteClosedWithoutPrompt(Utf8JsonWriter writer)
     {
@@ -872,6 +1058,15 @@ internal static class WindowControlResultJson
         }
         using JsonDocument document = JsonDocument.Parse(buffer.WrittenMemory);
         return document.RootElement.Clone();
+    }
+
+    // CONS1: windows as a field of another result (the status of an application that names them), the same rows window.resolve gives.
+    internal static void WriteCandidates(Utf8JsonWriter writer, string property, IReadOnlyList<WindowCandidate> windows)
+    {
+        writer.WritePropertyName(property);
+        writer.WriteStartArray();
+        foreach (WindowCandidate window in windows) WriteCandidate(writer, window);
+        writer.WriteEndArray();
     }
 
     private static void WriteCandidate(Utf8JsonWriter writer, WindowCandidate window)

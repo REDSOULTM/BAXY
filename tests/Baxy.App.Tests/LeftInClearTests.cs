@@ -136,6 +136,9 @@ public sealed class LeftInClearTests
         Assert.That(product.CapturesDirectory,
             Is.EqualTo(Path.Combine(MemoryOperationProtector.ResolveDataRoot(), "captures")));
         Assert.That(bare.CapturesDirectory, Is.Null);
+        // VROW1 (HANG1): the product reads the other applications on screen when a turn's rule asks; a test's model, none.
+        Assert.That(product.OtherApplications, Is.SameAs(OnScreen.Desktop));
+        Assert.That(bare.OtherApplications, Is.SameAs(OnScreen.Nothing));
         bare.ClearCaptures();
         Assert.That(captures.All(File.Exists), Is.True);
         product.ClearCaptures();

@@ -161,6 +161,343 @@ public sealed class UserBrowserTests
         });
     }
 
+    // NAV1 (VIVO30 PROP 13, «búscalo en Google en Edge»): the page BAXY last opened went to a browser the call named (a
+    // session of its own, Edge, while the person's default is Opera GX); a navigation that names no browser goes where
+    // that page is, as its reads already do, and never opens the default browser nobody asked for.
+    [Test]
+    public async Task ANavigationWithNoBrowserGoesToTheNamedBrowserTheLastPageOpenedIn()
+    {
+        var platform = new FakePlatform(OperaGx) { AddressOf = _ => "www.example.com/" };
+        platform.WindowsAfterOpen = [new(11, "Example - Opera")];
+        var context = new CdpBrowserSessionContext();
+        using Harness harness = new(platform, context: context);
+        using var edge = new LiveEdge(Path.Combine(Path.GetTempPath(), "baxy-edge-" + Guid.NewGuid().ToString("N")));
+        context.Activate(edge, new Uri("https://example.com/"));
+
+        ExternalCapabilityReceipt receipt = await harness.Adapter.InvokeAsync(
+            "browser.navigate", Json("""{"url":"https://example.com/noticias?dia=hoy"}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(receipt.Verified, Is.True, receipt.ErrorCode);
+            Assert.That(edge.NavigateCalls, Is.EqualTo(1), "the browser the page is in takes it");
+            Assert.That(platform.Opened, Is.Empty, "the person's default browser is not opened");
+            Assert.That(harness.Edge.NavigateCalls, Is.Zero);
+            Assert.That(receipt.Result?.GetProperty("browserKept").GetBoolean(), Is.True);
+            Assert.That(context.Active, Is.SameAs(edge), "the page read and the tabs listed next are still the named browser's");
+            Assert.That(context.ActivePage?.AbsoluteUri, Is.EqualTo("https://example.com/noticias?dia=hoy"));
+            Assert.That(receipt.Result?.GetProperty("defaultBrowser").GetString(), Is.EqualTo("Opera GX"));
+        });
+    }
+
+    // NAV2 (RVQ21, aviso 4: the kept browser told only the address it reached): the page it arrived at answers as the
+    // default browser's does: a page whose site answered 404, one whose host does not resolve, and a page opened with
+    // no query of its own, which searched nothing.
+    [TestCase("https://example.com/noticias", 404, "page_not_found")]
+    [TestCase("https://example.com/noticias", null, "page_host_not_found")]
+    [TestCase("https://example.com/noticias", 200, null)]
+    public async Task TheKeptBrowsersPageTellsWhatItsSiteAnsweredAsTheDefaultBrowsersDoes(string url, int? code, string? error)
+    {
+        var platform = new FakePlatform(OperaGx);
+        var context = new CdpBrowserSessionContext();
+        using Harness harness = new(platform, context: context, pageStatus: (_, _) => Task.FromResult<SearchPageReader.PageStatus?>(
+            code is { } answered ? SearchPageReader.PageStatus.Answered(answered) : SearchPageReader.PageStatus.NoSuchHost));
+        using var edge = new LiveEdge(Path.Combine(Path.GetTempPath(), "baxy-edge-" + Guid.NewGuid().ToString("N")));
+        context.Activate(edge, new Uri("https://example.com/"));
+
+        ExternalCapabilityReceipt receipt = await harness.Adapter.InvokeAsync(
+            "browser.navigate", Json($$"""{"url":"{{url}}"}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(edge.NavigateCalls, Is.EqualTo(1));
+            Assert.That(platform.Opened, Is.Empty);
+            Assert.That(receipt.ErrorCode, error is null ? Is.Null.Or.Empty : Is.EqualTo(error));
+            if (error is null)
+                Assert.That(receipt.Result?.GetProperty("next").GetString(), Does.Contain("nothing was searched on it")
+                    .And.Contain("no browser was named in this call"));
+        });
+    }
+
+    // NAV3 (RVS45, A3: the kept browser's next wrote the web search as a navigation with no browser, to another site, so
+    // following it opened the person's default browser when they had named another): it names the kept browser.
+    [Test]
+    public async Task TheKeptBrowsersSearchCallNamesThatBrowser()
+    {
+        var platform = new FakePlatform(OperaGx);
+        var context = new CdpBrowserSessionContext();
+        using Harness harness = new(platform, context: context, pageStatus: (_, _) =>
+            Task.FromResult<SearchPageReader.PageStatus?>(SearchPageReader.PageStatus.Answered(200)));
+        string profile = Path.Combine(Path.GetTempPath(), "baxy-edge-" + Guid.NewGuid().ToString("N"));
+        using var edge = new LiveEdge(profile) { Executable = Path.Combine(profile, "msedge.exe") };
+        context.Activate(edge, new Uri("https://example.com/"));
+
+        ExternalCapabilityReceipt receipt = await harness.Adapter.InvokeAsync(
+            "browser.navigate", Json("""{"url":"https://example.com/noticias"}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(receipt.Verified, Is.True, receipt.ErrorCode);
+            Assert.That(receipt.Result?.GetProperty("next").GetString(),
+                Does.Contain("call browser_navigate_named {\"browser\":\"edge\",\"url\":"));
+        });
+    }
+
+    // NAV2 (RVQ21, aviso 3: the named browser was kept for every later navigation, of any subject): it is kept only for
+    // what continues the page it shows, another page of the same site; another site, or the very page it shows (asked
+    // again, so asked somewhere else: «ábrelo en mi navegador de siempre»), goes to the person's default browser.
+    [TestCase("https://es.wikipedia.org/")]
+    [TestCase("https://www.google.com/search?q=rios")]
+    public async Task ANavigationWithNoBrowserThatDoesNotContinueTheKeptPageGoesToTheDefaultBrowser(string url)
+    {
+        var platform = new FakePlatform(OperaGx) { AddressOf = _ => url[8..] };
+        platform.WindowsAfterOpen = [new(11, "Pagina - Opera")];
+        var context = new CdpBrowserSessionContext();
+        using Harness harness = new(platform, context: context);
+        using var edge = new LiveEdge(Path.Combine(Path.GetTempPath(), "baxy-edge-" + Guid.NewGuid().ToString("N")));
+        context.Activate(edge, new Uri("https://www.google.com/search?q=rios"));
+
+        ExternalCapabilityReceipt receipt = await harness.Adapter.InvokeAsync(
+            "browser.navigate", Json($$"""{"url":"{{url}}"}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(receipt.Verified, Is.True, receipt.ErrorCode);
+            Assert.That(edge.NavigateCalls, Is.Zero, "the named browser is not kept for it");
+            Assert.That(platform.Opened, Is.EqualTo(new[] { url }));
+            Assert.That(receipt.Result?.TryGetProperty("browserKept", out _), Is.False);
+            Assert.That(context.Active, Is.Null, "the last page is now the default browser's");
+        });
+    }
+
+    // NAV3 (RVS45, B1: the named browser kept the address it arrived at, so after the site's block page, or a page that
+    // added parameters of its own, the very address asked again with no browser —«ábrelo en mi navegador de siempre»— was
+    // another page of the same site and went to the named browser again): what a named browser is held to is the address
+    // asked of it, and that address asked again goes to the person's default browser.
+    [TestCase("https://www.google.com/sorry/index?continue=https://www.google.com/search%3Fq%3Dvolcanes")]
+    [TestCase("https://www.google.com/search?q=volcanes&sei=7Ab")]
+    public async Task TheAddressAskedOfANamedBrowserAskedAgainWithNoBrowserGoesToTheDefaultBrowser(string arrived)
+    {
+        const string asked = "https://www.google.com/search?q=volcanes";
+        var platform = new FakePlatform(OperaGx) { AddressOf = _ => asked[8..] };
+        platform.WindowsAfterOpen = [new(11, "Pagina - Opera")];
+        var context = new CdpBrowserSessionContext();
+        using Harness harness = new(platform, context: context);
+        string profile = Path.Combine(Path.GetTempPath(), "baxy-edge-" + Guid.NewGuid().ToString("N"));
+        using var edge = new LiveEdge(profile) { FinalUrl = arrived, Executable = Path.Combine(profile, "opera.exe") };
+        using var named = new NamedBrowserAdapter(profile, context, edge, userBrowser: null);
+
+        ExternalCapabilityReceipt first = await named.InvokeAsync(
+            "browser.navigate.named", Json($$"""{"browser":"opera","url":"{{asked}}"}"""), CancellationToken.None);
+        ExternalCapabilityReceipt again = await harness.Adapter.InvokeAsync(
+            "browser.navigate", Json($$"""{"url":"{{asked}}"}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first.EffectObserved, Is.True, first.ErrorCode);
+            Assert.That(edge.NavigateCalls, Is.EqualTo(1), "the named browser is not asked the same address again");
+            Assert.That(platform.Opened, Is.EqualTo(new[] { asked }), "the person's default browser takes it");
+            Assert.That(again.Verified, Is.True, again.ErrorCode);
+            Assert.That(again.Result?.TryGetProperty("browserKept", out _), Is.False);
+        });
+    }
+
+    // NAV4 (NAV3 §2, b1: after the block page in the browser named, «ábremelo en el navegador que uso siempre» named that
+    // browser again 7 of 10; the receipt did not say which browser is the person's default one): the named browser's
+    // block receipt carries the default browser and that the same address asked with no browser opens there.
+    [Test]
+    public async Task ANamedBrowsersBlockReceiptSaysTheSameAddressWithNoBrowserOpensInTheDefaultBrowser()
+    {
+        const string asked = "https://www.google.com/search?q=volcanes";
+        var platform = new FakePlatform(OperaGx);
+        string profile = Path.Combine(Path.GetTempPath(), "baxy-edge-" + Guid.NewGuid().ToString("N"));
+        using var edge = new LiveEdge(profile)
+        {
+            FinalUrl = "https://www.google.com/sorry/index?continue=https://www.google.com/search%3Fq%3Dvolcanes",
+            Executable = Path.Combine(profile, "msedge.exe"),
+        };
+        using var named = new NamedBrowserAdapter(profile, new CdpBrowserSessionContext(), edge,
+            userBrowser: new UserBrowserSurface(platform, _ => null));
+
+        ExternalCapabilityReceipt receipt = await named.InvokeAsync(
+            "browser.navigate.named", Json($$"""{"browser":"opera","url":"{{asked}}"}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(receipt.ErrorCode, Is.EqualTo(UserBrowserSurface.PageBlocked));
+            Assert.That(receipt.Result?.GetProperty("defaultBrowser").GetString(), Is.EqualTo("Opera GX"));
+            Assert.That(receipt.Result?.GetProperty("next").GetString(), Does.Contain(
+                "Only if the person asks for their default browser: it is Opera GX, not opera, and nothing was opened "
+                + "in it yet; that same address asked with browser_navigate_set and no browser named opens there."));
+        });
+    }
+
+    // NAV4B (RVQ32, bloqueante 1; RVQ30 aviso 1): asked for by name, the default browser itself is not «another»: the
+    // call names Opera GX, the receipt folded it to its family («opera») and compared that with the default one's
+    // («opera_gx»), and would say «it is Opera GX, not opera, and nothing was opened in it yet» of the browser the block
+    // page had just opened in. What is compared is the browser asked for. (The doubles do not take a named default
+    // browser to that receipt: the comparison is tested where it is made.)
+    [TestCase("opera_gx", null)]
+    [TestCase("opera", "Opera GX")]
+    [TestCase("edge", "Opera GX")]
+    public void TheDefaultBrowserABlockReceiptTellsIsNeverTheOneAskedFor(string asked, string? told) =>
+        Assert.That(NamedBrowserAdapter.DefaultToTell(asked, OperaGx), Is.EqualTo(told));
+
+    [Test]
+    public void ABlockReceiptTellsNoDefaultBrowserWhenNoneIsKnown() =>
+        Assert.That(NamedBrowserAdapter.DefaultToTell("edge", null), Is.Null);
+
+    // NAV1: with no page opened in a browser the call named, the default browser takes it as before.
+    [Test]
+    public async Task ANavigationWithNoBrowserAndNoPageBeforeGoesToTheDefaultBrowserAsBefore()
+    {
+        var platform = new FakePlatform(OperaGx) { AddressOf = _ => "www.example.com/" };
+        platform.WindowsAfterOpen = [new(11, "Example - Opera")];
+        using Harness harness = new(platform, context: new CdpBrowserSessionContext());
+
+        ExternalCapabilityReceipt receipt = await harness.Adapter.InvokeAsync(
+            "browser.navigate", Json("""{"url":"https://example.com/"}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(receipt.Verified, Is.True, receipt.ErrorCode);
+            Assert.That(platform.Opened, Is.EqualTo(new[] { "https://example.com/" }));
+            Assert.That(receipt.Result?.TryGetProperty("browserKept", out _), Is.False);
+        });
+    }
+
+    // NAV1 (VIVO30 PROP 13: Google answered «sorry», its page for automated requests, and the turn said «busqué…»): the
+    // address that arrived is another path of the same site, not the page asked for.
+    // NAV2 (RVQ21, aviso 1): told by the form of the answer, not by words of its path: another page of the site that
+    // holds the address asked as the one to go back to; a page named by no word at all is one too.
+    [TestCase("https://www.google.com/search?q=volcanes", "www.google.com/sorry/index?continue=https://www.google.com/search%3Fq%3Dvolcanes")]
+    [TestCase("https://buscador.example/results?q=rios", "buscador.example/captcha?next=https%3A%2F%2Fbuscador.example%2Fresults%3Fq%3Drios")]
+    [TestCase("https://buscador.example/results?q=rios", "buscador.example/verificar?vuelta=https%3A%2F%2Fbuscador.example%2Fresults%3Fq%3Drios")]
+    public async Task APageThatArrivedAsTheSitesBlockPageIsNotASearchDone(string asked, string arrived)
+    {
+        var platform = new FakePlatform(OperaGx) { AddressOf = _ => arrived };
+        platform.WindowsAfterOpen = [new(11, "Inicio - Opera"), new(12, "Antes de continuar - Opera")];
+        using Harness harness = new(platform);
+
+        ExternalCapabilityReceipt receipt = await harness.Adapter.InvokeAsync(
+            "browser.navigate", Json($$"""{"url":"{{asked}}"}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(receipt.Verified, Is.False);
+            Assert.That(receipt.ErrorCode, Is.EqualTo(UserBrowserSurface.PageBlocked));
+            Assert.That(receipt.EffectObserved, Is.True, "the page did open");
+            Assert.That(receipt.Result?.GetProperty("blockPage").GetBoolean(), Is.True);
+            Assert.That(receipt.Result?.GetProperty("next").GetString(), Does.Contain("nothing was searched or read"));
+            // What was seen, not what it is taken for: the page that arrived and that it holds the address asked.
+            Assert.That(receipt.Result?.GetProperty("next").GetString(), Does.Contain("holds the address asked")
+                .And.Not.Contain("automated"));
+        });
+    }
+
+    // NAV3 (RVS45 §5, p13a: with the block receipt the model answered from memory 8 of 10 without telling the block; the
+    // next only forbade telling a search done, and named the web search as a remark): it leads with what happened —no
+    // result for what was asked reached BAXY, the person is told the page did not open, anything said now has no
+    // source— and writes the web search as the call, with the words of the query asked.
+    [Test]
+    public void TheBlockPagesNextLeadsWithNoResultReachedAndWritesTheSearchCall()
+    {
+        ExternalCapabilityReceipt receipt = UserBrowserSurface.BlockedPage("browser.navigate", "Opera GX", "opera_gx",
+            new Uri("https://buscador.example/results?q=volcanes+activos"),
+            new Uri("https://buscador.example/captcha?next=%2Fresults%3Fq%3Dvolcanes%2Bactivos"));
+        string? next = receipt.Result?.GetProperty("next").GetString();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(next, Does.StartWith("no result for what the person asked reached BAXY: the page asked did not open "
+                + "in Opera GX. Tell the person the page did not open; anything said about what they asked now comes from "
+                + "no source."));
+            Assert.That(next, Does.Contain("call web_search {\"query\":\"volcanes activos\"}"));
+            Assert.That(next, Does.Contain("must not be told as a search done"));
+        });
+    }
+
+    // NAV2 (RVQ21 §2, the three kinds of false block page): an article whose path has the word, a longer word that holds
+    // it, and a page of the site that does not hold the address asked are pages that arrived, not a block.
+    [TestCase("https://es.wikipedia.org/w/index.php?search=captcha", "es.wikipedia.org/wiki/CAPTCHA")]
+    [TestCase("https://www.ejemplo.org/buscar?q=retos", "www.ejemplo.org/challenges/2026")]
+    [TestCase("https://correo.example/seguimiento?id=7", "correo.example/sorry-we-missed-you")]
+    [TestCase("https://juegos.example/buscar?q=pong", "juegos.example/unblocked/pong")]
+    public async Task APageOfTheSiteWithTheWordInItsPathIsNoBlockPage(string asked, string arrived)
+    {
+        var platform = new FakePlatform(OperaGx) { AddressOf = _ => arrived };
+        platform.WindowsAfterOpen = [new(11, "Inicio - Opera"), new(12, "Pagina - Opera")];
+        using Harness harness = new(platform);
+
+        ExternalCapabilityReceipt receipt = await harness.Adapter.InvokeAsync(
+            "browser.navigate", Json($$"""{"url":"{{asked}}"}"""), CancellationToken.None);
+
+        Assert.That(receipt.ErrorCode, Is.Not.EqualTo(UserBrowserSurface.PageBlocked));
+        Assert.That(receipt.Verified, Is.True, receipt.ErrorCode);
+    }
+
+    // NAV1: the kept browser's own block page is told as one too, and a named browser that has ended keeps nothing: the
+    // default browser takes the address as before.
+    [Test]
+    public async Task AKeptBrowsersBlockPageIsNotASearchDone()
+    {
+        var platform = new FakePlatform(OperaGx);
+        var context = new CdpBrowserSessionContext();
+        using Harness harness = new(platform, context: context);
+        using var edge = new LiveEdge(Path.Combine(Path.GetTempPath(), "baxy-edge-" + Guid.NewGuid().ToString("N")))
+        {
+            FinalUrl = "https://www.google.com/sorry/index?continue=https://www.google.com/search",
+        };
+        context.Activate(edge, new Uri("https://www.google.com/"));
+
+        ExternalCapabilityReceipt receipt = await harness.Adapter.InvokeAsync(
+            "browser.navigate", Json("""{"url":"https://www.google.com/search?q=rios"}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(receipt.ErrorCode, Is.EqualTo(UserBrowserSurface.PageBlocked));
+            Assert.That(receipt.Result?.GetProperty("blockPage").GetBoolean(), Is.True);
+            Assert.That(platform.Opened, Is.Empty);
+        });
+    }
+
+    [Test]
+    public async Task ANamedBrowserThatHasEndedKeepsNothingAndTheDefaultBrowserTakesTheAddress()
+    {
+        var platform = new FakePlatform(OperaGx) { AddressOf = _ => "www.example.com/" };
+        platform.WindowsAfterOpen = [new(11, "Example - Opera")];
+        var context = new CdpBrowserSessionContext();
+        using Harness harness = new(platform, context: context);
+        using var ended = new CountingEdge(Path.Combine(Path.GetTempPath(), "baxy-edge-" + Guid.NewGuid().ToString("N")));
+        context.Activate(ended, new Uri("https://example.com/inicio"));
+
+        ExternalCapabilityReceipt receipt = await harness.Adapter.InvokeAsync(
+            "browser.navigate", Json("""{"url":"https://example.com/"}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(receipt.Verified, Is.True, receipt.ErrorCode);
+            Assert.That(ended.NavigateCalls, Is.Zero);
+            Assert.That(platform.Opened, Is.EqualTo(new[] { "https://example.com/" }));
+        });
+    }
+
+    // NAV1 controls: a results page that did come, and an address whose own path is one of those words, are no block.
+    [TestCase("https://www.google.com/search?q=volcanes", "www.google.com/search?q=volcanes")]
+    [TestCase("https://buscador.example/captcha-guide", "buscador.example/captcha-guide")]
+    public async Task APageThatArrivedAsAskedIsNotABlockPage(string asked, string arrived)
+    {
+        var platform = new FakePlatform(OperaGx) { AddressOf = _ => arrived };
+        platform.WindowsAfterOpen = [new(11, "Resultados - Opera")];
+        using Harness harness = new(platform);
+
+        ExternalCapabilityReceipt receipt = await harness.Adapter.InvokeAsync(
+            "browser.navigate", Json($$"""{"url":"{{asked}}"}"""), CancellationToken.None);
+
+        Assert.That(receipt.ErrorCode, Is.Not.EqualTo(UserBrowserSurface.PageBlocked));
+        Assert.That(receipt.Verified, Is.True, receipt.ErrorCode);
+    }
+
     // Banco de uso 2026-11-03 (U31): a made-up address that gave the site's «not found» page was verified by its address
     // alone. The receipt carries the tab's title without the browser's own segment, waited for while the tab is still
     // titled with its address; the model reads what page arrived.
@@ -1182,6 +1519,7 @@ public sealed class UserBrowserTests
     // DIAX10B (H-065, vivo en el notebook): with no YouTube account the session first names an advertisement; the receipt
     // says the video opened by its own title, and that what plays names another one, never that it is the video.
     [TestCase("Nuevo sérum de prueba | Anuncio", false)]
+    [TestCase("Factura; pulsa Intro en la ventana de la consola", false)]
     [TestCase("Never Gonna Give You Up", true)]
     public async Task AYouTubeSessionThatNamesAnotherTitleIsNotSaidToBeTheVideoOpened(string sessionTitle, bool same)
     {
@@ -1209,6 +1547,13 @@ public sealed class UserBrowserTests
             Assert.That(receipt.Result?.TryGetProperty("playingIsOpenedVideo", out _), Is.EqualTo(!same));
             Assert.That(receipt.Result?.TryGetProperty("next", out JsonElement next) == true
                 && next.GetString()!.Contains("advertisement", StringComparison.Ordinal), Is.EqualTo(!same));
+            // WIN7 (RVQ28 Q5): the page sets both titles; the next names them by their fields.
+            if (!same)
+            {
+                Assert.That(receipt.Result?.GetProperty("next").GetString(),
+                    Does.StartWith("what plays now (in title) is not the video BAXY opened (in openedTitle)")
+                        .And.Not.Contain(sessionTitle).And.Not.Contain("Never Gonna"));
+            }
         });
     }
 
@@ -1997,11 +2342,18 @@ public sealed class UserBrowserTests
     [TestCase("browser.navigate.named", "https://clima-prueba.test/", true)]
     public void AnAddressWithNoQuerySaysWhatWouldOpenASearch(string operation, string address, bool says)
     {
-        string? next = UserBrowserSurface.SearchNotDone(operation, OperaGx, new Uri(address));
+        string? next = UserBrowserSurface.SearchNotDone(operation, OperaGx.Family, new Uri(address));
 
         Assert.That(next, says
             ? Does.StartWith("If the person asked to search").And.Contain("duckduckgo.com/?q=their+words")
                 .And.Contain(operation == "browser.navigate" ? "browser_navigate_set" : "browser_navigate_named")
+                // NTN2 (N.º 17): the page opening again searches nothing; a search inside the site goes in its own field.
+                .And.Contain("opening it again searches nothing")
+                .And.Contain("input_visible_controls lists its fields")
+                // NTN3 (a request to look something up on the page it opened: the model told its text from memory 4 of
+                // 10, the base 1 of 10): nothing of the page was read either, and the call that reads it.
+                .And.Contain("only this page opened: nothing was searched on it and its text was not read "
+                    + "(browser_page_read reads it)")
             : Is.Null);
     }
 
@@ -3942,6 +4294,25 @@ public sealed class UserBrowserTests
             TabCalls++;
             return ValueTask.FromResult(new CdpBrowserTabsResult(
                 true, [new("chrome-page", "Example Domain", "https://example.com/")], 1, false, string.Empty));
+        }
+    }
+
+    // NAV1: a named browser's session that is still running (a page of its own is open in it).
+    private sealed class LiveEdge(string profile) : CdpBrowserSession(profile)
+    {
+        internal int NavigateCalls { get; private set; }
+        internal string FinalUrl { get; init; } = string.Empty;
+        internal string? Executable { get; init; }
+
+        internal override bool HasEndpoint => true;
+
+        internal override string? ObservedExecutablePath => Executable;
+
+        internal override ValueTask<CdpNavigationResult> NavigateAsync(Uri target, CancellationToken cancellationToken)
+        {
+            NavigateCalls++;
+            return ValueTask.FromResult(new CdpNavigationResult(
+                true, true, target.AbsoluteUri, FinalUrl.Length > 0 ? FinalUrl : target.AbsoluteUri, "edge-page", string.Empty));
         }
     }
 

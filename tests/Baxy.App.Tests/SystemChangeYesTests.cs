@@ -18,14 +18,16 @@ public sealed class SystemChangeYesTests
 {
     private const string Token = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
-    // An engine on the real protocol: stdin requests, stdout responses, each request written down as it came.
+    // An engine on the real protocol: stdin requests, stdout responses, each request written down as it came. It answers
+    // each one after DELAY ms (APPB9D: a slow PC), and runs a call without its token when FREE (a call it does not hold).
     private const string Engine = """
         param([string]$Requests)
         while($null -ne ($line=[Console]::In.ReadLine())){
           Add-Content -LiteralPath $Requests -Value $line -Encoding UTF8
           $call=$line | ConvertFrom-Json
           $answer=@{ type='operation.response'; requestId=$call.requestId; missionId=$call.missionId; invocationId=$call.invocationId; verified=$false; replayed=$false; message='engine of the test' }
-          if($call.confirmationToken){
+          Start-Sleep -Milliseconds DELAY
+          if($call.confirmationToken -or $FREE){
             $answer.status='completed'; $answer.verified=$true; $answer.errorCode=$null
             $change=@{ control='Encender ahora'; before=@('Encender ahora'); after=@('Apagar ahora'); changed=$true }
             $answer.result=@{ systemChange=$change }
@@ -40,12 +42,15 @@ public sealed class SystemChangeYesTests
         }
         """;
 
-    private static async Task<CoreProcessClient> StartEngineAsync(string folder, string requests)
+    internal static async Task<CoreProcessClient> StartEngineAsync(string folder, string requests, int delayMilliseconds = 0,
+        bool holds = true)
     {
         string script = Path.Combine(folder, "engine.ps1");
         await File.WriteAllTextAsync(script, Engine
             .Replace("VERSION", ConfirmationChallengeContract.CurrentVersion.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
-            .Replace("TOKEN", Token, StringComparison.Ordinal));
+            .Replace("TOKEN", Token, StringComparison.Ordinal)
+            .Replace("DELAY", delayMilliseconds.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
+            .Replace("$FREE", holds ? "$false" : "$true", StringComparison.Ordinal));
         string shell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
         LocalJsonlSidecarProcess sidecar = LocalJsonlSidecarProcess.Start(new LocalJsonlSidecarDefinition(
             "core", shell, folder, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-Requests", requests],

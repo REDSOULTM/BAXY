@@ -109,6 +109,30 @@ public sealed class WindowsInstalledApplicationOpenProviderTests
         });
     }
 
+    // APP2 (grupo 9): a game store writes its games' Start entries, and those of tools it distributes, as an address
+    // (id and target «steam://rungameid/N», read on a real PC). No window identity comes from it, so nothing is
+    // launched; the refusal says that address, for the opening to hand to the act that launches it. A program says none.
+    [Test]
+    public async Task AStartEntryThatIsAnAddressIsRefusedWithThatAddress()
+    {
+        var game = new InstalledApplicationEntry("Granja de prueba", "steam://rungameid/2400120", "steam://rungameid/2400120");
+        var platform = new FakePlatform([.. Catalog, game]) { WindowIdentity = false };
+        var provider = new WindowsInstalledApplicationOpenProvider(platform);
+
+        ApplicationOpenResult opened = await provider.OpenAsync(Request("Granja de prueba"), CancellationToken.None);
+        ApplicationOpenResult program = await provider.OpenAsync(Request("Steam"), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(new WindowsInstalledApplicationPlatform().IdentifiesWindows(game), Is.False);
+            Assert.That(opened.ErrorCode, Is.EqualTo(ApplicationOpenErrorCodes.WindowIdentityUnavailable));
+            Assert.That(opened.EntryAddress, Is.EqualTo("steam://rungameid/2400120"));
+            Assert.That(program.ErrorCode, Is.EqualTo(ApplicationOpenErrorCodes.WindowIdentityUnavailable));
+            Assert.That(program.EntryAddress, Is.Null);
+            Assert.That(platform.ActivateCalls, Is.Zero);
+        });
+    }
+
     [TestCase(@"C:\Users\p\AppData\Local\Chat\Chat.exe", @"C:\Users\p\AppData\Local\Chat\Chat.exe", true)]
     [TestCase(@"C:\Users\p\AppData\Local\Chat\app-1.0.9260\Chat.exe", @"C:\Users\p\AppData\Local\Chat\Chat.exe", true)]
     [TestCase(@"C:\Users\p\AppData\Local\Chat\4.41.105\chat.EXE", @"C:\Users\p\AppData\Local\Chat\Chat.exe", true)]
@@ -292,6 +316,77 @@ public sealed class WindowsInstalledApplicationOpenProviderTests
         ];
 
         Assert.That(InstalledApplicationResolver.Resolve(query, catalog).NameHolder, Is.Null);
+    }
+
+    // APP3 (RVT14 A9): the names with every word asked come closest first (by edit distance, as the closest names), not by
+    // the alphabet, which cut the right one out past five; one more than five comes back, so the list can say it is cut.
+    [Test]
+    public void TheNamesWithEveryWordAskedComeClosestFirstAndOneMoreThanFive()
+    {
+        InstalledApplicationEntry[] catalog =
+        [
+            .. new[] { "Alfa Beta Gamma Kuro", "Alfa Kuro Studio", "Bravo Kuro Delta Echo", "Carta Kuro Panel Foxtrot",
+                "Delta Kuro Hotel India Juliett", "Eco Kuro Kilo Lima Mike", "Kuro Lite" }
+                .Select((name, index) => new InstalledApplicationEntry(name, $"Vendor.App{index}_abc123!App")),
+        ];
+
+        IReadOnlyList<string> every = InstalledApplicationResolver.WithEveryWordOf("Kuro", catalog);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(every, Has.Count.EqualTo(6));
+            Assert.That(every[0], Is.EqualTo("Kuro Lite"));
+            Assert.That(every, Does.Not.Contain("Delta Kuro Hotel India Juliett"));
+        });
+    }
+
+    // APP2 (grupo 9): a short name asked whose installed name has a word of its maker or kind around it (in the middle,
+    // one word at the start, or two applications) has no holder, and came back only among the closest names, mixed with
+    // names spelled alike; the reply denied it was installed. The installed names with every word asked, whole and
+    // wherever they stand, come back apart; part of a word, two letters, a document or an uninstaller never do.
+    [TestCase("Zarvok", new[] { "Navegador Zarvok GX" }, new[] { "Navegador Zarvok GX" })]
+    [TestCase("Bloc", new[] { "Bloc de notas" }, new[] { "Bloc de notas" })]
+    [TestCase("Player", new[] { "Windows Media Player", "VLC media player" }, new[] { "VLC media player", "Windows Media Player" })]
+    [TestCase("Zarvok GX", new[] { "Navegador Zarvok GX" }, new[] { "Navegador Zarvok GX" })]
+    [TestCase("Notepad", new[] { "Notepad++" }, new string[0])]
+    [TestCase("GX", new[] { "Navegador Zarvok GX" }, new string[0])]
+    [TestCase("Zarvok", new[] { "Uninstall Zarvok" }, new string[0])]
+    public void TheInstalledNamesWithEveryWordAskedComeBackApart(string query, string[] installed, string[] expected)
+    {
+        InstalledApplicationEntry[] catalog =
+        [
+            new("Paint", "Microsoft.Paint_8wekyb3d8bbwe!App"),
+            new("Zarvoka", "Vendor.Opereta_abc123!App"),
+            .. installed.Select((name, index) => new InstalledApplicationEntry(name, $"Vendor.App{index}_abc123!App")),
+        ];
+
+        InstalledApplicationResolution resolution = InstalledApplicationResolver.Resolve(query, catalog);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(resolution.Entry, Is.Null, "app.open asks for the name");
+            Assert.That(resolution.WithEveryWord, Is.EqualTo(expected));
+        });
+    }
+
+    // The same names reach app.open's and app.installed's refusals.
+    [Test]
+    public async Task TheNamesWithEveryWordReachTheOpeningAndTheInstalledRead()
+    {
+        var platform = new FakePlatform([.. Catalog, new("Navegador Zarvok GX", "Vendor.ZarvokGx_abc123!App")]);
+        var provider = new WindowsInstalledApplicationOpenProvider(platform);
+
+        ApplicationOpenResult opened = await provider.OpenAsync(Request("Zarvok"), CancellationToken.None);
+        ApplicationInstalledResult installed = await provider.IsInstalledAsync("Zarvok", CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(opened.ErrorCode, Is.EqualTo(ApplicationOpenErrorCodes.ApplicationNotFound));
+            Assert.That(opened.WithEveryWord, Is.EqualTo(new[] { "Navegador Zarvok GX" }));
+            Assert.That(installed.Installed, Is.False);
+            Assert.That(installed.WithEveryWord, Is.EqualTo(new[] { "Navegador Zarvok GX" }));
+            Assert.That(platform.ActivateCalls, Is.Zero);
+        });
     }
 
     // Ajuste c5: un título de juego fuera de Steam lo lleva, con palabras de más, la aplicación del menú Inicio. Palabras
@@ -603,6 +698,43 @@ public sealed class WindowsInstalledApplicationOpenProviderTests
         });
     }
 
+    // DEMA1: a name no entry answers to says among how many entries of Windows' list it was looked for (the handler says
+    // where); an ambiguous one does not.
+    [Test]
+    public async Task ANameNoEntryAnswersToSaysHowManyWereLookedThrough()
+    {
+        var platform = new FakePlatform([new("Vortex", "Nexus.Vortex_b2c3d4!App"), new("Editor", @"{1}\e.exe", @"C:\A\e.exe")]);
+
+        ApplicationOpenResult result = await new WindowsInstalledApplicationOpenProvider(platform)
+            .OpenAsync(Request("Granja Inventada", foreground: true), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.ErrorCode, Is.EqualTo(ApplicationOpenErrorCodes.ApplicationNotFound));
+            Assert.That(result.ApplicationsSearched, Is.EqualTo(2));
+            Assert.That(platform.ActivatedIds, Is.Empty);
+        });
+    }
+
+    // CND1 (RVL21 D1): the list a name was looked for in is kept up to five minutes: the failure says how old it was.
+    [Test]
+    public async Task ANameNoEntryAnswersToSaysHowLongBeforeTheListWasRead()
+    {
+        var time = new ManualTime(new DateTimeOffset(2026, 11, 20, 9, 0, 0, TimeSpan.Zero));
+        var platform = new FakePlatform([new("Vortex", "Nexus.Vortex_b2c3d4!App")]);
+        var provider = new WindowsInstalledApplicationOpenProvider(platform, TimeSpan.FromSeconds(30), time);
+
+        ApplicationOpenResult fresh = await provider.OpenAsync(Request("Granja Inventada", foreground: true), CancellationToken.None);
+        time.Now += TimeSpan.FromSeconds(180);
+        ApplicationOpenResult kept = await provider.OpenAsync(Request("Granja Inventada", foreground: true), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(fresh.CatalogAgeSeconds, Is.EqualTo(0));
+            Assert.That(kept.CatalogAgeSeconds, Is.EqualTo(180));
+        });
+    }
+
     // Encargo 10 (punto 3): a look that finds several of the same exact name hands them apart, so the handler asks with
     // a list the person can tell apart, not one name that would be ambiguous again.
     [Test]
@@ -849,6 +981,120 @@ public sealed class WindowsInstalledApplicationOpenProviderTests
             Assert.That(resolution.Entry, Is.Null);
             Assert.That(resolution.Ambiguous, Is.True);
             Assert.That(resolution.Candidates, Is.EquivalentTo(new[] { "Desinstalar A", "Desinstalar B" }));
+        });
+    }
+
+    // APPC1 (VIVO8 en el PC, T32 «cierra Paint» → app.close {"appId": "mspaint"} → app_not_running con el Paint de la
+    // Tienda abierto): with another package whose own name is that word installed (Microsoft.MSPaint, Paint 3D), the bare
+    // name resolved to it, not running, instead of the application whose program Windows runs by that file name (App
+    // Paths names mspaint.exe in the Paint package). The program Windows locates by the file name is what the name is
+    // for Windows; the package's own name still resolves where Windows locates no program by it.
+    private static readonly InstalledApplicationEntry OtherPackageOfThatName =
+        new("Paint 3D", "Microsoft.MSPaint_8wekyb3d8bbwe!Microsoft.MSPaint");
+
+    [TestCase("mspaint")]
+    [TestCase("mspaint.exe")]
+    [TestCase("MSPAINT")]
+    public void AProgramsFileNameWindowsLocatesWinsOverAnotherPackagesOwnName(string query)
+    {
+        InstalledApplicationEntry[] catalog = [.. ExecutableCatalog, OtherPackageOfThatName];
+
+        InstalledApplicationResolution resolution = InstalledApplicationResolver.Resolve(
+            query, catalog, SystemExecutables.GetValueOrDefault);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(resolution.Ambiguous, Is.False);
+            Assert.That(resolution.Entry?.AppUserModelId, Is.EqualTo("Microsoft.Paint_8wekyb3d8bbwe!App"));
+        });
+    }
+
+    [Test]
+    public void APackagesOwnNameStillResolvesWhereWindowsLocatesNoProgramByIt()
+    {
+        InstalledApplicationEntry[] catalog = [.. ExecutableCatalog, OtherPackageOfThatName];
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(InstalledApplicationResolver.Resolve("mspaint", catalog, static _ => null).Entry?.Name,
+                Is.EqualTo("Paint 3D"));
+            Assert.That(InstalledApplicationResolver.Resolve("Paint 3D", catalog, SystemExecutables.GetValueOrDefault)
+                .Entry?.Name, Is.EqualTo("Paint 3D"));
+            Assert.That(InstalledApplicationResolver.Resolve("Paint", catalog, SystemExecutables.GetValueOrDefault)
+                .Entry?.Name, Is.EqualTo("Paint"));
+        });
+    }
+
+    // APPC3 (RVA1 A1-1): only the entries that launch the very file Windows located win over a package's own name: a shortcut
+    // to another file of that name in another folder, or to that file with arguments of its own, does not (with
+    // Microsoft.PowerShell installed, one shortcut to powershell.exe would have taken «powershell» from it).
+    [TestCase(@"C:\Other\tool.exe", null)]
+    [TestCase(@"C:\Windows\System32\tool.exe", "-help")]
+    public void AShortcutToAnotherFileOfThatNameDoesNotWinOverAPackagesOwnName(string target, string? arguments)
+    {
+        InstalledApplicationEntry[] catalog =
+        [
+            new("Tool Studio", "Vendor.Tool_abc123!App"),
+            new("Tool Classic", "Tool.Classic", target, arguments),
+        ];
+        var located = new Dictionary<string, InstalledExecutable>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["tool.exe"] = new(@"C:\Windows\System32\tool.exe", null),
+        };
+
+        InstalledApplicationResolution resolution = InstalledApplicationResolver.Resolve("tool", catalog, located.GetValueOrDefault);
+
+        Assert.That(resolution.Entry?.Name, Is.EqualTo("Tool Studio"));
+    }
+
+    // Two programs of the same file name in different folders, neither the one Windows locates: the package's own name.
+    [Test]
+    public void TwoProgramsOfThatFileNameElsewhereDoNotWinOverAPackagesOwnName()
+    {
+        InstalledApplicationEntry[] catalog =
+        [
+            new("Tool Studio", "Vendor.Tool_abc123!App"),
+            new("Tool A", "Tool.A", @"C:\A\tool.exe"),
+            new("Tool B", "Tool.B", @"C:\B\tool.exe"),
+        ];
+
+        InstalledApplicationResolution resolution = InstalledApplicationResolver.Resolve("tool", catalog,
+            name => name.Equals("tool.exe", StringComparison.OrdinalIgnoreCase) ? new(@"C:\Windows\System32\tool.exe", null) : null);
+
+        Assert.That(resolution.Entry?.Name, Is.EqualTo("Tool Studio"));
+    }
+
+    // The shortcut to the very file Windows located still wins (the shape of the Paint case, by a shortcut's path).
+    [Test]
+    public void AShortcutToTheVeryFileWindowsLocatedWinsOverAPackagesOwnName()
+    {
+        InstalledApplicationEntry[] catalog =
+        [
+            new("Tool Studio", "Vendor.Tool_abc123!App"),
+            new("Tool Classic", "Tool.Classic", @"C:\Windows\System32\tool.exe"),
+        ];
+
+        InstalledApplicationResolution resolution = InstalledApplicationResolver.Resolve("tool", catalog,
+            name => name.Equals("tool.exe", StringComparison.OrdinalIgnoreCase) ? new(@"C:\Windows\System32\tool.exe", null) : null);
+
+        Assert.That(resolution.Entry?.Name, Is.EqualTo("Tool Classic"));
+    }
+
+    // The same through what app.close and window.resolve read: the windows and the processes of the application by that id.
+    [Test]
+    public async Task AnApplicationsWindowsByItsProgramsFileNameAreThoseOfTheApplicationWindowsRunsByIt()
+    {
+        var platform = new FakePlatform([.. ExecutableCatalog, OtherPackageOfThatName]);
+        foreach ((string name, InstalledExecutable executable) in SystemExecutables)
+            platform.Executables[name] = executable;
+        var provider = new WindowsInstalledApplicationOpenProvider(platform);
+
+        var resolved = await provider.ResolveApplicationWindowsAsync("mspaint", CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(resolved.ErrorCode, Is.Null);
+            Assert.That(resolved.AppUserModelId, Is.EqualTo("Microsoft.Paint_8wekyb3d8bbwe!App"));
         });
     }
 
@@ -2372,6 +2618,71 @@ public sealed class WindowsInstalledApplicationOpenProviderTests
             Assert.That(result.ErrorCode, Is.EqualTo(ApplicationOpenErrorCodes.NewDocumentNotCreated));
             Assert.That(platform.NewDocumentIssued, Is.Empty);
             Assert.That(platform.FocusCalls, Is.Zero);
+            // NDOC1: no window of the launch was verified, so nothing is said open.
+            Assert.That(result.OpenedWithoutDocument, Is.Null);
+        });
+    }
+
+    // NDOC1 (VIVO48, uso real: newDocument asked of an application that makes no documents): the launch's own window
+    // was verified (a new process, its window shown) and no new document came after it. The failure of the document
+    // carries that verified opening, so the result can say the application opened and made no new document.
+    [Test]
+    public async Task AVerifiedLaunchThatMakesNoNewDocumentCarriesTheOpening()
+    {
+        var platform = new FakePlatform(Catalog)
+        {
+            Observations = [Observation(foreground: false)],
+            LaunchedWindow = Launched(),
+            FrontFollowsRequest = true,
+        };
+        platform.Titles[73] = "Steam";
+        platform.Titles[78] = "Steam";
+        var provider = new WindowsInstalledApplicationOpenProvider(platform);
+
+        ApplicationOpenResult result = await provider.OpenAsync(NewDocument("Steam"), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.NewDocument, Is.False);
+            Assert.That(result.ErrorCode, Is.EqualTo(ApplicationOpenErrorCodes.NewDocumentNotCreated));
+            ApplicationOpenResult? opened = result.OpenedWithoutDocument;
+            Assert.That(opened, Is.Not.Null, "the launch's window was verified");
+            Assert.That(opened!.Succeeded && opened.Verified, Is.True);
+            Assert.That(opened.NewDocument, Is.False);
+            Assert.That(opened.WindowHandle, Is.EqualTo(78), "the launch's window, never the person's 73");
+            Assert.That(opened.ProcessId, Is.EqualTo(4343));
+            Assert.That(opened.Receipt.ProcessId, Is.EqualTo(4343));
+            Assert.That(opened.Receipt.WindowHandle is null or 78, Is.True);
+        });
+    }
+
+    // NDOC1B (RVNDOC1, condition 1): an application that makes documents and made none this time (its launch's own window
+    // restored a note, titled as a document and holding text) stays the failure: that window is the person's work, never
+    // one said open to write in. Only a window not titled as a document (an application with no documents) is said open.
+    [TestCase("NoNewCommand")]
+    [TestCase("TabAdded")]
+    [TestCase("ShortcutIsNew")]
+    public async Task ADocumentApplicationThatMadeNoNewDocumentIsNeverSaidOpen(string strip)
+    {
+        var platform = new FakePlatform(Catalog)
+        {
+            Observations = [Observation(foreground: false)],
+            LaunchedWindow = Launched(),
+            FrontFollowsRequest = true,
+            StripAnswer = Enum.Parse<TabStripCommand>(strip),
+        };
+        platform.Titles[73] = "*lista pan: Bloc de notas";
+        platform.Titles[78] = "*prueba 123: Bloc de notas";
+        platform.Fields[78] = [new(500, Shown: true, Empty: false)];
+        platform.MainWindows.Add(78);
+        var provider = new WindowsInstalledApplicationOpenProvider(platform);
+
+        ApplicationOpenResult result = await provider.OpenAsync(NewDocument("Bloc de notas"), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.ErrorCode, Is.EqualTo(ApplicationOpenErrorCodes.NewDocumentNotCreated));
+            Assert.That(result.OpenedWithoutDocument, Is.Null, "a window titled as a document is never offered");
         });
     }
 

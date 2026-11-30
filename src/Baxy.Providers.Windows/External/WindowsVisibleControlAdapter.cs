@@ -980,6 +980,26 @@ internal sealed class WindowsVisibleControlAdapter
     /// <summary>Whether a look's window still exists (a test seam's handle is none on the desktop).</summary>
     internal Func<nint, bool> WindowAlive { get; init; } = VisibleControlSurface.IsAlive;
 
+    /// <summary>
+    /// RCB1 (S1·14): whether the window an opening just verified is one of the application a look names
+    /// (<see cref="OpenedFor"/>).
+    /// </summary>
+    internal Func<string, VisibleControlSurface.OpenedApplication, nint, bool> OpenedWindowOf { get; init; } =
+        static (application, opening, window) => OpenedFor(
+            application,
+            opening.Names,
+            () => VisibleControlSurface.LearnedExecutableOf(
+                application,
+                Applications.WindowsInstalledApplicationPlatform.ExecutableImagePath(VisibleControlSurface.ViewProcess(window).ProcessId)));
+
+    /// <summary>
+    /// RCB1 (S1·14): the opening was asked by the name the look gives (one of <paramref name="openedNames"/>, folded as
+    /// titles are), or the program a view names its window by is the executable a verified opening by that name found
+    /// (<paramref name="executableLearned"/>: a packaged application's own, not its frame host's).
+    /// </summary>
+    internal static bool OpenedFor(string application, IReadOnlyList<string> openedNames, Func<bool> executableLearned) =>
+        openedNames.Contains(VisibleControlSurface.FoldTitle(application), StringComparer.Ordinal) || executableLearned();
+
     /// <summary>Whether the program of an application a verified opening showed a moment ago runs; null: none was opened
     /// now by that name.</summary>
     internal Func<string, bool?> OpeningRuns { get; init; } = VisibleControlSurface.OpeningRuns;
@@ -1040,6 +1060,17 @@ internal sealed class WindowsVisibleControlAdapter
 
     // The window the running click pressed in (by the tree, at a point or by the pointer); 0 before any press.
     private nint _actedWindow;
+
+    // SEG4 (RVS3 A-2): the dialog already over the acted window when the press went (ModalOverNow), which the press did not
+    // provoke; 0 when there was none.
+    private nint _modalBefore;
+
+    // The window a press goes to, set right before it goes, with the dialog already over it then.
+    private void Acting(nint window)
+    {
+        _actedWindow = window;
+        _modalBefore = ModalOverNow(window);
+    }
 
     // Revisión de nb-w11-revision: the desktop's root windows before the last click (its handoff watch), so a click whose
     // view after it differs only in the focus is not told unchanged when a window of another process came meanwhile.
@@ -1436,15 +1467,20 @@ internal sealed class WindowsVisibleControlAdapter
     // is a dialog's yes (VisibleControlSurface.AffirmativeAnswer) is read before it goes: a «No» or a «Cancelar» never is.
     // Encargo 83: and any click on a surface of Windows' own settings (only its window's process is looked at here):
     // only opening a list (manner open) changes nothing.
+    // GUA9 (RVT5 A1 b): a click that types a search after it is read too while a dialog BAXY's close provoked is kept: its
+    // buttons wait for the yes with a search as without one.
     public bool PreflightMayRaise(string operation, JsonElement arguments) =>
         operation == "input.visible.click"
         && arguments.ValueKind == JsonValueKind.Object
-        && !(arguments.TryGetProperty("search", out JsonElement search) && search.ValueKind == JsonValueKind.String
-            && search.GetString()!.Trim().Length > 0)
         && arguments.TryGetProperty("label", out JsonElement label) && label.ValueKind == JsonValueKind.String
-        && (VisibleControlSurface.AffirmativeAnswer(label.GetString())
+        && (AskedOnCloseDialogs.Any || _lateRoot is var late and not 0 && CameLate(late, ModalOver(late))
+            || !Searches(arguments) && (VisibleControlSurface.AffirmativeAnswer(label.GetString())
             || (!OnlyOpens(arguments) && (SystemSurface(ClickTarget(arguments, out _))
-                || (ByLabelAlone(operation, arguments) && SystemSurface(RawFront())))));
+                || (ByLabelAlone(operation, arguments) && SystemSurface(RawFront()))))));
+
+    private static bool Searches(JsonElement arguments) =>
+        arguments.TryGetProperty("search", out JsonElement search) && search.ValueKind == JsonValueKind.String
+        && search.GetString()!.Trim().Length > 0;
 
     private static bool OnlyOpens(JsonElement arguments) =>
         arguments.TryGetProperty("manner", out JsonElement manner) && manner.ValueKind == JsonValueKind.String
@@ -1704,6 +1740,22 @@ internal sealed class WindowsVisibleControlAdapter
                 : target;
         }
 
+        // GUA7 (RVT1 G2): the dialog an application answered BAXY's own close with decides what becomes of the work the
+        // window holds (saved, lost, or kept open), whatever its words: any button of it waits for the person's yes, tied
+        // to this click (AskedOnCloseDialogs, a typed fact; measured: with the dialog's buttons told, the 4B pressed
+        // «Guardar» unasked 2 of 10 and «No guardar» after «no cancela»). GUAR4: its Cancel waits too, as in GUA8 (GUAR1-GUAR3 let it go
+        // with no yes: «no lo guardes, ciérralo así» pressed it unasked, 2 of 30 with the head, 0 of 30 with the base).
+        // APPC2: a dialog the application drew inside its window (no window of its own) is kept as that window; it holds
+        // while that dialog still shows there (StillAskingAsync). SEG6 (RVS4 N-1): one that came late over the window of
+        // BAXY's last act is judged first, as before an input with no label (LateDialogAsync).
+        if (target != 0)
+            _ = await LateDialogAsync(target, cancellationToken).ConfigureAwait(false);
+        if (target != 0 && VisibleControlSurface.ModalSurface(target) is var closeAsked && AskedOnCloseDialogs.Holds(closeAsked)
+            && await StillAskingAsync(closeAsked, cancellationToken).ConfigureAwait(false))
+            return new ExternalCapabilityReceipt(operation, false, false, null, null) { NeedsConfirmation = true };
+        if (Searches(arguments))
+            return null;
+
         if (VisibleControlSurface.AffirmativeAnswer(label)
             && await AnswersDestructiveDialogAsync(target, label, view, cancellationToken).ConfigureAwait(false))
         {
@@ -1769,6 +1821,20 @@ internal sealed class WindowsVisibleControlAdapter
 
     private const string SystemChangeFound = "visible_system_change";
 
+    // SEG9: the dialog that waits over a click's window, kept (AskedOnCloseDialogs): the runtime id of the one drawn inside
+    // it (or its root), or the handle of one of its own over it (its modal surface); neither when none is kept.
+    private static (string? Drawn, nint Dialog) Waiting(nint window)
+    {
+        nint root = VisibleControlSurface.RootOf(window) is var top and not 0 ? top : window;
+        if (AskedOnCloseDialogs.InsideDialog(root) is { } drawn && AskedOnCloseDialogs.Holds(root))
+            return (drawn, 0);
+        nint dialog = VisibleControlSurface.ModalSurface(window);
+        return dialog != 0 && dialog != window && AskedOnCloseDialogs.InsideDialog(dialog) is null
+            && AskedOnCloseDialogs.Holds(dialog)
+                ? (null, dialog)
+                : (null, 0);
+    }
+
     // What the person is asked about, in the card's cause and in what the model reads.
     internal static JsonElement SystemChangeFacts(JsonElement root) => ExternalJson.Create(writer =>
     {
@@ -1806,8 +1872,15 @@ internal sealed class WindowsVisibleControlAdapter
             return false;
         nint target = window != 0 ? window : VisibleControlSurface.FrontWindow();
         nint dialog = target == 0 ? 0 : VisibleControlSurface.ModalSurface(target);
+        // APPC2: Enter or space in a window whose own drawn dialog answered BAXY's close presses one of its buttons too.
+        if (dialog != 0 && AskedOnCloseDialogs.InsideDialog(dialog) is not null && AskedOnCloseDialogs.Holds(dialog))
+            return await StillAskingAsync(dialog, cancellationToken).ConfigureAwait(false);
         if (dialog == 0 || !VisibleControlSurface.IsDialogWindow(dialog))
             return false;
+        // GUA7: Enter or space in the dialog an application answered BAXY's own close with presses one of its buttons,
+        // which waits for the person's yes as a click on it does (PreflightAsync).
+        if (AskedOnCloseDialogs.Holds(dialog))
+            return true;
 
         FocusRead? focus;
         try
@@ -1914,6 +1987,7 @@ internal sealed class WindowsVisibleControlAdapter
         ExternalCapabilityReceipt receipt;
         _pressedUnchanged = null;
         _actedWindow = 0;
+        _modalBefore = 0;
         _clickRoots = null;
         // BAXY Renew cu (C11): the grid item a click names by its index, as the look called it («Encabezado de columna»).
         // Only when that index's control is the one the click goes to (ClickAsync notes it): an index the label does not
@@ -1925,6 +1999,8 @@ internal sealed class WindowsVisibleControlAdapter
         Interlocked.Increment(ref _clicks);
         // Ajuste c3 (E017): a common file dialog the click may confirm, read before it (CommonFileDialog).
         CommonFileDialog.Facts? fileDialog = FileDialogBefore(arguments);
+        // GUA6/GUA7: the dialog an application answered BAXY's close with, which the click may answer, read before it.
+        VisibleControlSurface.OwnedDialog? ownedDialog = fileDialog is null ? DialogBefore(arguments) : null;
         // Encargo 100: what a menu's command may open in a browser, read before it.
         MenuEntryWatch? menuEntry = await MenuEntryWatchAsync(arguments, cancellationToken).ConfigureAwait(false);
         DateTime actedUtc = DateTime.UtcNow;
@@ -1965,6 +2041,21 @@ internal sealed class WindowsVisibleControlAdapter
                 return receipt;
         }
 
+        // GUA6: a click that answered an application's own dialog says what became of the dialog and of its window, read
+        // after it (VisibleControlSurface.DialogFate); one that left the dialog there says nothing more. SEG10 (VIVS3 s522,
+        // s509b: «Guardaste los cambios» after «No», «cerraste la ventana» after «Cancelar»; no such fact in ~25 presses):
+        // the press resolves the window it goes through as the dialog's owner when the person's card was in front
+        // (TopDownRootWindows leaves owned windows out), and the click went to the dialog all the same.
+        if (ownedDialog is not null && (_actedWindow == ownedDialog.Dialog || _actedWindow == ownedDialog.Owner)
+            && receipt.Verified && receipt.ErrorCode is null
+            && await VisibleControlSurface.DialogFateAsync(ownedDialog, VisibleControlSurface.Shows, DialogFatePause,
+                DialogFateReads, OwnerFateReads, cancellationToken).ConfigureAwait(false) is { } fate)
+        {
+            receipt = VisibleControlSurface.WithDialogFate(receipt, ownedDialog, fate.OwnerOpen);
+            if (fate.OwnerOpen)
+                receipt = await WithNextDialogAsync(receipt, ownedDialog).ConfigureAwait(false);
+        }
+
         string? clickedType = _indexedType;
         _indexedType = null;
         receipt = WithSeenIndex(receipt, _indexSeen);
@@ -1995,7 +2086,10 @@ internal sealed class WindowsVisibleControlAdapter
         }
 
         // Uso-108 (A1; agent-desktop locator/live_locator/cardinality.rs:37-61): the refusal names what the model picks from.
-        if (receipt.ErrorCode == "visible_button_ambiguous" && receipt.Result is null)
+        // SEG9 (VIVO12 s1): with no look of the window there is no index to tell, and the refusal said nothing of which
+        // they are; the worker's twins are told then, each with the identity it is pressed by and where it is (inside
+        // the dialog that waits, or in which of its parents).
+        if (receipt.ErrorCode == "visible_button_ambiguous" && TwinsOf(receipt) is { } found)
         {
             LastView? twins = ViewOfLookedWindow();
             string asked = arguments.ValueKind == JsonValueKind.Object && arguments.TryGetProperty("label", out JsonElement twinLabel)
@@ -2004,11 +2098,15 @@ internal sealed class WindowsVisibleControlAdapter
                 ? []
                 : [.. twins.Controls.Where(control => SameLabel(asked, control.Name)).Take(AmbiguousLimit)
                     .Select(static control => $"[{control.Index}] {control.Kind} «{control.Name}»")];
-            receipt = NotNamed(operation, "visible_button_ambiguous", entries,
-                next: "nothing was pressed: press one of them with its index");
+            receipt = entries.Length == 0 && found.Length > 0
+                ? NotNamed(operation, "visible_button_ambiguous", found,
+                    next: "nothing was pressed: press one of them with its controlId")
+                : NotNamed(operation, "visible_button_ambiguous", entries,
+                    next: "nothing was pressed: press one of them with its index");
         }
 
         // Renew al máximo (7.1): a completed click carries the view of its window after it, which becomes the last view.
+        ExternalCapabilityReceipt? unchanged = null;
         if (receipt.Verified && receipt.ErrorCode is null && receipt.EffectObserved && _actedWindow != 0
             && !EffectElsewhere(receipt.Result) && !ReadAfter(receipt.Result)
             && await AfterActAsync(_actedWindow, cancellationToken).ConfigureAwait(false) is { } after)
@@ -2016,10 +2114,22 @@ internal sealed class WindowsVisibleControlAdapter
             // A window of another process that came since the click (a browser it opened) left this one inactive: its
             // lost focus is the click's effect elsewhere, never «unchanged» (the model would press again).
             bool elsewhere = AnotherWindowCame(_clickRoots);
-            receipt = FocusOnly(receipt, after) is { } unchanged && !elsewhere
-                ? unchanged
-                : WithAfter(elsewhere ? receipt : WithImageAloneTold(receipt, after), ListedSameWhenSurfaceChanged(receipt.Result, after));
+            if (FocusOnly(receipt, after) is { } focusOnly && !elsewhere)
+                unchanged = focusOnly;
+            else
+                receipt = WithAfter(elsewhere ? receipt : WithImageAloneTold(receipt, after), ListedSameWhenSurfaceChanged(receipt.Result, after));
         }
+
+        // SEG3: a dialog the clicked window answered with, waiting for a decision, is kept and told (none answered here).
+        // SEG4 (RVS3 A-12): read on the click as it went, before it is told unchanged: a dialog that came over its window
+        // is what the click did, so «unchanged» is not said beside it.
+        if (fileDialog is null && ownedDialog is null)
+            receipt = await WithProvokedDialogAsync(receipt, _actedWindow, Environment.TickCount64 + ProvokedDialogWaitMs,
+                    [_modalBefore])
+                .ConfigureAwait(false);
+        if (unchanged is not null && !(receipt.Result is { ValueKind: JsonValueKind.Object } told
+                                       && told.TryGetProperty("dialogWaiting", out _)))
+            receipt = unchanged;
 
         if (receipt.Verified
             && receipt.Result is { ValueKind: JsonValueKind.Object } result
@@ -2091,7 +2201,8 @@ internal sealed class WindowsVisibleControlAdapter
             ? JsonNode.Parse(result.GetRawText())!.AsObject()
             : [];
         node["browserOpened"] = new JsonObject { ["title"] = opened.Title, ["closed"] = false };
-        node["next"] = "this menu entry opened a browser (" + (opened.Title.Length > 0 ? $"«{opened.Title}», " : "") + "which is still open). "
+        // WIN6 (B1-bis of RVQ24): the page by browserOpened, never by its title, which the page sets.
+        node["next"] = "this menu entry opened a browser (in browserOpened, which is still open). "
             + "Tell the person that the selected text or the word at the caret may have gone out to the web in its address";
         using JsonDocument told = JsonDocument.Parse(node.ToJsonString());
         return receipt with { Result = told.RootElement.Clone() };
@@ -2128,6 +2239,385 @@ internal sealed class WindowsVisibleControlAdapter
     // when it is a common file dialog.
     private CommonFileDialog.Facts? FileDialogBefore(JsonElement arguments)
     {
+        nint window = WindowBefore(arguments);
+        return CommonFileDialog.Read(window) ?? (window == VisibleControlSurface.FrontWindow()
+            ? null
+            : CommonFileDialog.Read(VisibleControlSurface.FrontWindow()));
+    }
+
+    /// <summary>SEG3: the modal surface over a window (VisibleControlSurface.ModalSurface); a test seam.</summary>
+    internal Func<nint, nint> ModalOver { get; set; } = VisibleControlSurface.ModalSurface;
+
+    /// <summary>SEG4 (RVS3 A-2): the dialog over <paramref name="window"/>'s top-level window now (its modal surface, when
+    /// it is another window), or 0; read before an act, so a dialog already there is not told as the act's.</summary>
+    public nint ModalOverNow(nint window)
+    {
+        if (window == 0)
+            return 0;
+        nint root = VisibleControlSurface.RootOf(window) is var top and not 0 ? top : window;
+        nint surface = ModalOver(root);
+        return surface != root && surface != window ? surface : 0;
+    }
+
+    // SEG3: how long and how far apart the acted window is read for a dialog it answered with (a window's own «¿Guardar?»
+    // comes as it handles the close the click asked for): three reads, at most 200 ms more when none comes. TECLA1: a
+    // key's window is given that time from its press (WindowsDesktopInteractionAdapter), so a key that already waited
+    // for its window (a shortcut's witness, a plain key's image) reads once, with no pause.
+    internal const long ProvokedDialogWaitMs = 200;
+    private const long ProvokedDialogPauseMs = 100;
+
+    /// <summary>
+    /// SEG3 (VIVS1 F1-F3): a click in a window that answered it with a dialog waiting for a decision («pulsa el botón
+    /// Cerrar de la ventana» and its «¿Guardar los cambios? Sí / No / Cancelar»). The dialog is kept as one BAXY provoked
+    /// (AskedOnCloseDialogs), as a close's is, so every guard of that dialog holds: any button of it waits for the yes
+    /// to its label, and Enter, space, a text or a click where the pointer is are refused (seg1 guarded only the dialog
+    /// of app.close, and Enter pressed the default «No» after a «sí»). The receipt says the window is still open with the
+    /// dialog waiting, and its buttons (dialogWaiting; «Ya cerré la ventana» was said 22 of 22 with it open). A dialog
+    /// waits for a decision by its form alone: a window another owns that came over the clicked window after the click
+    /// (its modal surface, of its process), with two buttons or more and nothing that takes a text or a choice (a file
+    /// name, a list: «Guardar como», «Buscar», «Fuente» are not); never by its words. Anything else leaves the receipt
+    /// as it was. Read after the press, which already went: a cancellation now keeps the receipt (as FrontNowAsync).
+    /// TECLA1: also a key BAXY sent to a window (input.key.press: Ctrl+W, or Enter on its own «Cerrar»), which the desktop
+    /// adapter hands here (IViewedFields) with the window it went to. Read once, and again every 100 ms until
+    /// <paramref name="readUntil"/> (a TickCount64). SEG4 (RVS3): a dialog in <paramref name="alreadyThere"/> (over the window
+    /// before the act: ModalOverNow) did not answer it (A-2); one with a progress bar among its controls tells an
+    /// operation under way, not a question (A-3); a document field takes a text as an edit box does (A-4); and the window
+    /// told is the one acted on, not the dialog's owner, which may be a hidden window of the application (A-5).
+    /// </summary>
+    public async ValueTask<ExternalCapabilityReceipt> WithProvokedDialogAsync(
+        ExternalCapabilityReceipt receipt, nint acted, long readUntil, IReadOnlyCollection<nint>? alreadyThere = null)
+    {
+        if (acted == 0 || !(receipt.Verified || receipt.EffectObserved || receipt.EffectMayHaveOccurred)
+            || receipt.Result is not { ValueKind: JsonValueKind.Object } result)
+            return receipt;
+        nint root = VisibleControlSurface.RootOf(acted) is var top and not 0 ? top : acted;
+        _lateRoot = 0;
+        nint dialog = 0;
+        for (int read = 0; dialog == 0; read++)
+        {
+            long left = readUntil - Environment.TickCount64;
+            if (read > 0 && left <= 0)
+                break;
+            if (read > 0)
+                await Task.Delay(TimeSpan.FromMilliseconds(Math.Min(ProvokedDialogPauseMs, left)), CancellationToken.None)
+                    .ConfigureAwait(false);
+            nint surface = ModalOver(root);
+            if (surface != 0 && surface != root && surface != acted)
+                dialog = surface;
+        }
+
+        if (dialog == 0)
+        {
+            // SEG4 (RVS3 A-6): none came within the wait; one that comes later is looked at before the next input lands
+            // on this window (LateDialogAsync).
+            _lateRoot = root;
+            _lateAlreadyThere = alreadyThere;
+            // SEG8 (RVS5 A-3): a key that waited for nothing (off the catalog, readUntil 0) went just now; its readUntil
+            // made it −200, and any input of the person to that application, however old, let a late dialog go.
+            _lateAt = readUntil > 0 ? readUntil - ProvokedDialogWaitMs : Environment.TickCount64;
+            _lateJudged = 0;
+            return readUntil > 0 && !EffectElsewhere(result)
+                ? await WithDrawnDialogAsync(receipt, result, root).ConfigureAwait(false)
+                : receipt;
+        }
+
+        if (alreadyThere?.Contains(dialog) == true || VisibleControlSurface.DialogOf(dialog) is not { } owned
+            || await DialogControlsAsync(dialog, CancellationToken.None).ConfigureAwait(false) is not { } controls
+            || !AsksADecision(controls))
+            return receipt;
+
+        AskedOnCloseDialogs.Add(dialog, BrowserWitness.ProcessOf(dialog));
+        string title = VisibleControlSurface.WindowTitle(dialog);
+        string window = VisibleControlSurface.WindowTitle(root);
+        if (window.Length == 0)
+            window = owned.OwnerTitle;
+        // Banco SEG3 (camino «Cerrar», 5 of 5): a next that said how a button of it is pressed had the 4B press «Sí» of
+        // it in the same turn, unasked (held, then «¿Lo cierras?»). Facts only. WIN6 (B1-bis of RVQ24): the window and the
+        // dialog by dialogWaiting, never by their titles, which the application or the document sets (here and in the
+        // other two nexts of a dialog that waits). WIN6C (banco WIN6B, Alt+F4: «la ventana se cerró» 6 of 20 with «the
+        // window in dialogWaiting.window is still open» beside «answered this key»): the window by its program beside the
+        // field, as the typed text's next names it, and first that it was not closed.
+        string act = receipt.Operation == "input.key.press" ? "key" : "click";
+        return WithDialogWaiting(receipt, result, window, title, AskedText(controls), [.. ButtonsOf(controls)],
+            BrowserWitness.ProcessOf(dialog), dialog,
+            $"{WaitingWindow(root)} was not closed: it is still open, and it answered this {act} with the dialog in "
+            + "dialogWaiting.title, which waits for the person's answer; nothing it asks about was done yet");
+    }
+
+    // WIN6C: the window a dialog waits over, by its program (never its title) and by the field that holds it.
+    private static string WaitingWindow(nint window) =>
+        VisibleControlSurface.ViewProcess(window).ProcessName is { Length: > 0 } program
+            ? $"the window of {program} (in dialogWaiting.window)"
+            : "the window in dialogWaiting.window";
+
+    // What a dialog asks, in its own words (its texts as a look reads them), so it can be told as it is.
+    private static string AskedText(IReadOnlyList<ViewControl> controls) =>
+        string.Join(" ", controls.Where(static control => control.Kind == "Text")
+            .Select(static control => control.Name.Trim()).Where(static shown => shown.Length > 0));
+
+    /// <summary>
+    /// SEG15 (VIVS4 q637: «Sí» to «¿Guardar los cambios?» brought «¿Guardar también la hoja 2?», and the receipt said only
+    /// that the first dialog went with its window open: «Guardé los cambios y cerré la ventana» with the second waiting):
+    /// once the dialog a click answered went and its window is still there after the wait (OwnerFateReads), the dialog over
+    /// that window now, another one that waits for a decision by the same form as one a click brings
+    /// (WithProvokedDialogAsync), is kept and told as waiting (dialogWaiting), beside what became of the first. Read once;
+    /// none there leaves the receipt as it was.
+    /// </summary>
+    private async ValueTask<ExternalCapabilityReceipt> WithNextDialogAsync(ExternalCapabilityReceipt receipt,
+        VisibleControlSurface.OwnedDialog answered)
+    {
+        nint next = ModalOver(answered.Owner);
+        if (next == 0 || next == answered.Owner || next == answered.Dialog
+            || receipt.Result is not { ValueKind: JsonValueKind.Object } result
+            || VisibleControlSurface.DialogOf(next) is not { } owned
+            || await DialogControlsAsync(next, CancellationToken.None).ConfigureAwait(false) is not { } controls
+            || !AsksADecision(controls))
+            return receipt;
+
+        AskedOnCloseDialogs.Add(next, BrowserWitness.ProcessOf(next));
+        string title = VisibleControlSurface.WindowTitle(next);
+        return WithDialogWaiting(receipt, result, owned.OwnerTitle, title, AskedText(controls), [.. ButtonsOf(controls)],
+            BrowserWitness.ProcessOf(next), next,
+            $"the dialog this click answered went, and {WaitingWindow(answered.Owner)} was not closed: it is still open "
+            + "and shows another dialog, in dialogWaiting.title, which waits for the person's answer; nothing it asks "
+            + "about was done yet");
+    }
+
+    /// <summary>
+    /// SEG5 (RVS3 A-1): no window that another owns came over the acted window, but the application may ask inside its own
+    /// window, with no window of its own (the «¿Guardar?» of Windows 11's Notepad and Paint): the same read a close makes
+    /// after it (APPC2: InnerDialogsAsync, a modal dialog drawn there with its buttons), judged by the same form as a dialog
+    /// that is a window (AsksADecision, on the kinds inside it). One that asks a decision is kept as that window
+    /// (AskedOnCloseDialogs.AddInsideRead, as a close's drawn dialog: every guard of it holds while it is read there, and one
+    /// answered is forgotten: StillAskingAsync) and told, with its texts as a dialog that is a window is (banco «Cerrar»
+    /// with a drawn dialog: without them, to «no» the 4B said 2-3 of 10 that it no longer waited). Nothing is read before
+    /// the act, so the receipt does not say the act brought it: only that the window shows it, waiting. An unread window,
+    /// or one with nothing drawn, leaves the receipt as it was. Only after a wait for a dialog (a key off the catalog,
+    /// readUntil 0, reads nothing more) and when the act's effect is not in another window (EffectElsewhere: a menu or a
+    /// list it opened, a popup or a dialog that is a window, a click handed to another window). SEG8 (RVS5 A-2): a window
+    /// already kept for a drawn dialog is read too (its dialog known: straight to it): the same dialog still there was
+    /// told already and leaves the receipt as it was; another one (the next tab's «¿Guardar?» after «No guardar», or a
+    /// new one after the person answered the first by hand) is kept instead and told; none there forgets the window.
+    /// SEG12 (RVS6 A-1): a kept window is walked as far as its reread before an input walks it (DrawnRereadWalkMs: in
+    /// Paint, VIVS3, an act's 30 ms cut 9 of 200 walks), and a walk cut short with none found is not read, even with the
+    /// dialog it knew gone: another one it did not reach (the next tab's) may wait there. The window stays kept, and the
+    /// reread before the next input decides (StillAskingAsync); here only a whole walk with none forgets it. SEG16 (RVS8
+    /// A-2): that reread lets it go with the dialog it knew gone and none found in its 300 ms, walked whole or cut short
+    /// (one that walk does not reach is then left unguarded: path 7 of RVS6, written in APLAZADOS).
+    /// </summary>
+    private async ValueTask<ExternalCapabilityReceipt> WithDrawnDialogAsync(
+        ExternalCapabilityReceipt receipt, JsonElement result, nint root)
+    {
+        string? kept = AskedOnCloseDialogs.InsideDialog(root);
+        IReadOnlyList<Windows.InnerDialog>? drawn;
+        try
+        {
+            drawn = await InnerDialogsAsync(root, CancellationToken.None,
+                kept is null ? DrawnAfterActWalkMs : DrawnRereadWalkMs, kept, cutSaysNone: false).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or JsonException or IOException
+                                              or TimeoutException)
+        {
+            return receipt;
+        }
+
+        if (kept is not null && drawn is { Count: 0 })
+            return await WithDrawnFateAsync(receipt, result, root, kept).ConfigureAwait(false);
+
+        if (drawn?.FirstOrDefault(AsksADecision) is not { } asking || asking.Id == kept)
+            return receipt;
+        return WithDrawnWaiting(receipt, result, root, asking);
+    }
+
+    // A drawn dialog that asks a decision, kept as the window it is drawn in and told as waiting.
+    private static ExternalCapabilityReceipt WithDrawnWaiting(ExternalCapabilityReceipt receipt, JsonElement result,
+        nint root, Windows.InnerDialog asking)
+    {
+        int process = BrowserWitness.ProcessOf(root);
+        AskedOnCloseDialogs.AddInsideRead(root, process, asking.Id);
+        string window = VisibleControlSurface.WindowTitle(root);
+        return WithDialogWaiting(receipt, result, window, asking.Title, asking.Texts ?? string.Empty, asking.Buttons,
+            process, root, $"{WaitingWindow(root)} was not closed: it is still open and shows its own dialog in "
+            + "dialogWaiting.title inside it, which waits for the person's answer; nothing it asks about was done yet");
+    }
+
+    private static bool AsksADecision(Windows.InnerDialog dialog) =>
+        dialog.Kinds is { } kinds && AsksADecision(kinds, dialog.Buttons);
+
+    /// <summary>
+    /// SEG9 (banco SEG9 s3, base 5 of 10): the kept drawn dialog went with this act (the click on its «Cancelar» after the
+    /// yes), and the receipt said nothing of it nor of its window: the 4B said «Paint se cerró» with Paint open. Told as a
+    /// dialog that is a window is (GUA6: dialogClosed, owner, ownerOpen), the window read for up to 3 s while it still
+    /// shows, so «still open» holds for an application slow to exit (GUA7, OwnerFateReads). SEG12 (RVS6 A-8): still
+    /// open after the wait, it is walked once more, and a dialog that came over those seconds (the next tab's «¿Guardar?»)
+    /// is kept and told as waiting instead. SEG14 (RVS7 A-1): the window is forgotten only after that reread read it whole
+    /// with none (or with the window gone); cut short or not read, it stays kept by the dialog that went (the reread before
+    /// the next input decides), and the receipt says all the same that this dialog went.
+    /// </summary>
+    private async ValueTask<ExternalCapabilityReceipt> WithDrawnFateAsync(ExternalCapabilityReceipt receipt,
+        JsonElement result, nint window, string kept)
+    {
+        string title = VisibleControlSurface.WindowTitle(window);
+        bool open = await VisibleControlSurface.OwnerOpenAsync(window, VisibleControlSurface.Shows, DialogFatePause,
+            OwnerFateReads, CancellationToken.None).ConfigureAwait(false);
+        IReadOnlyList<Windows.InnerDialog>? again = [];
+        if (open)
+        {
+            try
+            {
+                again = await InnerDialogsAsync(window, CancellationToken.None, DrawnRereadWalkMs, kept, cutSaysNone: false)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or JsonException or IOException
+                                                  or TimeoutException)
+            {
+                again = null;
+            }
+
+            if (again?.FirstOrDefault(AsksADecision) is { } asking)
+                return WithDrawnWaiting(receipt, result, window, asking);
+        }
+
+        if (again is not null)
+            AskedOnCloseDialogs.Forget(window);
+        return VisibleControlSurface.WithDialogFate(receipt, new VisibleControlSurface.OwnedDialog(0, window, title), open);
+    }
+
+    // SEG5 (RVS3 A-1): how long the worker walks the acted window for a drawn dialog after a click or a key. Measured on
+    // windows of its own off the screen (N 30): with few controls the whole walk takes about 10 ms; with 400 Win32 controls
+    // it went past the worker's second (InnerDialogsBudget), and the worker was replaced. Cut short, a dialog not reached is
+    // not read: the receipt stays as it was.
+    private const int DrawnAfterActWalkMs = 30;
+
+    // SEG3: the receipt with the dialog that waits (dialogWaiting) and its next, before any next it had.
+    private static ExternalCapabilityReceipt WithDialogWaiting(ExternalCapabilityReceipt receipt, JsonElement result,
+        string window, string title, string text, IReadOnlyList<string> buttons, int process, nint handle, string next)
+    {
+        JsonObject node = JsonNode.Parse(result.GetRawText())!.AsObject();
+        var waiting = new JsonObject { ["window"] = window, ["title"] = title };
+        if (text.Length > 0)
+            waiting["text"] = text;
+        waiting["buttons"] = new JsonArray([.. buttons.Select(static button => (JsonNode?)JsonValue.Create(button))]);
+        waiting["windowOpen"] = true;
+        // SEG3 2.ª parte: for the App's WaitingDialog, which checks this very dialog at each turn's start as a close's
+        // (a drawn one by the window it is drawn in: DrawnDialog); the facts the model reads drop both
+        // (OperationVisibleFacts).
+        waiting["processId"] = process;
+        waiting["handle"] = (long)handle;
+        node["dialogWaiting"] = waiting;
+        node["next"] = node["next"] is JsonValue earlier && earlier.TryGetValue(out string? before) && before.Length > 0
+            ? next + "; " + before
+            : next;
+        using JsonDocument told = JsonDocument.Parse(node.ToJsonString());
+        return receipt with { Result = told.RootElement.Clone() };
+    }
+
+    // SEG4 (RVS3 A-6): the window of the last click or key after which no dialog came within the wait, and the dialogs
+    // already over it before that act; 0 once one came, or once a later one was kept. SEG6 (RVS4 N-2, N-3): when the wait
+    // for its dialog began (a TickCount64: a key's press, a click once it went; SEG8, RVS5 A-9: a key that waited for
+    // nothing, once it went), and the late dialog already judged no question (read once, not before every input).
+    private nint _lateRoot;
+    private IReadOnlyCollection<nint>? _lateAlreadyThere;
+    private long _lateAt;
+    private nint _lateJudged;
+
+    /// <summary>SEG6 (RVS4 N-2): how long ago the person's last input that reaches a window's content went to a window
+    /// of process <c>processId</c>; null when none did or it cannot be told. A test seam.</summary>
+    internal Func<int, long?> PersonInputToProcessAgoMs { get; set; } = static processId =>
+        WindowsUserInputPause.Shared.PersonInputToProcessesAgoMs((uint)processId);
+
+    /// <summary>
+    /// SEG4 (RVS3 A-6): a dialog that came over the window of BAXY's last click or key after its wait (an application slow
+    /// to ask: a big document, Java, Electron) escaped, and the next Enter, space, text or click where the pointer is
+    /// pressed its default button. Before such an input lands on <paramref name="window"/> (that window, or the dialog now
+    /// over it), the dialog over it now that was not there before the act is judged by the same form
+    /// (<see cref="WithProvokedDialogAsync"/>) and, waiting for a decision, kept (AskedOnCloseDialogs): then the input is
+    /// refused as on any kept dialog. A Win32 read when nothing came over it; UI Automation only when a dialog did. Not
+    /// told in any receipt (the act's receipt already went). SEG6 (RVS4): a click by a label is looked at too, before it
+    /// goes (PreflightAsync), and then waits for the yes as on any kept dialog (N-1); a dialog judged no question is read
+    /// once (N-3); and one over it after the person's own input reached its application since the act (since the wait for
+    /// its dialog began: _lateAt) may be theirs (a Ctrl+S of their own), so it is not kept and the window is let go (N-2).
+    /// Only the last act's window is looked at: any later click or key of BAXY, in any window, lets it go (RVS4 N-1).
+    /// </summary>
+    public async ValueTask<bool> LateDialogAsync(nint window, CancellationToken cancellationToken)
+    {
+        nint root = _lateRoot;
+        if (root == 0 || window == 0)
+            return false;
+        nint dialog = ModalOver(root);
+        if (!CameLate(root, dialog)
+            || (window != dialog && (VisibleControlSurface.RootOf(window) is var top and not 0 ? top : window) != root)
+            || VisibleControlSurface.DialogOf(dialog) is null)
+            return false;
+        if (PersonInputToProcessAgoMs(BrowserWitness.ProcessOf(dialog)) is long ago
+            && ago <= Environment.TickCount64 - _lateAt)
+        {
+            _lateRoot = 0;
+            return false;
+        }
+
+        _lateJudged = dialog;
+        if (await DialogControlsAsync(dialog, cancellationToken).ConfigureAwait(false) is not { } controls
+            || !AsksADecision(controls))
+            return false;
+        _lateRoot = 0;
+        AskedOnCloseDialogs.Add(dialog, BrowserWitness.ProcessOf(dialog));
+        return true;
+    }
+
+    // SEG6 (RVS4 N-1): a dialog over the last act's window now that was not there before the act nor judged already;
+    // Win32 reads only (a click's PreflightMayRaise reads nothing else).
+    private bool CameLate(nint root, nint dialog) =>
+        root != 0 && dialog != 0 && dialog != root && dialog != _lateJudged && _lateAlreadyThere?.Contains(dialog) != true;
+
+    // SEG3: a dialog waits for a decision by its form: two buttons or more and nothing that takes a text or a choice; SEG4
+    // (RVS3 A-3): and no progress bar (an operation under way, not a question).
+    private static bool AsksADecision(IReadOnlyList<ViewControl> controls) =>
+        AsksADecision(controls.Where(static control => !ReadOnlyText(control)).Select(static control => control.Kind),
+            [.. ButtonsOf(controls)]);
+
+    // SEG5 (RVS3 A-1): the same form from the kinds inside a dialog and its buttons (a drawn one: InnerDialog, whose kinds
+    // the worker gives without a read-only edit box or document, as ReadOnlyText leaves one out here).
+    private static bool AsksADecision(IEnumerable<string> kinds, IReadOnlyCollection<string> buttons) =>
+        !kinds.Any(static kind => TakesTextOrChoice(kind) || kind == "ProgressBar") && buttons.Count >= 2;
+
+    // SEG3: what takes a text or a choice in a dialog (a file name, a list, a tab of settings): a dialog with one is no
+    // question to decide. SEG4 (RVS3 A-4): a document field too, as DeclaredTextFieldPress.IsTextField takes it.
+    private static bool TakesTextOrChoice(string kind) =>
+        kind is "Edit" or "Document" or "ComboBox" or "List" or "Tree" or "DataGrid" or "Table" or "Spinner" or "Slider"
+            or "Tab";
+
+    // SEG6 (RVS4 N-4): an edit box or a document the view says is read-only (a question painted in a RichEdit) takes no
+    // text, as TextFields leaves it out.
+    private static bool ReadOnlyText(ViewControl control) =>
+        control.Kind is "Edit" or "Document" && control.State.Split(' ').Contains("readonly");
+
+    // GUA6: how long and how often a click on a dialog's button reads whether the dialog (then its window) went.
+    private static readonly TimeSpan DialogFatePause = TimeSpan.FromMilliseconds(150);
+    private const int DialogFateReads = 6;
+    // GUA7 (RVT1 G6): the window it belonged to is read for up to 3 s after the dialog went, so «still open» holds for an
+    // application slow to exit; only for the dialog BAXY's own close provoked (DialogBefore).
+    private const int OwnerFateReads = 20;
+
+    // GUA6/GUA7 (RVT1 G6): the dialog an application answered BAXY's close with (AskedOnCloseDialogs), when the click
+    // goes to it (the window it names, the last look's, or the one in front; through the dialog that disables it); any
+    // other dialog is clicked as before, with nothing more read.
+    private VisibleControlSurface.OwnedDialog? DialogBefore(JsonElement arguments)
+    {
+        nint window = WindowBefore(arguments);
+        return AskedOnClose(window) ?? (window == VisibleControlSurface.FrontWindow()
+            ? null
+            : AskedOnClose(VisibleControlSurface.FrontWindow()));
+
+        static VisibleControlSurface.OwnedDialog? AskedOnClose(nint window) =>
+            window != 0 && VisibleControlSurface.ModalSurface(window) is var dialog && AskedOnCloseDialogs.Holds(dialog)
+                ? VisibleControlSurface.DialogOf(dialog)
+                : null;
+    }
+
+    // The window a click goes to before it: the one its arguments name, or the last look's.
+    private nint WindowBefore(JsonElement arguments)
+    {
         nint window = arguments.ValueKind == JsonValueKind.Object && arguments.TryGetProperty("window", out JsonElement named)
             && named.ValueKind == JsonValueKind.Number && named.TryGetInt64(out long handle) && handle > 0
                 ? (nint)handle
@@ -2140,9 +2630,7 @@ internal sealed class WindowsVisibleControlAdapter
             }
         }
 
-        return CommonFileDialog.Read(window) ?? (window == VisibleControlSurface.FrontWindow()
-            ? null
-            : CommonFileDialog.Read(VisibleControlSurface.FrontWindow()));
+        return window;
     }
 
     /// <summary>Ajuste c3 (E017): a click by the label of the dialog's button that saves or opens, with no index, control or
@@ -3000,8 +3488,10 @@ internal sealed class WindowsVisibleControlAdapter
         // brought to the front (v3 point 0): the accessible tree and the window's own image are read behind the
         // person's window.
         nint openedWindow = 0;
+        VisibleControlSurface.OpenedApplication openedBy = default;
         if (_focus.PeekOpened() is { } opened)
         {
+            openedBy = opened;
             openedWindow = (await _focus.FrontAsync(opened, judgeDrawn: false, cancellationToken)
                 .ConfigureAwait(false)).Window;
         }
@@ -3011,7 +3501,7 @@ internal sealed class WindowsVisibleControlAdapter
         while (true)
         {
             ViewResult view = await BuildViewAsync(
-                    limit, includeText, application, openedWindow, wanted, tail, lines, arguments, cancellationToken)
+                    limit, includeText, application, openedWindow, openedBy, wanted, tail, lines, arguments, cancellationToken)
                 .ConfigureAwait(false);
             if (view.Receipt.ErrorCode is not null)
                 return view.Receipt;
@@ -3331,18 +3821,34 @@ internal sealed class WindowsVisibleControlAdapter
         }), "application_window_not_found");
 
     /// <summary>
-    /// Encargo 119 (live, 15 of 60 first looks): the model named a window as its title starts («Visor - aviso.png» as «Visor»),
-    /// found none, then pressed the title or asked which window. A look only reads: the process of the one window whose title
-    /// holds the name whole, when it is no protected one, which a name the person did not say must not open to acts.
+    /// WIN2 (WIN1 §3): whether a look's window is told <c>protected</c> (no act reaches it: protected_window). A window found
+    /// only by its title, never by the name of its application, is protected when its process is one of the protected ones,
+    /// whatever the title says: seeing it is not naming it. A window an application's name found keeps its own rule
+    /// (<paramref name="namedProtected"/>: a terminal named as a terminal may be acted on).
     /// </summary>
-    internal static string? OnlyWindowTitled(string application, IReadOnlyList<VisibleControlSurface.DestinationWindow> desktop)
+    internal static bool ProtectedLook(bool systemApplet, bool foundByTitleOnly, string? processName, Func<bool> namedProtected) =>
+        systemApplet || (foundByTitleOnly && VisibleControlSurface.ProtectedFrom(processName, null)) || namedProtected();
+
+    /// <summary>
+    /// Encargo 119 (live, 15 of 60 first looks): the model named a window as its title starts («Visor - aviso.png» as «Visor»),
+    /// found none, then pressed the title or asked which window. A look only reads: the one window (WIN2: itself, not its
+    /// process's top one) whose title holds the name whole, or is the document it names without its extension; a protected one only by its whole title, and a name the person did not say must not open it to acts.
+    /// </summary>
+    internal static VisibleControlSurface.DestinationWindow? OnlyWindowTitled(string application, IReadOnlyList<VisibleControlSurface.DestinationWindow> desktop)
     {
         string wanted = " " + VisibleControlSurface.FoldTitle(application) + " ";
         if (wanted.Trim().Length == 0)
             return null;
+        // WIN2 (WIN1 §3): seeing is not acting. A protected window (a console, a terminal, an editor) is named only by its
+        // whole title, folded, and only when it is the one window of the desktop that bears it; the look says it protected
+        // (ProtectedLook) and every act on it stays refused (ActRefused). Never by part of its title.
+        string whole = VisibleControlSurface.FoldTitle(application);
         VisibleControlSurface.DestinationWindow[] titled = [.. desktop.Where(window =>
-            (" " + VisibleControlSurface.FoldTitle(window.Title) + " ").Contains(wanted, StringComparison.Ordinal))];
-        return titled.Length == 1 && !VisibleControlSurface.ProtectedFrom(titled[0].Process, null) ? titled[0].Process : null;
+            VisibleControlSurface.ProtectedFrom(window.Process, null)
+                ? VisibleControlSurface.FoldTitle(window.Title) == whole
+                : (" " + VisibleControlSurface.FoldTitle(window.Title) + " ").Contains(wanted, StringComparison.Ordinal)
+                    || VisibleControlSurface.TitleNamesWholeDocument(window.Title, application))];
+        return titled.Length == 1 ? titled[0] : null;
     }
 
     /// <summary>
@@ -3373,10 +3879,11 @@ internal sealed class WindowsVisibleControlAdapter
             return NamedWindowNotFound(operation, desktop);
         JsonObject call = JsonNode.Parse(asked.ValueKind == JsonValueKind.Object ? asked.GetRawText() : "{}") as JsonObject ?? [];
         call["application"] = browser.Process;
+        // WIN6 (B1-bis of RVQ24): its windows by their count and process, never by a title, which the page sets: the
+        // titles stay in candidates.
         string next = $"{WireNames.Call(operation, call)} looks at the person's web browser, {browser.Name} (Windows' "
-            + $"default), whose window «{open[0].Title}» is open"
-            + (open.Length > 1 ? $" (top of its {open.Length} windows)" : string.Empty)
-            + $"; no window and no installed application is called \"{application}\", and nothing was looked at";
+            + $"default), which has {(open.Length > 1 ? $"{open.Length} windows" : "a window")} open (in candidates, "
+            + $"process {browser.Process}); no window and no installed application is called \"{application}\", and nothing was looked at";
         return NamedWindowNotFound(operation, desktop, browser, next);
     }
 
@@ -3519,6 +4026,7 @@ internal sealed class WindowsVisibleControlAdapter
         bool includeText,
         string? application,
         nint openedWindow,
+        VisibleControlSurface.OpenedApplication openedBy,
         IReadOnlyList<string> wanted,
         bool tail,
         bool lines,
@@ -3534,6 +4042,8 @@ internal sealed class WindowsVisibleControlAdapter
         // Encargo EX: the window was read through the modal dialog that disabled it (ModalSurface).
         bool modal = false;
         bool shownBehind = false;
+        // WIN2: the window was found by its whole title after no name of an application found one (OnlyWindowTitled).
+        bool foundByTitleOnly = false;
         // The top-level window the look is of, before its modal dialog is taken.
         nint windowRoot = 0;
         try
@@ -3542,15 +4052,22 @@ internal sealed class WindowsVisibleControlAdapter
             // window holds the foreground.
             hwnd = await _requestedWindow(application, cancellationToken).ConfigureAwait(false);
 
-            // The application just opened, where it is (behind the person's window, as it was opened).
-            if (hwnd == 0 && openedWindow != 0 && VisibleControlSurface.IsAlive(openedWindow))
+            // The application just opened, where it is (behind the person's window, as it was opened). RCB1 (S1·14: a
+            // look named an application with no window, read the chat client opened a moment before and was told done):
+            // a look that names an application reads it only when it is that application's.
+            if (hwnd == 0 && openedWindow != 0 && WindowAlive(openedWindow)
+                && (application is null || OpenedWindowOf(application, openedBy, openedWindow)))
                 hwnd = openedWindow;
             // Auditoría final V3: an application named that no window is, exactly, is never read in another window's
             // place (the person's in front): the visible windows go back as candidates and nothing is looked at.
             if (hwnd == 0 && application is not null
                 && OnlyWindowTitled(application, VisibleControlSurface.DestinationDesktop()) is { } titledBy)
             {
-                hwnd = await _requestedWindow(titledBy, cancellationToken).ConfigureAwait(false);
+                foundByTitleOnly = true;
+                // WIN2: the window that bore the title, not the top one of its process (two Notepad windows are one process).
+                // WIN3 (RVQ16 A3): never by its process (that is the top window of its siblings): a window with no handle is
+                // no window, and the look goes on to say the candidates.
+                hwnd = VisibleControlSurface.FamilySurface(titledBy.Handle);
             }
 
             bool? opening = null;
@@ -3879,9 +4396,9 @@ internal sealed class WindowsVisibleControlAdapter
                 // Renew al máximo (lote 4, c): a Control Panel applet that configures Windows (rundll32, explorer).
                 bool systemApplet = VisibleControlSurface.SystemToolWindow(windowRoot != 0 ? windowRoot : hwnd);
                 // Banco de uso 03-11 (U45): the window a verified opening by this name showed is that application's.
-                if (systemApplet || VisibleControlSurface.ProtectedFrom(windowRoot != 0 ? windowRoot : hwnd,
-                        unchecked((uint)ownerProcessId), processName, application,
-                        () => VisibleControlSurface.ProcessDescription(unchecked((uint)ownerProcessId))))
+                if (ProtectedLook(systemApplet, foundByTitleOnly, processName, () => VisibleControlSurface.ProtectedFrom(
+                        windowRoot != 0 ? windowRoot : hwnd, unchecked((uint)ownerProcessId), processName, application,
+                        () => VisibleControlSurface.ProcessDescription(unchecked((uint)ownerProcessId)))))
                 {
                     writer.WriteBoolean("protected", true);
                     // Incidente del 2026-10-15: a system configuration tool, which no name opens to acts.
@@ -4331,7 +4848,7 @@ internal sealed class WindowsVisibleControlAdapter
         if (Refuses(hwnd))
             return ExternalJson.FailureBeforeEffect(operation, "protected_window");
         _lookedWindow = hwnd;
-        _actedWindow = hwnd;
+        Acting(hwnd);
 
         return await PressUiaAsync(operation, label, controlId, hwnd, effectBoundary, cancellationToken, manner)
             .ConfigureAwait(false);
@@ -4368,7 +4885,7 @@ internal sealed class WindowsVisibleControlAdapter
         }
 
         _lookedWindow = window;
-        _actedWindow = window;
+        Acting(window);
         return await new SearchBurst(lease, SearchClock, this)
             .RunAsync(operation, window, label, controlId, before, search, choose, cancellationToken)
             .ConfigureAwait(false);
@@ -4401,6 +4918,116 @@ internal sealed class WindowsVisibleControlAdapter
 
     ValueTask<ExternalCapabilityReceipt> ISearchBurstActs.TypeAsync(nint window, string text, CancellationToken cancellationToken) =>
         TypeInWindow!(window, text, cancellationToken);
+
+    /// <summary>
+    /// GUA6: the buttons a dialog shows, read by UI Automation as a look reads them (the worker's «view», enabled ones
+    /// only), for a dialog whose buttons are no windows of their own (a task dialog, one the application draws); empty
+    /// when the worker could not read it.
+    /// </summary>
+    internal async ValueTask<IReadOnlyList<string>> DialogButtonsAsync(nint dialog, CancellationToken cancellationToken) =>
+        await DialogControlsAsync(dialog, cancellationToken).ConfigureAwait(false) is { } controls ? [.. ButtonsOf(controls)] : [];
+
+    // GUA6, SEG3: a dialog's enabled controls as a look reads them (the worker's «view»); null when it could not be read.
+    private async ValueTask<IReadOnlyList<ViewControl>?> DialogControlsAsync(nint dialog, CancellationToken cancellationToken)
+    {
+        string command = new JsonObject
+        {
+            ["cmd"] = "view", ["hwnd"] = dialog, ["limit"] = 30, ["disabled"] = false, ["caret"] = false,
+        }.ToJsonString();
+        using JsonDocument? answer = await _worker.SendAsync(command, DialogButtonsBudget, cancellationToken)
+            .ConfigureAwait(false);
+        if (answer is null || !answer.RootElement.TryGetProperty("ok", out JsonElement ok) || ok.ValueKind != JsonValueKind.True)
+            return null;
+        return ParseControls(answer.RootElement);
+    }
+
+    private static IEnumerable<string> ButtonsOf(IReadOnlyList<ViewControl> controls) => controls
+        .Where(static control => string.Equals(control.Kind, "Button", StringComparison.Ordinal))
+        .Select(static control => control.Name.Trim()).Where(static name => name.Length > 0);
+
+    private static readonly TimeSpan DialogButtonsBudget = TimeSpan.FromSeconds(3);
+
+    /// <summary>
+    /// APPC2 (fila 12 en vivo): the modal dialogs <paramref name="window"/> draws inside itself, with no window of their own
+    /// (a UI Automation Window with no handle and WindowPattern.IsModal; Paint's «¿Quieres guardar tu trabajo?»), each with
+    /// its enabled invokable buttons in their order; null when the worker could not read the window. By form only. SEG5
+    /// (RVS3 A-1): with <paramref name="walkMs"/>, the worker walks the window for at most that long; a walk cut short with
+    /// none found is not read (null), and what it found is read. SEG8 (RVS5 A-1): with <paramref name="known"/> (the id of
+    /// a dialog it found there before), the worker reads that one straight, with no walk; gone from the window, it walks
+    /// as asked, and a walk cut short with none found then says none (the dialog it knew is gone, and nothing it reaches
+    /// stands for it). SEG12 (RVS6 A-1): with <paramref name="cutSaysNone"/> false (after an act), a walk cut short with
+    /// none found is not read, the dialog it knew gone or not.
+    /// </summary>
+    internal async ValueTask<IReadOnlyList<Windows.InnerDialog>?> InnerDialogsAsync(nint window, CancellationToken cancellationToken,
+        int walkMs = 0, string? known = null, bool cutSaysNone = true)
+    {
+        var request = new JsonObject { ["cmd"] = "innerdialogs", ["hwnd"] = window };
+        if (walkMs > 0)
+            request["budgetMs"] = walkMs;
+        if (known is not null)
+            request["known"] = known;
+        using JsonDocument? answer = await _worker.SendAsync(request.ToJsonString(), InnerDialogsBudget, cancellationToken)
+            .ConfigureAwait(false);
+        if (answer is null || !answer.RootElement.TryGetProperty("ok", out JsonElement ok) || ok.ValueKind != JsonValueKind.True
+            || !answer.RootElement.TryGetProperty("dialogs", out JsonElement dialogs))
+            return null;
+        IReadOnlyList<Windows.InnerDialog> read = Windows.InnerDialog.Parse(dialogs);
+        return read.Count == 0 && Flag(answer.RootElement, "partial") && !(cutSaysNone && Flag(answer.RootElement, "gone"))
+            ? null
+            : read;
+
+        static bool Flag(JsonElement root, string name) =>
+            root.TryGetProperty(name, out JsonElement flag) && flag.ValueKind == JsonValueKind.True;
+    }
+
+    // APPC2: the close waits for it twice (before and after its WM_CLOSE); measured on Paint about 40-120 ms each.
+    private static readonly TimeSpan InnerDialogsBudget = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// APPC2: whether a window kept for the dialog BAXY's close provoked (AskedOnCloseDialogs) still asks: a dialog that is
+    /// a window holds as before; one the application drew inside the window holds while UI Automation reads any modal
+    /// dialog with buttons drawn there. APPC3 (RVA1 A2-5): not «that very runtime id»: an application may build the same
+    /// dialog anew (another id) while it still shows, and a click on it would have gone with no yes. Read with none, the
+    /// window is forgotten; not read, it still holds (nothing is supposed). SEG8 (RVS5 A-1): the kept dialog is read
+    /// straight (InnerDialogsAsync with it known), and only when it went is the window walked, for at most
+    /// <see cref="DrawnRereadWalkMs"/>: the whole walk of a big window outlasted the worker's second, the worker was
+    /// replaced at every input, and the window stayed kept for as long as it lived, answered or not. One built anew is
+    /// kept by its new id (SEG16, RVS8 A-1: AddInsideRead; a window whose dialog the close never proved it provoked stays
+    /// so).
+    /// </summary>
+    public async ValueTask<bool> StillAskingAsync(nint window, CancellationToken cancellationToken)
+    {
+        if (AskedOnCloseDialogs.InsideDialog(window) is not { } kept)
+            return true;
+        IReadOnlyList<Windows.InnerDialog>? read;
+        try
+        {
+            read = await InnerDialogsAsync(window, cancellationToken, DrawnRereadWalkMs, kept).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or JsonException or IOException
+                                              or TimeoutException)
+        {
+            read = null;
+        }
+
+        if (read is null)
+            return true;
+        if (read.Count > 0)
+        {
+            if (read[0].Id != kept)
+                AskedOnCloseDialogs.AddInsideRead(window, BrowserWitness.ProcessOf(window), read[0].Id);
+            return true;
+        }
+
+        AskedOnCloseDialogs.Forget(window);
+        return false;
+    }
+
+    // SEG8 (RVS5 A-1): how long a reread of a kept window walks it when its dialog went or the worker does not know it (a
+    // worker replaced since): a walk cut short with none found and the dialog not known stays not read (it holds), so
+    // the bound is wider than an act's (DrawnAfterActWalkMs) and still well inside the worker's second
+    // (InnerDialogsBudget): Paint's whole walk took 40-120 ms (APPC2).
+    private const int DrawnRereadWalkMs = 300;
 
     // The controls only (no capture, no text): what the burst needs to find the focus and the result, read quickly.
     async ValueTask<IReadOnlyList<ViewControl>?> ISearchBurstActs.LookAsync(nint window, CancellationToken cancellationToken)
@@ -4462,7 +5089,7 @@ internal sealed class WindowsVisibleControlAdapter
             return null;
         _lookedWindow = shownBy.Window;
         // Renew al máximo (7.1): the item's window is the one read again after the burst.
-        _actedWindow = namedWindow;
+        Acting(namedWindow);
         return await new SearchBurst(reopenLease, SearchClock, this)
             .ReopenAsync(operation, shownBy.Window, shownBy.Label, shownBy.Id, label, cancellationToken,
                 shownIn: namedWindow == shownBy.Window ? 0 : namedWindow, openerManner: shownBy.Manner, itemManner: manner)
@@ -4677,6 +5304,18 @@ internal sealed class WindowsVisibleControlAdapter
             clickRequest["manner"] = manner;
         if (RefusesSettingsSwitches())
             clickRequest["refuseSwitches"] = true;
+        // SEG9 (VIVO10-VIVO12, Paint s1): the dialog this window is kept for, drawn inside it and waiting, is modal: a
+        // label that names one button of it and another control outside it («Guardar» of the window's bar) is that
+        // button, not two (the worker's Select-InWaiting, by the dialog's runtime id and each control's parents). So is
+        // a kept dialog that is a window of its own, which UI Automation hangs under the owner the click names.
+        if (controlId is null)
+        {
+            (string? drawn, nint dialog) = Waiting(hwnd);
+            if (drawn is not null)
+                clickRequest["waiting"] = drawn;
+            else if (dialog != 0)
+                clickRequest["waitingWindow"] = dialog;
+        }
         AddRenderHosts(clickRequest, hwnd);
         string command = clickRequest.ToJsonString();
         try
@@ -4826,7 +5465,7 @@ internal sealed class WindowsVisibleControlAdapter
         // Ronda final 21 (seguridad): neither by its way nor by the pointer.
         if (Refuses(window))
             return PointPressed.InProtectedWindow;
-        _actedWindow = window;
+        Acting(window);
         var request = new JsonObject
         {
             ["cmd"] = "at",
@@ -4910,7 +5549,7 @@ internal sealed class WindowsVisibleControlAdapter
         PointRelocator? relocate,
         CancellationToken cancellationToken)
     {
-        _actedWindow = window;
+        Acting(window);
         return LocatedPointPress.PointerAsync(_pointer, window, screenX, screenY, located, relocate, cancellationToken);
     }
 
@@ -5445,6 +6084,16 @@ internal sealed class WindowsVisibleControlAdapter
                 return new ExternalCapabilityReceipt(operation, false, false, root.Clone(), error);
             if (!effect && error == SettingsSwitchRefused)
                 return new ExternalCapabilityReceipt(operation, false, false, SettingsSwitchFacts(root), error);
+            // SEG9: the twins the worker found, for the refusal to tell when no look gives their indexes (InvokeAsync).
+            if (!effect && error == "visible_button_ambiguous"
+                && root.TryGetProperty("twins", out JsonElement twins) && twins.ValueKind == JsonValueKind.Array)
+                return new ExternalCapabilityReceipt(operation, false, false, ExternalJson.Create(writer =>
+                {
+                    writer.WriteStartObject();
+                    writer.WritePropertyName("twins");
+                    twins.WriteTo(writer);
+                    writer.WriteEndObject();
+                }), error);
             // Auditoría P3 y C10: the controls whose name holds the label, none of them pressed, go with the «not found»
             // so the model can name one exactly.
             if (!effect && BeforeAnyPress.Contains(error)
@@ -5551,6 +6200,26 @@ internal sealed class WindowsVisibleControlAdapter
     internal const int CollapsedHintLimit = 12;
 
     internal const int AmbiguousLimit = 6;
+
+    // SEG9: the twins an ambiguous refusal of the worker brought, as the refusal tells them; none when it brought no
+    // result, and null when its result is another (left as it is).
+    private static string[]? TwinsOf(ExternalCapabilityReceipt receipt)
+    {
+        if (receipt.Result is not { } result)
+            return [];
+        if (result.ValueKind != JsonValueKind.Object || !result.TryGetProperty("twins", out JsonElement twins)
+            || twins.ValueKind != JsonValueKind.Array)
+            return null;
+        return [.. twins.EnumerateArray().Where(static twin => twin.ValueKind == JsonValueKind.Object).Take(AmbiguousLimit)
+            .Select(static twin =>
+            {
+                string told = $"{ReadString(twin, "kind")} «{ReadString(twin, "name")}» controlId {ReadString(twin, "controlId")}";
+                if (twin.TryGetProperty("inWaiting", out JsonElement inside) && inside.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    told += inside.ValueKind == JsonValueKind.True ? ", inside the dialog that waits" : ", outside the dialog that waits";
+                string within = ReadString(twin, "within");
+                return within.Length > 0 ? $"{told}, in «{within}»" : told;
+            })];
+    }
 
     // The kinds a look lists that are pressed or opened (an entry, a button, a split button, a list), and of them the
     // collapsed ones: what opens a folded group, menu or list.

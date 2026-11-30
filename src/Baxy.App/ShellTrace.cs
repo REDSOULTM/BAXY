@@ -32,6 +32,9 @@ internal static class ShellTraceStages
     /// al cerrar la ventana.
     /// </summary>
     internal const string StartupCoreReady = "startup.core.ready";
+
+    /// <summary>ARR3C: the core is alive and its hello takes longer than usual (CoreStartupBudget.HelloLateAfter).</summary>
+    internal const string StartupCoreLate = "startup.core.late";
     internal const string StartupMindVerified = "startup.mind.verified";
     internal const string StartupMindReady = "startup.mind.ready";
 

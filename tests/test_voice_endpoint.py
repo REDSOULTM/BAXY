@@ -22,6 +22,7 @@ def _heard(mode: str, *pieces: tuple[float, float]) -> Voice:
     listening._mode, listening._released, listening._first = mode, False, 0
     listening._audio = numpy.concatenate([numpy.full(int(s * RATE), level, numpy.float32) for s, level in pieces])
     listening._speech = numpy.ones(len(listening._audio), bool)
+    listening._soft = listening._speech  # the same marks at SPEECH_FIRST_P (_with_low: more there)
     listening._total = len(listening._audio)
     listening._early_at = listening._early_heard = None
     return listening
@@ -78,6 +79,205 @@ def test_the_end_of_baxy_after_the_trigger_is_not_the_request() -> None:
     # voice only in the first WORD_TAIL_S: no request began, so it waits NO_COMMAND_S for one
     assert not _heard("wake", (voice.WORD_TAIL_S, LOUD), (2.0, QUIET))._over(0.0)
     assert _heard("wake", (voice.WORD_TAIL_S, LOUD), (voice.NO_COMMAND_S - voice.WORD_TAIL_S, QUIET))._over(0.0)
+
+
+def _with_low(heard: Voice, *spans: tuple[float, float]) -> Voice:
+    """The marks of the low threshold (SPEECH_FIRST_P): those of speech, and the voice heard only there."""
+    heard._soft = heard._speech.copy()
+    for at, seconds in spans:
+        heard._soft[int(at * RATE):int((at + seconds) * RATE)] = True
+    return heard
+
+
+def _said(heard: Voice, end: float, words: bool) -> Voice:
+    """Whether the recognizer heard words in what was said up to ``end``, where the voice that went on from «Baxy» past
+    the call's tail ended (Voice._said_in_hold)."""
+    heard._heard_at = (end, words)
+    return heard
+
+
+def test_t1c_the_hold_of_baxy_that_goes_on_past_the_old_tail_is_not_the_request() -> None:
+    # T1-c: Silero holds «Baxy» 0.5 s past the trigger, run on from it; a fixed 0.4 s took the last 0.15 s for the
+    # request and closed it 1.0 s later, before the words said after the pause (3 of 78 real calls): the recognizer
+    # heard nothing in it
+    hold = (0.5, LOUD, True), (voice.END_SILENCE_S + 0.2, QUIET, False)
+    assert not _said(_called(QUIET, *hold), 3.5, False)._over(3.0)
+    assert _said(_called(QUIET, *hold), 3.5, False)._voice_end(3.0) is None
+    # and the request said after the pause is heard whole
+    said = _said(_called(QUIET, *hold, (0.8, LOUD, True), (voice.END_SILENCE_S, QUIET, False)), 3.5, False)
+    assert said._voice_end(3.0) == pytest.approx(3.0 + 0.5 + voice.END_SILENCE_S + 0.2 + 0.8)
+
+
+def test_t1c_the_hold_of_baxy_in_pieces_is_not_the_request() -> None:
+    # real calls: nothing at the trigger, pieces of the hold 0.2-0.3 s and 0.5 s after it, one block of silence between
+    # (and the request said seconds later): the last piece, past the first 0.4 s, is not the request that closes it
+    pieces = (0.2, QUIET, False), (0.2, LOUD, True), (0.1, QUIET, False), (0.1, LOUD, True)
+    heard = _said(_called(QUIET, *pieces, (voice.END_SILENCE_S + 0.3, QUIET, False)), 3.6, False)
+    assert heard._voice_end(3.0) is None and not heard._over(3.0)
+    # two blocks of silence end the hold: what comes after is the request
+    apart = _called(QUIET, (0.2, LOUD, True), (0.2, QUIET, False), (0.2, LOUD, True), (voice.END_SILENCE_S, QUIET, False))
+    assert apart._voice_end(3.0) == pytest.approx(3.0 + 0.6)
+
+
+def test_t1c_a_short_reply_after_a_pause_right_behind_the_hold_is_the_request() -> None:
+    # the hold ends 0.2 s after the trigger and «sí» comes 0.5 s after it, whatever the time since: not the call
+    reply = _called(QUIET, (0.2, LOUD, True), (0.3, QUIET, False), (0.2, LOUD, True), (voice.END_SILENCE_S, QUIET, False))
+    assert reply._voice_end(3.0) == pytest.approx(3.0 + 0.7)
+    assert reply._over(3.0)
+
+
+def test_t1c_voice_that_goes_on_past_the_hold_is_the_request() -> None:
+    # no pause: «Baxy» and the request in one breath; what is past CALL_RUN_S is the request, as before
+    assert _called(QUIET, (1.2, LOUD, True), (voice.END_SILENCE_S, QUIET, False))._over(3.0)
+    assert not _called(QUIET, (1.2, LOUD, True), (voice.END_SILENCE_S - 0.2, QUIET, False))._over(3.0)
+
+
+def test_t1c2_a_reply_said_right_behind_baxy_is_the_request_unless_the_recognizer_heard_nothing_in_it() -> None:
+    # T1C1S: «esa» said 0.16 s after the trigger, with no silence between it and the hold of «Baxy»: t1c took it all for
+    # the hold (up to CALL_RUN_S) and lost a reply the fixed tail heard. Its voice past WORD_TAIL_S is the request, as
+    # with the fixed tail, while the recognizer has not said otherwise and when it heard words in it
+    glued = (0.6, LOUD, True), (voice.END_SILENCE_S, QUIET, False)
+    assert _called(QUIET, *glued)._voice_end(3.0) == pytest.approx(3.6)
+    assert _called(QUIET, *glued)._over(3.0)
+    assert not _called(QUIET, (0.6, LOUD, True), (voice.END_SILENCE_S - 0.1, QUIET, False))._over(3.0)
+    assert _said(_called(QUIET, *glued), 3.6, True)._over(3.0)
+    # nothing heard in it: the hold of «Baxy», and the wait for the request goes on
+    assert not _said(_called(QUIET, *glued), 3.6, False)._over(3.0)
+
+
+def test_t1c2_what_was_said_up_to_the_end_of_that_voice_is_decoded_once() -> None:
+    heard = _called(QUIET, (0.6, LOUD, True), (voice.TURN_AT_S - 0.1, QUIET, False))
+    assert heard._voice_end(3.0) == pytest.approx(3.6)  # until it is heard, the request, as with the fixed tail
+    assert heard._said_in_hold(3.0) is None  # not yet TURN_AT_S into the silence after it
+    heard = _called(QUIET, (0.6, LOUD, True), (voice.TURN_AT_S, QUIET, False))
+    audio, offset, then = heard._said_in_hold(3.0)
+    assert offset == pytest.approx(voice.BEFORE_S)
+    assert len(audio) == int((voice.BEFORE_S + 0.6 + voice.TURN_AT_S) * RATE)
+    assert heard._said_in_hold(3.0) is None  # asked once
+    assert heard._voice_end(3.0) == pytest.approx(3.6)  # the request meanwhile, as with the fixed tail
+    then(voice.Heard("Esa."))
+    assert heard._heard_at == (pytest.approx(3.6), True)
+    assert heard._voice_end(3.0) == pytest.approx(3.6)
+    for nothing in ("", "Baxi."):  # a call left in the transcript is not a word of the request
+        quiet = _called(QUIET, (0.6, LOUD, True), (voice.TURN_AT_S, QUIET, False))
+        quiet._said_in_hold(3.0)[2](voice.Heard(nothing))
+        assert quiet._heard_at == (pytest.approx(3.6), False)
+        assert quiet._voice_end(3.0) is None
+    # no voice past the call's tail, or the request went on past the hold: nothing to ask
+    assert _called(QUIET, (0.3, LOUD, True), (0.5, QUIET, False))._said_in_hold(3.0) is None
+    assert _called(QUIET, (1.2, LOUD, True), (0.5, QUIET, False))._said_in_hold(3.0) is None
+
+
+def test_t1c3_soft_voice_in_the_wait_does_not_make_the_hold_of_baxy_the_request_again() -> None:
+    # the blind reader of t1c2 (S3): the hold of «Baxy» past WORD_TAIL_S (a block at the voice's level, one softer) with
+    # nothing heard in it, and then voice far off that Silero hears as speech under SPEAKER_FLOOR (a TV in another room):
+    # the speaker's level falls with it, the softer block becomes voice and the end of the hold moves (3.5 → 3.6). t1c2
+    # compared that end exactly, took the hold for the request again and closed it before the words came, as the base
+    soft, far = 0.012, 0.0035
+    hold = (0.5, LOUD, True), (0.1, soft, True), (0.3, QUIET, False)
+    assert _said(_called(QUIET, *hold, (0.2, far, True)), 3.5, False)._voice_end(3.0) is None
+    heard = _said(_called(QUIET, *hold, (2.5, far, True)), 3.5, False)
+    assert heard._voice_end(3.0) is None and not heard._over(3.0)
+    assert heard._said_in_hold(3.0) is None  # what was said up to there was decoded whole: not asked again
+    # the request said over it is heard whole
+    said = _said(_called(QUIET, *hold, (2.5, far, True), (0.8, LOUD, True), (0.5, far, True)), 3.5, False)
+    assert said._voice_end(3.0) == pytest.approx(3.0 + 0.9 + 2.5 + 0.8) and not said._over(3.0)
+
+
+def _call(listening: Voice, *pieces: tuple[float, float], trigger_after: int) -> None:
+    """As _say, the call opened as a firing opens it (Voice._open_call), with nothing reset between calls."""
+    listening._on_wake = None
+    for index, (seconds, level) in enumerate(pieces):
+        for _ in range(round(seconds * RATE / BLOCK)):
+            job = listening._feed(numpy.full(BLOCK, level, numpy.float32))
+            if job is not None:
+                audio, wake_at, then = job
+                then(listening._transcribe(audio, wake_at))
+        if index == trigger_after:
+            listening._open_call(listening._total / RATE, None)
+
+
+@pytest.mark.parametrize("early", [None, []])
+@pytest.mark.parametrize("second", ["glued", "one breath"])
+def test_t1c4_what_the_last_call_heard_in_the_hold_of_baxy_does_not_stand_for_the_next(second: str,
+                                                                                     early: list | None) -> None:
+    # the blind reader of t1c3 (B1): a call whose hold of «Baxy» past WORD_TAIL_S had no words in it, and nothing after
+    # (a false wake, or the person said nothing): it ends empty, BAXY does not speak and nothing is reset. t1c3 kept
+    # «no words in the hold» for the next call too: «Baxi, esa» glued to the call and «Baxi, gracias» in one breath
+    # were cut as its hold and lost
+    listening, told = _ear(_Said((1.5, " Ba"), (1.7, "xi")), early)
+    _call(listening, (2.5, QUIET), (0.5, LOUD), (0.6, LOUD), (voice.NO_COMMAND_S + 0.5, QUIET), trigger_after=1)
+    assert listening._start is None and listening._heard_at[1] is False
+    assert not [m for m in told if m.get("type") == "voice.transcript"]
+    if second == "glued":
+        listening._recognizer = _Said((1.5, " Ba"), (1.7, "xi"), (2.2, " E"), (2.35, "sa"), (2.5, "."))
+        pieces, want = ((0.5, LOUD), (0.6, LOUD)), "Esa."
+    else:
+        listening._recognizer = _Said((1.5, " Ba"), (1.7, "xi"), (1.9, ","), (2.0, " gra"), (2.15, "cias"), (2.3, "."))
+        pieces, want = ((0.5, LOUD), (0.3, LOUD)), "gracias."
+    _call(listening, (2.5, QUIET), *pieces, (3.0, QUIET), trigger_after=1)
+    assert [m["text"] for m in told if m.get("type") == "voice.transcript"] == [want]
+
+
+@pytest.mark.parametrize("sound_s", [0.7, 1.0, 2.0])
+def test_t1c5_the_last_call_s_early_transcript_is_not_the_next_call_s(sound_s: float) -> None:
+    # the blind reader of t1c4 (C1, already in the release): palanca 2 on, «Baxi, gracias» in one breath, then a call
+    # with only a loud sound past the hold of «Baxy» (a cough, a knock: no words), BAXY silent between them. The second
+    # call's early transcript had no words, so the first one's was kept (_early_heard): its request ended on it and
+    # «gracias.» was told again, nothing decoded
+    early: list = []
+    said = _Said((1.5, " Ba"), (1.7, "xi"), (1.9, ","), (2.0, " gra"), (2.15, "cias"), (2.3, "."))
+    listening, told = _ear(said, early)
+    _call(listening, (2.5, QUIET), (0.5, LOUD), (0.3, LOUD), (3.0, QUIET), trigger_after=1)
+    assert [m["text"] for m in told if m.get("type") == "voice.transcript"] == ["gracias."]
+    listening._recognizer = _Said((1.5, " Ba"), (1.7, "xi"))
+    _call(listening, (2.5, QUIET), (0.5, LOUD), (sound_s, LOUD), (6.0, QUIET), trigger_after=1)
+    assert listening._start is None
+    assert [m["text"] for m in told if m.get("type") == "voice.transcript"] == ["gracias."]
+
+
+NEAR = 0.02  # over SPEAKER_FLOOR and no more than SPEAKER_DB under the voice of «Baxy»; heard only at the low threshold
+
+
+def test_t1c2_a_steady_soft_sound_after_baxy_does_not_begin_a_request() -> None:
+    # the blind reader of t1c: music or a TV under the call kept the request open to MAX_S, and it was transcribed
+    heard = _with_low(_called(QUIET, (0.3, LOUD, True), (0.7, QUIET, False), (voice.NO_COMMAND_S - 1.0, NEAR, False)),
+                      (4.0, 12.0))
+    assert heard._voice_end(3.0) is None
+    assert heard._over(3.0)  # NO_COMMAND_S after the trigger, as with nothing after the call
+
+
+def test_t1c2_a_cough_after_baxy_does_not_begin_a_request() -> None:
+    # 0.3 s of a cough or a knock 1.2 s after the call: t1c closed a request on it 2.5 s after the trigger
+    pieces = (0.3, LOUD, True), (0.9, QUIET, False), (0.3, NEAR, False)
+    assert not _with_low(_called(QUIET, *pieces, (1.0, QUIET, False)), (4.2, 0.3))._over(3.0)
+    heard = _with_low(_called(QUIET, *pieces, (voice.NO_COMMAND_S - 1.5, QUIET, False)), (4.2, 0.3))
+    assert heard._voice_end(3.0) is None and heard._over(3.0)
+
+
+def test_t1c2_a_long_soft_hold_of_baxy_does_not_end_the_wait_for_the_request() -> None:
+    # Silero holds «Baxy» softly to 1.0 s after the trigger and the request comes at 2.5 s: t1c closed at 2.0 s, lost
+    hold = (0.3, LOUD, True), (0.7, NEAR, False)
+    assert not _with_low(_called(QUIET, *hold, (1.0, QUIET, False)), (3.0, 1.0))._over(3.0)
+    heard = _with_low(_called(QUIET, *hold, (1.5, QUIET, False), (0.8, LOUD, True), (voice.END_SILENCE_S, QUIET, False)),
+                      (3.0, 1.0))
+    assert heard._voice_end(3.0) == pytest.approx(3.0 + 3.3)
+    assert heard._over(3.0)
+
+
+def test_t1c_a_blip_at_the_first_word_threshold_does_not_begin_it() -> None:
+    soft = 0.02
+    pieces = [(0.2, LOUD, True), (0.8, QUIET, False), (0.1, soft, False), (voice.END_SILENCE_S + 0.5, QUIET, False)]
+    heard = _with_low(_called(QUIET, *pieces), (3.0 + 1.0, 0.1))
+    assert heard._voice_end(3.0) is None
+    assert not heard._over(3.0)
+
+
+def test_t1c_in_a_loud_room_the_first_word_threshold_is_not_used() -> None:
+    soft = 0.02
+    heard = _called(LOUD, (0.7, LOUD, True), (0.8, QUIET, False), (0.4, soft, False), (1.5, QUIET, False))
+    _with_low(heard, (3.0 + 1.5, 0.4))
+    assert heard._voice_end(3.0) is None
 
 
 def test_a_direct_request_waits_longer_for_its_first_word() -> None:
@@ -205,7 +405,8 @@ class _Still:
 
     def marks(self, block: numpy.ndarray, settle: bool = False) -> numpy.ndarray:
         self.settled.append(settle)
-        return numpy.ones(len(block), bool)
+        self.first = numpy.ones(len(block), bool)  # Vad.first: the same at SPEECH_FIRST_P
+        return self.first
 
 
 def _ear(said: _Said, early: list | None = None) -> tuple[Voice, list[dict]]:
@@ -337,3 +538,42 @@ def test_a_glued_reply_is_as_sure_as_the_word_it_was_written_in() -> None:
     listening._recognizer = _Recognizer([" Bax", "is", "i", "."], [1.3, 1.45, 1.6, 1.7])
     listening._recognizer.result.ys_log_probs = [0.0, math.log(0.2), 0.0, 0.0]
     assert listening._transcribe(numpy.full(BLOCK * 30, 0.1, numpy.float32), 2.0).unsure() == [("si.", pytest.approx(0.2))]
+
+
+def test_words_left_hanging_keep_their_long_wait_when_the_end_of_voice_moves_back_a_block() -> None:
+    # OID1 (real use, 2026-11-18: a message dictated by voice was cut right after «para»): the early transcript was
+    # decoded at one end of voice, and a block later the speaker's level had moved, so the same end was read a block
+    # (100 ms) earlier; it was no longer «the same end», the hanging words were not looked at, and the request closed
+    # after END_SILENCE_S in the middle of the sentence. The early transcript still holds all the voice up to that end.
+    def heard(silence_s: float) -> Voice:
+        listening = _heard("direct", (1.5, LOUD), (silence_s, QUIET))
+        listening._early_at, listening._early_heard = 1.6, voice.Heard("anota en la lista comprar pilas para")
+        return listening
+
+    assert not heard(voice.END_SLOW_S - 0.2)._over(0.0)
+    assert heard(voice.END_SLOW_S)._over(0.0)
+
+
+def test_an_early_transcript_of_voice_that_came_before_the_last_end_sets_no_wait() -> None:
+    # the person went on after it: its words do not end the request (early.py takes it back)
+    listening = _heard("direct", (1.5, LOUD), (voice.END_SILENCE_S, QUIET))
+    listening._early_at, listening._early_heard = 1.0, voice.Heard("abre la carpeta de")
+    assert listening._over(0.0)
+
+
+def test_a_pause_as_long_as_the_old_silence_does_not_end_a_request() -> None:
+    # OID1 (real use, 2026-11-17, audio of the session replayed through this path): a request with a second order after
+    # a pause of 0.9 s inside it closed at the pause, and the person called again to say the rest
+    assert not _heard("direct", (1.5, LOUD), (0.9, QUIET))._over(0.0)
+    assert _heard("direct", (1.5, LOUD), (voice.END_SILENCE_S, QUIET))._over(0.0)
+
+
+@pytest.mark.parametrize("p, unsure", [(voice.UNSURE_P - 0.2, True), (0.9, False)])
+def test_the_app_is_told_whether_the_ear_was_unsure_of_the_request_it_hears(p: float, unsure: bool) -> None:
+    # VIS3 (real session, 17-11: a conversation was titled with its first words, a call to BAXY misheard and unsure): the
+    # App names a conversation by its first words, and it is told what the mind is told, how sure the ear was of them
+    listening, told = _ear(_Said((1.5, " Ba"), (1.7, "xi"), (3.2, " abre"), (3.5, " la"), (3.7, " nota"), (3.9, "."),
+                                 sure={" abre": p}))
+    _say(listening, told, (2.5, QUIET), (0.5, LOUD), (0.2, LOUD), (1.0, QUIET), (0.8, LOUD), (2.0, QUIET), trigger_after=1)
+    heard = [m for m in told if m.get("type") == "voice.transcript"]
+    assert [(m["text"], m.get("unsure")) for m in heard] == [("abre la nota.", unsure)]

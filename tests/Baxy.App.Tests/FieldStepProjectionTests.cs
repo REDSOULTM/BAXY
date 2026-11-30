@@ -80,6 +80,58 @@ public sealed class FieldStepProjectionTests
         Assert.That((string?)view["obs"], Is.EqualTo("Leído · count: 2"));
     }
 
+    // VIVO6 T13: the chip said «Verificado» of a reminder set for 19:55 every day and the person had asked for 10:00 on
+    // Mondays; when it rings and how often are in what the task read back («observed»), and the chip says them.
+    [Test]
+    public void AReminderStepShowsWhenItRingsAndHowOften()
+    {
+        JsonObject view = Finished(OperationStatuses.Completed, verified: true, new JsonObject
+        {
+            ["status"] = "completed",
+            ["verification"] = OperationVisibleFacts.VerificationReadback,
+            ["observed"] = new JsonObject
+            {
+                ["kind"] = "reminder",
+                ["title"] = "Revisar facturas",
+                ["dueLocal"] = "2026-11-20 19:55",
+                ["scheduledFor"] = "today",
+                ["recurrence"] = "daily",
+            },
+        }, operation: "schedule.alarms");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That((string?)view["status"], Is.EqualTo("ok"));
+            Assert.That((string?)view["obs"], Is.EqualTo("Verificado · dueLocal: 2026-11-20 19:55 · recurrence: daily"));
+        });
+    }
+
+    [Test]
+    public void AReminderWithoutRepetitionShowsOnlyWhenItRings()
+    {
+        JsonObject view = Finished(OperationStatuses.Completed, verified: true, new JsonObject
+        {
+            ["status"] = "completed",
+            ["verification"] = OperationVisibleFacts.VerificationReadback,
+            ["observed"] = new JsonObject { ["dueLocal"] = "2026-11-20 20:30" },
+        }, operation: "schedule.alarms");
+
+        Assert.That((string?)view["obs"], Is.EqualTo("Verificado · dueLocal: 2026-11-20 20:30"));
+    }
+
+    [Test]
+    public void TheTimeOfAnotherOperationsObservationIsNotLiftedToTheChip()
+    {
+        JsonObject view = Finished(OperationStatuses.Completed, verified: true, new JsonObject
+        {
+            ["status"] = "completed",
+            ["verification"] = OperationVisibleFacts.VerificationReadback,
+            ["observed"] = new JsonObject { ["dueLocal"] = "2026-11-20 20:30", ["recurrence"] = "daily" },
+        });
+
+        Assert.That((string?)view["obs"], Is.EqualTo("Verificado"));
+    }
+
     [TestCase(OperationVisibleFacts.VerificationNone)]
     [TestCase(null)]
     public void ACompletionWithoutAVerificationIsNotSaidVerified(string? verification)
@@ -181,7 +233,6 @@ public sealed class FieldStepProjectionTests
         Assert.That((string?)view["status"], Is.EqualTo("maybe"));
     }
 
-    [TestCase("cancelled", "declined_by_person", "skip", "No se ejecutó: dijiste que no")]
     [TestCase(OperationStatuses.Rejected, "unknown_operation", "skip", "No se ejecutó: esa acción no existe")]
     [TestCase(OperationStatuses.Rejected, "channel_not_said", "skip", "No se ejecutó: no nombraste ese canal")]
     [TestCase(OperationStatuses.Failed, "provider_failed", "fail", "Falló · provider_failed")]
@@ -227,11 +278,12 @@ public sealed class FieldStepProjectionTests
             new JsonObject { ["status"] = "failed", ["error"] = "baxy_update_already_latest" })["obs"],
             Is.EqualTo("Ya tienes la última versión"));
 
-    [Test]
-    public void ACallWaitingForThePersonIsNotAStep()
+    // APPB9C: a call the person said «no» to on its card is no step either (the card says nothing was done).
+    [TestCase(OperationStatuses.Completed, "{\"status\":\"needs_confirmation\"}")]
+    [TestCase("cancelled", "{\"status\":\"cancelled\",\"error\":\"declined_by_person\"}")]
+    public void ACallWaitingForThePersonIsNotAStep(string status, string observation)
     {
-        var step = new NativeTurnStep(Operation, new JsonObject(), OperationStatuses.Completed, false, null, 5,
-            new JsonObject { ["status"] = "needs_confirmation" }.ToJsonString(), "c1");
+        var step = new NativeTurnStep(Operation, new JsonObject(), status, false, null, 5, observation, "c1");
 
         Assert.That(FieldStepProjection.Finished("c1", step, net: null, english: false), Is.Null);
     }
@@ -314,6 +366,11 @@ public sealed class FieldStepProjectionTests
     [TestCase("host_not_from_session", "web.fetch", "va a un sitio que nadie dio")]
     [TestCase("host_not_from_session", "browser.navigate", "va a un sitio que nadie dio")]
     [TestCase("game_title_not_said", "game.launch", "un juego que no nombraste")]
+    // APPB8C (RVAPPB8 C1): the comparison knows that a word of the title is among the person's, not that they said part of it.
+    [TestCase("game_title_partly_said", "game.launch", "su nombre lleva alguna palabra que dijiste")]
+    // PROC1: a search with none of their words, made again, waits for their «sí»: its card says why.
+    [TestCase("query_not_said", "media.play.youtube", "busca algo que no dijiste")]
+    [TestCase("query_not_said", "web.search", "busca algo que no dijiste")]
     [TestCase(null, "web.fetch", null)]
     public void TheCardOfACallThePersonsTurnHeldSaysWhy(string? cause, string operation, string? said)
     {
@@ -347,9 +404,9 @@ public sealed class FieldStepProjectionTests
     }
 
     internal static JsonObject Finished(string status, bool verified, JsonObject facts, string? errorCode = null,
-        bool english = false)
+        bool english = false, string operation = Operation)
     {
-        var step = new NativeTurnStep(Operation, new JsonObject(), status, verified, errorCode, 5, facts.ToJsonString(), "c1",
+        var step = new NativeTurnStep(operation, new JsonObject(), status, verified, errorCode, 5, facts.ToJsonString(), "c1",
             Sent: true);
         return FieldStepProjection.Finished("c1", step, net: null, english)!;
     }

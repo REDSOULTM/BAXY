@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { wrapTab } from '../src/utils/dialogFocus';
-import { liveText } from '../src/live';
+import { liveParts, liveText } from '../src/live';
 import { spoken } from '../src/duration';
 import { translator } from '../src/i18n';
 
@@ -18,8 +18,15 @@ test('Tab da la vuelta dentro del panel y nunca sale a la vista de debajo', () =
   expect(wrapTab([], dialog, false, dialog), 'sin controles no hay nada que hacer').toBeNull();
 });
 
-test('la región viva dice la salida a internet, si no el aviso, si no el fallo', () => {
-  expect(liveText('el clima de Lima', { b: 'Voz', t: 'micrófono apagado' }, 'Algo falló')).toBe('Salió a internet: el clima de Lima');
+test('la región viva dice la salida a internet y el aviso que haya; sin ellos, el fallo', () => {
+  // FIL21: the banner and a notice are drawn together, and both are said
+  expect(liveText('el clima de Lima', { b: 'Voz', t: 'micrófono apagado' }, 'Algo falló')).toBe('Salió a internet: el clima de Lima · Voz: micrófono apagado');
+  expect(liveText('el clima de Lima', null, 'Algo falló')).toBe('Salió a internet: el clima de Lima');
+  // each is its own part of the region (its own node): one that comes or leaves does not have the other read again
+  expect(liveParts('el clima de Lima', { b: 'Voz', t: 'micrófono apagado' }, 'Algo falló').map((p) => p.k)).toEqual(['net', 'notice']);
+  expect(liveParts(null, null, 'Algo falló')).toEqual([{ k: 'error', t: 'Algo falló' }]);
+  expect(liveParts(null, null, null)).toEqual([]);
+  expect(liveText('the weather in Lima', { b: 'Voice', t: 'microphone off' }, null, translator('en'))).toBe('Went online: the weather in Lima · Voice: microphone off');
   expect(liveText(null, { b: 'Confirmación', t: 'no se pudo cambiar' }, 'Algo falló')).toBe('Confirmación: no se pudo cambiar');
   expect(liveText(null, null, 'El modelo no respondió')).toBe('El modelo no respondió');
   expect(liveText(null, null, null)).toBe('');

@@ -35,6 +35,28 @@ internal sealed class NetworkEgress
     /// <summary>The most result hosts a held call's result lists (<see cref="ResultHosts"/>).</summary>
     internal const int MaximumResultHosts = 8;
 
+    /// <summary>A search with none of the person's words: it goes back once (<see cref="Unsaid"/>), and made again it
+    /// waits for their «sí» (<see cref="Holds"/>).</summary>
+    internal const string QueryNotSaid = "query_not_said";
+
+    /// <summary>
+    /// APPB2 (VIVOPC1 fila 20, corrida 2: tras fallar «pon algo de piano», cuatro media.control next que nadie pidió): a change
+    /// of track (media.control next or previous) made after a media.play call of the person's turn ended failed waits for their
+    /// «sí» (<see cref="Holds"/>): the failed play leaves no track that was asked for to skip from. A form compared: this
+    /// turn's calls, not their words; a new request of theirs ends it, and so does a play that completes. (Their words that
+    /// answer a card do not open a turn: a skip made again after their «no» waits again.)
+    /// </summary>
+    internal const string SkipAfterFailedPlay = "skip_after_failed_play";
+
+    /// <summary>
+    /// APPB2 (VIVOPC1 fila 16, 6 de 6: «un juego que no nombraste» también para el que sí se nombró), APPB8: one or more
+    /// words of this game's title (four letters or more) are among the person's words in this session, and the title is
+    /// held all the same (<see cref="GameCause"/>). Only that is known: not why they said those words, nor that they said
+    /// only part of it (a whole title said three messages before is held by the store's way too). A game launch whose
+    /// title holds none of their words stays <c>game_title_not_said</c>.
+    /// </summary>
+    internal const string GameTitlePartlySaid = "game_title_partly_said";
+
     // A result's text longer than this (a snippet, a page) gives no words to a search: a title, a name or a value does.
     private const int MaximumGivenLength = 120;
 
@@ -63,6 +85,9 @@ internal sealed class NetworkEgress
     // after it is the model's means to something else, never what the person asked first).
     private int _calledTurn = -1;
 
+    // APPB2: the person's turn in which a media.play call ended failed (SkipAfterFailedPlay).
+    private int _playFailedTurn = -1;
+
     // The fewest letters of a part of a tab's title weighed with its words run together («chat gpt» names «ChatGPT»).
     private const int MinimumTabWord = 4;
 
@@ -79,6 +104,11 @@ internal sealed class NetworkEgress
     private readonly Dictionary<string, (int Turn, bool Confirmed)> _channelsRefused = new(StringComparer.Ordinal);
     private int _turns;
     private int _asked = -1;
+
+    // RET2 (S1·11, a question offering two channels answered with both); RET3 (RVT13, bloqueante 1: the question's words
+    // counted as the person's): the catalog's own channel values the question the model's last turn ended with showed
+    // the person, by their name or abbreviation as a whole word. Typed and closed: nothing else of the question is kept.
+    private readonly HashSet<string> _shownChannels = new(StringComparer.Ordinal);
 
     // The words this session's results and memory reads gave in their short texts (a title, a name, a value; never a
     // page's text nor BAXY's own fields beside «observed»): a search may take its words from them («pon un video de él»
@@ -97,6 +127,9 @@ internal sealed class NetworkEgress
     /// </summary>
     internal IReadOnlyList<string> ResultHosts => _resultHosts;
 
+    /// <summary>The query a call held as <see cref="QueryNotSaid"/> carries, as the model wrote it; null: it carries none.</summary>
+    internal string? HeldQuery(string operation, JsonObject arguments) => UnsaidQuery(operation, arguments)?.Query;
+
     /// <summary>What the call carries out that waits for the person's «sí», as a code for the model; null: it goes.</summary>
     internal string? Holds(string operation, JsonObject arguments)
     {
@@ -104,6 +137,29 @@ internal sealed class NetworkEgress
         // with game_title_mismatch, the model called it again with title «Rocket League» and that game started. The
         // title is the person's to say: one they did not say waits for their «sí» like a host nobody gave.
         if (operation == "game.launch" && Text(arguments["title"]) is { } title && !Said(title))
+        {
+            return GameCause(title);
+        }
+
+        // APPB2 (VIVOPC1 fila 20): see SkipAfterFailedPlay. A skip made after this turn's own play call failed.
+        if (operation == "media.control" && Text(arguments["action"]) is "next" or "previous" && _playFailedTurn == _turns)
+        {
+            return SkipAfterFailedPlay;
+        }
+
+        // VIVA2 (T23 de VIVO6, 19-11: «ponme un juego para entretenerme» → game.store.search abrió el cliente de la tienda con un
+        // tema que nadie dijo, y el modelo volvió a abrirlo tres veces). La búsqueda de la tienda abre su cliente al frente: si
+        // las palabras de la persona no nombran la tienda (el nombre sale de los datos de lugares, no del código), la llamada
+        // espera su «sí». La página de un juego, como game.launch, necesita el título dicho. Sólo se compara la forma. (Medido
+        // en VIVA2: retener también la página cuando no se nombra la tienda pero sí el título quitaba 10 aperturas de 10 y dejaba
+        // 2 de 10 textos que decían «abro la ficha» con la llamada esperando el «sí»: esa parte salió.)
+        if (operation == "game.store.search" && ApplicationPlaces.ApplicationOfCatalog(StoreCatalog) is { } storeNamed
+            && !StoreSaid(storeNamed))
+        {
+            return "game_title_not_said";
+        }
+
+        if (operation == "game.store.page" && (Text(arguments["title"]) is not { } storeTitle || !Said(storeTitle)))
         {
             return "game_title_not_said";
         }
@@ -122,9 +178,33 @@ internal sealed class NetworkEgress
             return OwnBrakes.Cause;
         }
 
+        // GUAM2 (MEM1: the proposals silenced ran with no card and the answer said «Lo he desactivado.», 3 of 3 in the
+        // bench): silencing BAXY's proposals is the person's to ask for, and the other direction of the brake that Relaxed
+        // does not weigh. Only a form compared, as above: a clause of this turn's words ends in the setting's name as
+        // Ajustes shows it («apaga las propuestas»), and nothing was called before in the turn; otherwise it waits for
+        // their «sí». GUAM5 (RVQ7 A1, the leader's decision): the end of the clause, as COR1 left it, and not any point of
+        // it: a list of words that decides whether something runs without a «sí» is not widened, and a mention («¿qué
+        // propuestas me tienes?», «no apagues las propuestas») waits; the «sí» that costs is accepted.
+        if (OwnBrakes.Silenced(operation, arguments) is { } silenced
+            && !AskedNow(OwnBrakes.Names(silenced, arguments)))
+        {
+            return OwnBrakes.Cause;
+        }
+
         if (!NativeTurnLoop.Has(operation, arguments, OperationEffects.Network))
         {
             return null;
+        }
+
+        // PROC1 (LIMITES fila 6; INV1, PRV1 punto 3): a search with none of the person's words nor of what was given went
+        // back once (query_not_said, Unsaid), and the same call made again went out unasked, whatever it carried: the name
+        // of someone else that sounds alike (Feria 27-10), a value the model read in a mail or a page put in its mouth
+        // (RVT13 P3). Made again, it waits for their «sí» to that very call, as a host nobody gave does: the held call
+        // carries the exact value, their «sí» runs it (a name the ear wrote otherwise and the model spelled right), their
+        // «no» does not. Only what goes out is held; nothing the model's own question said counts as theirs (RVT13 B1).
+        if (UnsaidQuery(operation, arguments) is { } again && _queriesRefused.Contains(again.Key))
+        {
+            return QueryNotSaid;
         }
 
         // Revisión de privacidad 2026-11-09 (PRIV-01): a host nobody gave went when its address carried nothing past it,
@@ -144,16 +224,20 @@ internal sealed class NetworkEgress
     /// <list type="bullet">
     /// <item>A greeting asked for someone in the room opened a messaging client with a draft: a message.draft or
     /// message.send by a channel their words now or just before did not name (the answer to the model's question keeps
-    /// what it asked), <c>channel_not_said</c>; a message.send by that channel again in that turn goes, as written, for a
-    /// channel they named in other words (one the ear wrote otherwise), since the person is asked before it goes, while a
-    /// draft by it waits the rest of the turn. When that turn ended with the model's question, in the turn right after it
-    /// a message by that channel goes (their «sí» to «¿le escribo por …?»), and that channel counts as said in that turn
-    /// and the next. Encargo 58 (S03): a message.send.test is a message too (it asks before it goes, like message.send).
-    /// Aid «said_channel».</item>
+    /// what it asked), <c>channel_not_said</c>; in normal mode a message.send by that channel again in that turn goes, as
+    /// written, for a channel they named in other words (one the ear wrote otherwise), since the person is asked before
+    /// it goes; in Bypass nothing is asked (RVT19 E-A3), and it waits the rest of the turn as a draft by it does (RET5,
+    /// RVL2 A1). When that turn ended with the model's question, in the turn right after it a message or draft by that
+    /// channel goes (their «sí» to «¿le escribo por …?»): a message that asks their «sí» (normal mode) by the mode; in
+    /// Bypass, and a draft in any mode (it asks nothing), only when that question showed that channel alone and the
+    /// answer names no other (RVL2 A2, RVL9 A1, A2, RVL15 A1); a draft that goes counts that channel as said in that turn
+    /// and the next, a message that goes to the card does not (RVL16 A2). Encargo 58 (S03): a message.send.test is a message too (it asks
+    /// before it goes, like message.send). Aid «said_channel».</item>
     /// <item>A creator's name searched as another one that sounds alike, a question's subject searched as another word: a
     /// call that goes out with a query (web.search only by the sources that search its text) whose words share none of
     /// theirs in this session nor of what its results and memory gave, <c>query_not_said</c>, once for those words; the
-    /// same words again go, as written, for a search they asked in other words. Aid «said_query».</item>
+    /// same words again are not refused here, and wait for the person's «sí» to that call (<see cref="Holds"/>, PROC1),
+    /// for a search they asked in other words. Aid «said_query».</item>
     /// <item>Banco de uso 2026-11-03 (S01, S05, S06): «en la página de streaming de prueba ponme …» played it in a streaming
     /// service and «en el chat de prueba …» went to a chat client, with the window they named open: a call whose closed
     /// argument (other than a message's channel, the item above) holds an application the alias data know and their words
@@ -163,9 +247,27 @@ internal sealed class NetworkEgress
     /// </list>
     /// Banco uso-cf8d (U40, R13): with the open windows the person named (<paramref name="named"/>, asked only for a
     /// channel not said) the next says the calls that reach them, their process filled in, in place of the question.
+    /// RET4 (RVT19 E-B1): <paramref name="asksTheYes"/> says the person's «sí» is asked before a message to another person
+    /// goes (normal mode; Bypass asks nothing); without it, a channel only shown in the model's question is not said.
     /// </summary>
-    internal (string Code, string Next)? Unsaid(string operation, JsonObject arguments, Func<JsonArray>? named = null)
+    internal (string Code, string Next)? Unsaid(string operation, JsonObject arguments, Func<JsonArray>? named = null,
+        Func<bool>? asksTheYes = null) => Unsaid(operation, arguments, named, asksTheYes, remember: true);
+
+    // AVIS9 (supervisor 28-11 10:12, retoque 1): whether Unsaid sends this call back now, asked before it is sent so that
+    // no notice is asked for a call that does not run (NativeTurnLoop.WaitsForTheYes). The same rule, remembering nothing:
+    // no channel, query, tab or application is written down as refused, and no channel as said. Without the open windows
+    // (they are read only when the call is sent, and a window that closes in between would leave a call that runs with
+    // no notice), a call refused for the windows the person's words name (own_names_window, application_not_said,
+    // new_file_named_after_window) is not foreseen here: its notice is asked as before.
+    internal bool SendsBack(string operation, JsonObject arguments, Func<bool>? asksTheYes) =>
+        Unsaid(operation, arguments, named: null, asksTheYes, remember: false) is not null;
+
+    private (string Code, string Next)? Unsaid(string operation, JsonObject arguments, Func<JsonArray>? named,
+        Func<bool>? asksTheYes, bool remember)
     {
+        // Written down only when the call is sent (remember); foreseen, what is written is only looked at.
+        bool First(HashSet<string> refused, string key) => remember ? refused.Add(key) : !refused.Contains(key);
+
         if (operation is "message.draft" or "message.send" or "message.send.test" && ModelAids.On(ModelAids.SaidChannel)
             && Text(arguments["channel"]) is { } channel
             && !Joined(_previous + " " + _latest).Contains(Joined(channel), StringComparison.Ordinal)
@@ -173,10 +275,23 @@ internal sealed class NetworkEgress
             // («… por wsp» names WhatsApp): the owner's one accepted help, a name-equivalence list (ApplicationAliases).
             && !ApplicationAliases.Names(_previous + " " + _latest, channel))
         {
-            // A message that reaches a person (the catalog's external_communication: message.send, which RiskPolicy asks
-            // about even in Bypass) waits for their «sí» before it goes; a draft is written in their client unasked.
-            bool confirmed = ProductCatalog.TryGet(operation, out ProductOperationDescriptor? descriptor)
+            // A message that reaches a person (the catalog's external_communication: message.send) waits for their «sí»
+            // before it goes in normal mode (RiskPolicy; in Bypass it goes unasked); a draft is written in their client
+            // unasked. RET5 (RVL2 A1): «confirmed» is a message whose «sí» is asked (asksTheYes, normal mode); in
+            // Bypass, or with no one saying the mode, a message by a channel not said waits the rest of the turn, as a
+            // draft does, and its next promises no «sí».
+            bool reachesAPerson = ProductCatalog.TryGet(operation, out ProductOperationDescriptor? descriptor)
                 && descriptor?.Risk == OperationRisks.ExternalCommunication;
+            bool confirmed = reachesAPerson && asksTheYes?.Invoke() == true;
+
+            // RET2 (S1·11), RET3: the person answers a question that showed them two or more channels, names none of them
+            // («por las dos», «la primera»: which is the model's to read) and this one is among them: they chose among
+            // what they were shown. Only a message that asks their «sí» with this very channel before it goes. RET4 (RVT19
+            // E-B1): in Bypass nothing asks it, and a channel only shown is not said, as in the base.
+            if (confirmed && ChosenAmongShown(channel))
+            {
+                return null;
+            }
 
             // By the channel alone: the model may word the recipient otherwise when it calls again.
             string refused = Joined(channel);
@@ -190,15 +305,34 @@ internal sealed class NetworkEgress
                     return null;
                 }
 
-                if (refusedIn == _turns - 1 && _asked == refusedIn)
+                // RET5 (RVL2 A2): a message that goes with no «sí» (Bypass) only by a channel that question showed
+                // («¿Se lo mando por WhatsApp?» → «sí»); «¿Por qué canal?» → «déjalo» showed none. RVL9 A1, A2: in
+                // Bypass neither a draft (it would write the channel down as said for the message after it) nor a
+                // question that showed two channels («¿WhatsApp o Discord?» → «no, déjalo»): only the one channel of a
+                // yes-or-no question, when the answer names no other catalog channel. In Bypass the answer to that one
+                // channel is not weighed: «no» to «¿Se lo mando por WhatsApp?» is not told from «sí» by form alone.
+                // I166 (RVL15 A1): a draft asks no «sí» in normal mode either (it is written in their client unasked),
+                // so only a message whose «sí» is asked («confirmed») goes by the mode; a draft goes as in Bypass.
+                if (refusedIn == _turns - 1 && _asked == refusedIn && (confirmed || OnlyShown(channel)))
                 {
-                    // Their answer to the model's question: the channel counts as said in this turn and the next.
-                    _latest += " " + Folded(channel);
+                    // RVL16 A2 (I167): a message that asks their «sí» goes to the card with its channel on it, and the card
+                    // is not their saying the channel: it is not marked as said (a draft by it after their «no» to the card
+                    // is held). A draft by the one channel the question showed alone is their answer to it: said in this
+                    // turn and the next.
+                    if (!confirmed && remember)
+                    {
+                        _latest += " " + Folded(channel);
+                    }
+
                     return null;
                 }
             }
 
-            _channelsRefused[refused] = (_turns, confirmed);
+            if (remember)
+            {
+                _channelsRefused[refused] = (_turns, confirmed);
+            }
+
             string reaching = Reaching(named?.Invoke() ?? [], Text(arguments["text"]));
             return ("channel_not_said", "nothing ran: "
                 + (reaching.Length > 0 ? reaching : $"the person did not name {channel} now nor just before; if they spoke "
@@ -216,10 +350,15 @@ internal sealed class NetworkEgress
         if (operation == "browser.control" && ModelAids.On(ModelAids.SaidTab) && Text(arguments["action"]) is "close" or "switch_tab"
             && Text(arguments["tab"]) is null && _tabsTurn == _turns && _tabRefusedTurn != _turns && ListedTabNamed() is { } tab)
         {
-            _tabRefusedTurn = _turns;
-            string active = _tabs.FirstOrDefault(static t => t.Active).Title is { Length: > 0 } shown ? $", «{shown}»," : string.Empty;
+            if (remember)
+            {
+                _tabRefusedTurn = _turns;
+            }
+
+            // WIN7 (RVQ28 Q4; banco WIN7 TB1, TB1s): the active tab, which the person did not name, without its title
+            // (its page sets it).
             string without = Text(arguments["action"]) == "close"
-                ? $"without tab this closes the active tab{active} which the person did not name"
+                ? "without tab this closes the active tab, which the person did not name"
                 : "without tab this goes to no tab";
             return ("tab_not_said", $"nothing ran: {without}; they named the tab «{tab}»: call it again with tab \"{tab}\", or "
                 + "exactly as before if they meant the active one");
@@ -235,7 +374,11 @@ internal sealed class NetworkEgress
         if (operation is "baxy.exit" or "baxy.settings.set" or "baxy.update" && ModelAids.On(ModelAids.OwnNamedWindow)
             && named is not null && _exitRefusedTurn != _turns && SaidNow(named()) is { Count: > 0 } openNamed)
         {
-            _exitRefusedTurn = _turns;
+            if (remember)
+            {
+                _exitRefusedTurn = _turns;
+            }
+
             bool exit = operation == "baxy.exit";
             return ("own_names_window", (exit ? "nothing ran and BAXY stays open" : "nothing ran and BAXY did not change")
                 + ": the person's words name "
@@ -252,7 +395,7 @@ internal sealed class NetworkEgress
 
         if (named is not null && ModelAids.On(ModelAids.NamedWindowApp) && ApplicationUnsaid(operation, arguments) is { } app
             && named() is { Count: > 0 } windows && !windows.OfType<JsonObject>().Any(window => Holds(window, app))
-            && _applicationsRefused.Add(string.Join('\n', _turns, operation, Joined(app))))
+            && First(_applicationsRefused, string.Join('\n', _turns, operation, Joined(app))))
         {
             return ("application_not_said", ReachingFirst(windows)
                 + $"; this call ran nothing: the person did not name {app} now nor just before");
@@ -264,12 +407,39 @@ internal sealed class NetworkEgress
         // call again runs.
         if (named is not null && ModelAids.On(ModelAids.NamedWindowApp) && NewFileName(operation, arguments) is { } made
             && named() is { Count: > 0 } open && open.OfType<JsonObject>().Any(window => NamedAfter(made, window))
-            && _applicationsRefused.Add(string.Join('\n', _turns, operation, Joined(made))))
+            && First(_applicationsRefused, string.Join('\n', _turns, operation, Joined(made))))
         {
             return ("new_file_named_after_window", ReachingFirst(open) + "; this call ran nothing: it would make a new file, "
                 + $"«{made}», and leave them as they are. If the person asked for a new file, call it again exactly as before");
         }
 
+        // Once for those words: the same call again is weighed by Holds (PROC1), which waits for the person's «sí».
+        if (UnsaidQuery(operation, arguments) is not { } unsaid || !First(_queriesRefused, unsaid.Key))
+        {
+            return null;
+        }
+
+        string query = unsaid.Query;
+
+        // Encargo 119 (F12): told only to use their words, the model gave the name back and asked which song (name kept 35/40,
+        // searched 5/40; base 4/40, the altered name searched in the rest); with what they said written in the call, 20/35.
+        if (operation == "media.play.exact" && SaidAlike(query) is { } alike)
+        {
+            return (QueryNotSaid, $"{WireNames.Call("media.play.query", new() { ["provider"] = Text(arguments["provider"]), ["query"] = alike })} "
+                + "searches Spotify for what the person said (an artist, a style or a song) and plays its first result; this "
+                + $"call ran nothing: they did not say «{query}»");
+        }
+
+        return (QueryNotSaid, "nothing ran: this search has none of the person's words nor of what this session's "
+            + "results and memory gave; call it again with their words, names exactly as they said them, even ones you do "
+            + "not know; if they asked it in these words, call it again exactly as before");
+    }
+
+    // A call that goes out with a query (web.search only by the sources that search its text) whose words share none of
+    // the person's in this session nor of what its results and memory gave: its text, and the key it went back by
+    // (query_not_said, Unsaid) and is held by when made again (Holds). Null: it carries their words, or no query goes out.
+    private (string Query, string Key)? UnsaidQuery(string operation, JsonObject arguments)
+    {
         // web.search's currency and places sources search their typed fields, not the query's text.
         if (!ModelAids.On(ModelAids.SaidQuery) || !NativeTurnLoop.Has(operation, arguments, OperationEffects.Network)
             // Encargo 119 (F12): media.play.exact's title goes out to Spotify's search as a query does, and a name the model
@@ -289,26 +459,14 @@ internal sealed class NetworkEgress
         string[] acronyms = [.. Regex.Split(query, @"[^\p{L}\p{M}\p{Nd}]+")
             .Where(static word => word.Length is 2 or 3 && word.All(char.IsUpper))
             .Select(Folded)];
-        if (words.Length == 0 || words.Any(word => _words.Concat(_given).Any(said => SameWord(
+        // RET3 (RVT13): what the model's own question offered is not weighed here. A search is free text, and no typed
+        // fact tells which part of a question was an option the person saw; any word of it counted made the guard empty
+        // (a «canción» of the question let a rewritten name go, a name the model read in a mail and wrote went out).
+        return words.Length == 0 || words.Any(word => _words.Concat(_given).Any(said => SameWord(
                 SaidFolders.Sounded(word).Trim(), SaidFolders.Sounded(said).Trim())))
             || acronyms.Any(acronym => _words.Contains(acronym) || _given.Contains(acronym))
-            || !_queriesRefused.Add(operation + "\n" + string.Join(' ', words)))
-        {
-            return null;
-        }
-
-        // Encargo 119 (F12): told only to use their words, the model gave the name back and asked which song (name kept 35/40,
-        // searched 5/40; base 4/40, the altered name searched in the rest); with what they said written in the call, 20/35.
-        if (operation == "media.play.exact" && SaidAlike(query) is { } alike)
-        {
-            return ("query_not_said", $"{WireNames.Call("media.play.query", new() { ["provider"] = Text(arguments["provider"]), ["query"] = alike })} "
-                + "searches Spotify for what the person said (an artist, a style or a song) and plays its first result; this "
-                + $"call ran nothing: they did not say «{query}»");
-        }
-
-        return ("query_not_said", "nothing ran: this search has none of the person's words nor of what this session's "
-            + "results and memory gave; call it again with their words, names exactly as they said them, even ones you do "
-            + "not know; if they asked it in these words, call it again exactly as before");
+                ? null
+                : (query, operation + "\n" + string.Join(' ', words));
     }
 
     /// <summary>
@@ -436,8 +594,53 @@ internal sealed class NetworkEgress
         }
     }
 
-    /// <summary>The model asked the person something, and the turn ends waiting for their answer.</summary>
-    internal void Asked() => _asked = _turns;
+    /// <summary>The model asked the person something (<paramref name="question"/>, as published), and the turn ends waiting
+    /// for their answer.</summary>
+    internal void Asked(string? question = null)
+    {
+        _asked = _turns;
+        _shownChannels.Clear();
+        if (string.IsNullOrWhiteSpace(question))
+        {
+            return;
+        }
+
+        string[] words = Regex.Split(Folded(question), @"[^\p{L}\p{Nd}]+");
+        foreach (string channel in Channels.Value)
+        {
+            if (words.Contains(channel, StringComparer.Ordinal) || ApplicationAliases.Names(question, channel))
+            {
+                _shownChannels.Add(channel);
+            }
+        }
+    }
+
+    // The values the catalog's message operations take for «channel», folded: the closed set a question can show.
+    private static readonly Lazy<string[]> Channels = new(static () =>
+    [
+        .. new[] { "message.draft", "message.send", "message.send.test" }
+            .SelectMany(static operation => ProductCatalog.TryGet(operation, out ProductOperationDescriptor? descriptor)
+                && descriptor is not null
+                    ? descriptor.ArgumentsSchema.Properties.Where(static property => property.Name == "channel")
+                        .SelectMany(static property => property.AllowedValues)
+                    : [])
+            .Select(Folded)
+            .Distinct(StringComparer.Ordinal),
+    ]);
+
+    // RET3: in the turn right after the model's question only; two or more channels shown (one is a yes-or-no question,
+    // whose «no» is not weighed); this one among them; and the person's answer names none of them (when it names one,
+    // their words say which, and a channel they did not name stays unsaid). RET5 (RVL2 A3): none of the catalog's
+    // channels either: «¿WhatsApp o Discord?» → «por correo» names one they were not shown.
+    private bool ChosenAmongShown(string channel) => _asked == _turns - 1 && _shownChannels.Count >= 2
+        && _shownChannels.Contains(Folded(channel))
+        && !Channels.Value.Any(named => Joined(_latest).Contains(Joined(named), StringComparison.Ordinal)
+            || ApplicationAliases.Names(_latest, named));
+
+    // RVL9 A1, A2: the one channel the model's question showed, and an answer that names no catalog channel.
+    private bool OnlyShown(string channel) => _shownChannels.Count == 1 && _shownChannels.Contains(Folded(channel))
+        && !Channels.Value.Any(named => Joined(_latest).Contains(Joined(named), StringComparison.Ordinal)
+            || ApplicationAliases.Names(_latest, named));
 
     /// <summary>A call's result as the model reads it: its addresses, and the words a search may take.</summary>
     internal void Observed(string operation, string observation)
@@ -455,6 +658,16 @@ internal sealed class NetworkEgress
         catch (JsonException)
         {
             return;
+        }
+
+        if (operation.StartsWith("media.play.", StringComparison.Ordinal))
+        {
+            _playFailedTurn = Text(facts?["status"]) switch
+            {
+                "failed" => _turns,
+                "completed" => -1,
+                _ => _playFailedTurn,
+            };
         }
 
         Walk(facts, operation is "memory.recall" or "memory.list");
@@ -514,9 +727,10 @@ internal sealed class NetworkEgress
         _queriesRefused.Clear();
         _channelsRefused.Clear();
         _given.Clear();
+        _shownChannels.Clear();
         _pageLinks = [];
         _tabs = [];
-        _tabsTurn = _tabRefusedTurn = _exitRefusedTurn = -1;
+        _tabsTurn = _tabRefusedTurn = _exitRefusedTurn = _playFailedTurn = -1;
         _latest = _previous = _latestWritten = string.Empty;
     }
 
@@ -980,11 +1194,14 @@ internal sealed class NetworkEgress
             + $"{click} and {WireNames.Of("input.text.type")} with the index of its field {write}";
     }
 
-    // What of an open window the person's words name: the rows of its lists they name, or its title.
+    // What of an open window the person's words name: the rows of its lists they name, or the window. WIN7 (RVQ28 Q4;
+    // banco WIN7 CH1, CH1s): the window by its program and by the field that holds it (namedWindows), never by its title.
     private static string NamedBy(JsonObject window)
     {
         string[] rows = [.. (window["rows"] as JsonArray ?? []).Select(static row => "«" + (string?)row + "»")];
-        string title = $"the open window «{(string?)window["title"]}»";
+        string title = (string?)window["process"] is { Length: > 0 } program
+            ? $"the open window of {program} (in namedWindows)"
+            : "an open window (in namedWindows)";
         return rows.Length switch
         {
             0 => title,
@@ -1002,9 +1219,10 @@ internal sealed class NetworkEgress
         string calls = string.Join(" or ", windows.Select(static window => WireNames.Of("input.visible.controls") + " "
             + new JsonObject { ["application"] = (string?)window["process"] ?? (string?)window["title"] }
                 .ToJsonString(SaidFolders.AsWritten) + RowsOf(window) + TabsOf(window)));
-        string titles = string.Join(", ", windows.Select(static window => "«" + (string?)window["title"] + "»"));
-        return $"{calls} reads the open {(windows.Length == 1 ? "window" : "windows")} their words name ({titles}), and "
-            + $"{WireNames.Of("input.visible.click")} acts on what it shows";
+        // WIN7 (RVQ28 Q4; banco WIN7 P5, P5s): the windows by the field that holds them (namedWindows), never by their
+        // titles, which a page or a document sets.
+        return $"{calls} reads the open {(windows.Length == 1 ? "window" : "windows")} their words name (in namedWindows), "
+            + $"and {WireNames.Of("input.visible.click")} acts on what it shows";
     }
 
     // The link of the page read now or just before that bears this title, as the page shows it («… (edición larga)»).
@@ -1142,6 +1360,59 @@ internal sealed class NetworkEgress
 
     private static string[] Words(string text) =>
         [.. Regex.Split(text, @"[^\p{L}\p{Nd}]+").Where(static word => word.Length > 0)];
+
+    /// <summary>
+    /// RVL3 A-1 (I165): an opening that launches a game by its store (app_open, the tool the model calls most) is weighed
+    /// as the game launch it is, and a title is the person's only when its words came one after another, in that order,
+    /// in what they said this turn or just before; their words anywhere in the session («abre el portal del banco» an hour
+    /// earlier for a game called «Portal») name no game. A form compared, as game.launch's own hold. RVL16 A4 (I167): a
+    /// game that comes with no title (or a blank one) was not said either: it fails closed.
+    /// </summary>
+    internal string? HoldsStoreGame(JsonObject game) =>
+        Text(game["title"]) is not { } title ? "game_title_not_said"
+        : !SaidInARow(title) ? GameCause(title)
+        : Holds("game.launch", game);
+
+    /// <summary>
+    /// APPB2: why a game's title is not the person's. APPB8 (VIVOPC2 fila 16: three words said of a seven-word title, and
+    /// in APPB2M a piece that is not its start or a start said two messages before, all read «un juego que no nombraste»):
+    /// some word of it of four letters or more is one they said in this session, anywhere in the title
+    /// (game_title_partly_said, as «Nova» for «Nova Eterna»: the model still asks whether it is that one), or none is
+    /// (game_title_not_said). A form compared: the words said with the title's words. APPB8C (RVAPPB8 C1): the word may
+    /// have been said for something else, and the whole title may have been said earlier: what the model and the card are
+    /// told is only the comparison.
+    /// </summary>
+    internal string GameCause(string title) =>
+        Words(Folded(title)).Any(word => word.Length >= 4 && _words.Contains(word)) ? GameTitlePartlySaid : "game_title_not_said";
+
+    // The words came one after another in what the person said this turn or just before.
+    private bool SaidWords(string[] wanted)
+    {
+        foreach (string text in (string[])[_latest, _previous])
+        {
+            string[] said = Words(Folded(text));
+            for (int first = 0; first + wanted.Length <= said.Length; first++)
+            {
+                if (said.AsSpan(first, wanted.Length).SequenceEqual(wanted))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private bool SaidInARow(string title)
+    {
+        string[] wanted = Words(Folded(title));
+        return wanted.Length > 0 && SaidWords(wanted);
+    }
+
+    // The store's name, or one of its abbreviations, is in the person's words now or just before (as WithLinkOfPage weighs it).
+    private bool StoreSaid(string store) =>
+        Joined(_previous + " " + _latest).Contains(Joined(store), StringComparison.Ordinal)
+        || ApplicationAliases.Names(_previous + " " + _latest, store);
 
     // Every word of the name is one the person said in this session («doom eternal» in «pon Doom Eternal»).
     private bool Said(string name)

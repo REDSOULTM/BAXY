@@ -655,9 +655,38 @@ internal sealed partial class SteamLocalAdapter : IExternalOperationAdapter
                 : cacheRead ? "not_in_local_library_cache" : "library_cache_unavailable");
             writer.WriteString("authority", installed
                 ? "epic_launcher_local_manifest" : "epic_launcher_catalog_cache");
+            if (StoreSearchNotDone("epic", title) is { } next)
+                writer.WriteString("next", next);
             writer.WriteEndObject();
         });
         return ExternalJson.Success(operation, result, effectObserved: false);
+    }
+
+    // NTN2 (Notion H-051, H-053: a request to search for a game in another store → this check 9 of 10 on the 1.5.6,
+    // then «no lo tienes»; nothing searched). game.store.search and game.store.page open only the store of the
+    // launcher with a game catalog; another store is searched, and a game's page in it opened, by app.open with its
+    // launcher's places (app_places.v1.json, «store» and «places»). The check says what it did and the call that would
+    // do the rest, as the data declare it, the title as it was said; the person's words are the model's to read. Null
+    // when no launcher of the store declares a search.
+    internal static string? StoreSearchNotDone(string store, string title)
+    {
+        string? launcher = ApplicationPlaces.ApplicationOfStore(store);
+        if (launcher is null || !ApplicationPlaces.PlacesOf(launcher).Any(static place => place.Place == "results"))
+            return null;
+        // RVL18 L2: the call offered must be one the catalog accepts (placeValue 128 bytes, no control characters, as the
+        // place's own slot takes it); a title that does not fit gets no call rather than one the schema rejects.
+        if (ApplicationPlaces.Address(launcher, "results", title) is null)
+            return null;
+        string search = WireNames.Call("app.open", new System.Text.Json.Nodes.JsonObject
+        {
+            ["appId"] = launcher, ["place"] = "results", ["placeValue"] = title, ["foreground"] = true, ["forControl"] = true,
+        });
+        string page = ApplicationPlaces.PlacesOf(launcher).Any(static place => place.Place == "game")
+            ? ", and the same call with \"place\":\"game\" opens the game's page there"
+            : string.Empty;
+        return $"This only read the library on this PC. If the person asked to search for this game in {store}'s store or "
+            + $"to see its page there, that is not done: {search} is the call that searches {store}'s store, in its own "
+            + $"launcher{page}";
     }
 
     // Renew al máximo (B-APP-5): a store search that got no answer is SearchFailed, never a title no game bears.
@@ -1362,7 +1391,20 @@ internal sealed partial class SteamLocalAdapter : IExternalOperationAdapter
                 await _delay(ObservationInterval, cancellationToken).ConfigureAwait(false);
             }
         }
-        return ExternalJson.Failure(operation, "steam_launch_process_not_verified", effectObserved: true);
+        // APPB2 (VIVOPC1 fila 16, corrida 1: tras el «sí» el juego abrió en 10 s, este recibo sólo dijo el código, el modelo
+        // volvió a llamar y salió una segunda tarjeta igual): the wait ended without reading the game's process; the launch
+        // was sent. The receipt says what is known and what a second call does, never that it failed to start.
+        return ExternalJson.Failure(operation, "steam_launch_process_not_verified", effectObserved: true) with
+        {
+            Result = ExternalJson.Create(writer =>
+            {
+                writer.WriteStartObject(); writer.WriteNumber("version", 1);
+                writer.WriteString("appId", appId); writer.WriteString("name", game.Name);
+                writer.WriteString("next", "the launch was sent and the game's process was not read within the wait: it is not known "
+                    + "whether the game started; tell the person that, and do not call this again unless they ask");
+                writer.WriteEndObject();
+            }),
+        };
         }
         finally
         {

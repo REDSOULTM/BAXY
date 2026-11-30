@@ -8,6 +8,28 @@ namespace Baxy.Providers.Windows.Windows;
 
 public sealed class WindowsWindowControlProvider : IWindowControlProvider
 {
+    /// <summary>
+    /// GUA6/GUA7: the buttons the dialog a close stopped at shows now (that very window, still shown by that process);
+    /// null when it is gone. The App asks it at the start of each turn before telling the mind the dialog waits.
+    /// </summary>
+    public static IReadOnlyList<string>? WaitingDialogButtons(int processId, long dialog) =>
+        Win32WindowControlPlatform.WaitingDialogButtons(processId, (nint)dialog);
+
+    private Func<nint, CancellationToken, ValueTask<IReadOnlyList<string>>>? _dialogButtonsAsync;
+
+    /// <summary>GUA6: how a dialog's buttons are read when they are no windows of their own (UI Automation).</summary>
+    public void ReadDialogButtonsWith(Func<nint, CancellationToken, ValueTask<IReadOnlyList<string>>> read) =>
+        _dialogButtonsAsync = read ?? throw new ArgumentNullException(nameof(read));
+
+    private Func<nint, CancellationToken, ValueTask<IReadOnlyList<InnerDialog>?>>? _innerDialogsAsync;
+
+    /// <summary>
+    /// APPC2: how the modal dialogs a window draws inside itself (no window of their own) are read (UI Automation); null
+    /// from it when the window could not be read. Without it a close sees only dialogs that are windows, as before.
+    /// </summary>
+    public void ReadInnerDialogsWith(Func<nint, CancellationToken, ValueTask<IReadOnlyList<InnerDialog>?>> read) =>
+        _innerDialogsAsync = read ?? throw new ArgumentNullException(nameof(read));
+
     private static readonly TimeSpan HandleLifetime = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan VerificationDelay = TimeSpan.FromMilliseconds(100);
     private const int MaximumHandles = 512;
@@ -349,6 +371,10 @@ public sealed class WindowsWindowControlProvider : IWindowControlProvider
         }
 
         cancellationToken.ThrowIfCancellationRequested();
+        // WIN4: the window brought to the front (or already there) is the one the conversation works with (a text or a
+        // key with no window goes only there, ConversationWindow).
+        if (action == WindowControlAction.Focus)
+            External.ConversationWindow.Shared.Note(before.Identity.Handle);
         // Ronda final: a window already minimized, maximized, restored or in front is the state reached (changed:false),
         // never an action this call made.
         if (action is WindowControlAction.Minimize or WindowControlAction.Maximize or WindowControlAction.Restore
@@ -1253,6 +1279,31 @@ public sealed class WindowsWindowControlProvider : IWindowControlProvider
         // v3 r22 uso real: the dialogs the window already owned before the close; a new one after it is the
         // application asking something of its own (whether to save), which BAXY never answers.
         IReadOnlySet<nint> dialogsBefore = OwnedDialogs(identity!);
+        // APPC3 (RVA1 A2-4): a window kept for the dialog it drew inside itself when BAXY closed it before, and that still
+        // shows one, is asked nothing again: another close (WM_CLOSE, and the system-menu close after it) would only
+        // dismiss the application's question. Its dialog, as it reads now, is told again. Read with none, it is forgotten.
+        // APPC4 (RVA1 N1): the modal dialogs it draws inside itself before the close, read once (7-14 ms at four levels with
+        // none): one there after the close that was not there before is the application asking (close_prompted); one that
+        // was already there is not, and is said as what it is (window_dialog_open). Not read: nothing is known of them.
+        IReadOnlyList<InnerDialog>? innerBefore = await InnerDialogsAsync(identity!, cancellationToken).ConfigureAwait(false);
+        if (External.AskedOnCloseDialogs.InsideDialog(identity!.Handle) is { } kept)
+        {
+            // FIX167 (RVL34 A2): the close's question only while the dialog it shows is the one kept (its id). Another modal
+            // (the person answered it herself and opened one of her own) is said as what it is; the window stays kept, so a
+            // click into it still waits for the yes.
+            if (innerBefore is { Count: > 0 })
+            {
+                // FIX167B (RVQ1 R1): kept for a dialog read only after an earlier close (never proven to be that close's
+                // question): the same dialog is said as what it is, as it was there before this close.
+                InnerDialog? same = innerBefore.FirstOrDefault(dialog => string.Equals(dialog.Id, kept, StringComparison.Ordinal));
+                return same is not null && !External.AskedOnCloseDialogs.InsideIsUnproven(identity!.Handle)
+                    ? PromptedInside(identity!, title, same)
+                    : DialogOpen(identity!, title, same ?? innerBefore[0], readBefore: true);
+            }
+
+            if (innerBefore is not null)
+                External.AskedOnCloseDialogs.Forget(identity!.Handle);
+        }
 
         bool primaryAccepted;
         try
@@ -1279,9 +1330,21 @@ public sealed class WindowsWindowControlProvider : IWindowControlProvider
             return Ended(identity!, title, OutcomeOf(primaryFate));
         }
 
-        if (primaryAccepted && AskedOnClose(identity!, dialogsBefore))
+        if (primaryAccepted && AskedOnClose(identity!, dialogsBefore) is { } primaryDialog)
         {
-            return Prompted(identity!);
+            return await PromptedAsync(identity!, title, primaryDialog, cancellationToken).ConfigureAwait(false);
+        }
+
+        // APPC2 (VIVO8/APPC1 en el PC, Paint de la Tienda): an application may ask its question («¿Quieres guardar tu
+        // trabajo?») in a dialog it draws inside its own window, with no window of its own, which AskedOnClose cannot see;
+        // the system-menu close below then dismissed it (measured 1 of 1) and the close ended verification_failed. APPC3
+        // (RVA1 A2-4): the close was taken, the window is still there and draws a modal dialog with buttons inside itself:
+        // nothing more is sent. APPC4 (RVA1 N1): one that was not there before the close is told as a dialog that is a
+        // window is (close_prompted); one it already showed is said as what it is (window_dialog_open).
+        if (primaryAccepted && await DrawnAfterCloseAsync(identity!, title, innerBefore, cancellationToken).ConfigureAwait(false)
+                is { } drawn)
+        {
+            return drawn;
         }
 
         // Some system-hosted and UIAccess windows deliberately ignore or reject
@@ -1314,9 +1377,16 @@ public sealed class WindowsWindowControlProvider : IWindowControlProvider
             return Ended(identity!, title, OutcomeOf(fallbackFate));
         }
 
-        if (fallbackAccepted && AskedOnClose(identity!, dialogsBefore))
+        if (fallbackAccepted && AskedOnClose(identity!, dialogsBefore) is { } fallbackDialog)
         {
-            return Prompted(identity!);
+            return await PromptedAsync(identity!, title, fallbackDialog, cancellationToken).ConfigureAwait(false);
+        }
+
+        // APPC3 (RVA1 A2-4): a drawn dialog that came only after the first read is told too, not left behind a failure.
+        if (fallbackAccepted && await DrawnAfterCloseAsync(identity!, title, innerBefore, cancellationToken).ConfigureAwait(false)
+                is { } later)
+        {
+            return later;
         }
 
         // Round A: a close Windows took (WM_CLOSE or the system-menu close) and a window still there: the application
@@ -1350,8 +1420,54 @@ public sealed class WindowsWindowControlProvider : IWindowControlProvider
     private static string OutcomeOf(WindowFate fate) =>
         fate == WindowFate.Hidden ? WindowCloseOutcomes.Hidden : WindowCloseOutcomes.Closed;
 
-    private static WindowCloseResult Prompted(WindowIdentity identity) =>
-        new(false, true, identity.ProcessId, WindowControlErrorCodes.ClosePrompted, ClosePrompted: true);
+    // GUA6/GUA7: the window that asked (its title, read before the close), the dialog (its handle, title and buttons,
+    // read now) and the dialog kept as one BAXY's close provoked (AskedOnCloseDialogs: the kernel's yes guards a discard
+    // in it). Nothing is pressed; nothing is read beyond the dialog itself.
+    private async ValueTask<WindowCloseResult> PromptedAsync(
+        WindowIdentity identity, string? title, nint dialog, CancellationToken cancellationToken)
+    {
+        External.AskedOnCloseDialogs.Add(dialog, identity.ProcessId);
+        IReadOnlyList<string> buttons;
+        string? dialogTitle;
+        string? cancel = null;
+        string? byDefault = null;
+        try
+        {
+            buttons = _platform.DialogButtons(dialog);
+            dialogTitle = _platform.DialogTitle(dialog);
+            // GUAR2: only where the buttons are windows of their own is there an id to read (not for UI Automation's below).
+            cancel = buttons.Count > 0 ? _platform.DialogCancel(dialog, buttons) : null;
+            // SEG11 (b'): and a style that marks the one Enter presses, likewise.
+            byDefault = buttons.Count > 0 ? _platform.DialogDefault(dialog, buttons) : null;
+        }
+        catch (Exception exception) when (exception is Win32Exception or InvalidOperationException)
+        {
+            buttons = [];
+            dialogTitle = null;
+            cancel = null;
+            byDefault = null;
+        }
+
+        // A dialog whose buttons are no windows of their own (a task dialog, one the application draws) is read by UI
+        // Automation, as a look reads it; what it cannot read stays unsaid.
+        if (buttons.Count == 0 && _dialogButtonsAsync is { } readByAutomation)
+        {
+            try
+            {
+                buttons = await readByAutomation(dialog, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or System.Text.Json.JsonException
+                                                  or IOException or TimeoutException)
+            {
+                buttons = [];
+            }
+        }
+
+        return new(false, true, identity.ProcessId, WindowControlErrorCodes.ClosePrompted, ClosePrompted: true,
+            Title: string.IsNullOrWhiteSpace(title) ? null : title,
+            DialogButtons: buttons, DialogTitle: string.IsNullOrWhiteSpace(dialogTitle) ? null : dialogTitle, Dialog: dialog,
+            DialogCancel: cancel, DialogDefault: byDefault);
+    }
 
     private HashSet<nint> OwnedDialogs(WindowIdentity identity)
     {
@@ -1365,8 +1481,9 @@ public sealed class WindowsWindowControlProvider : IWindowControlProvider
         }
     }
 
-    // The window is still there (the close was not verified) and now owns a visible dialog it did not own before.
-    private bool AskedOnClose(WindowIdentity identity, IReadOnlySet<nint> before)
+    // The window is still there (the close was not verified) and now owns a visible dialog it did not own before: that
+    // dialog, or null.
+    private nint? AskedOnClose(WindowIdentity identity, IReadOnlySet<nint> before)
     {
         try
         {
@@ -1374,10 +1491,78 @@ public sealed class WindowsWindowControlProvider : IWindowControlProvider
         }
         catch (Exception exception) when (exception is Win32Exception or InvalidOperationException)
         {
-            return false;
+            return null;
         }
 
-        return OwnedDialogs(identity).Any(dialog => !before.Contains(dialog));
+        foreach (nint dialog in OwnedDialogs(identity))
+        {
+            if (!before.Contains(dialog))
+                return dialog;
+        }
+
+        return null;
+    }
+
+    // APPC2: the modal dialogs the window draws inside itself now, or null when they cannot be read (no reader, the
+    // window gone, the worker failed or over its second): then nothing is known of them and the close goes on as before.
+    private async ValueTask<IReadOnlyList<InnerDialog>?> InnerDialogsAsync(
+        WindowIdentity identity, CancellationToken cancellationToken)
+    {
+        if (_innerDialogsAsync is not { } read)
+            return null;
+        try
+        {
+            _ = _platform.Observe(identity);
+            return await read(identity.Handle, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is WindowIdentityChangedException or Win32Exception
+                                              or InvalidOperationException or TimeoutException or IOException)
+        {
+            return null;
+        }
+    }
+
+    // APPC4 (RVA1 N1): what the modal dialogs the window draws inside itself after the close say, or null (none, or not
+    // read: the close goes on as before). One that was not there before the close (another UI Automation runtime id) is the
+    // application asking: close_prompted. Only ones it already showed before (or before could not be read): the window did
+    // not close and shows a dialog of its own (window_dialog_open), never told as the close's question, nothing more sent.
+    private async ValueTask<WindowCloseResult?> DrawnAfterCloseAsync(
+        WindowIdentity identity, string? title, IReadOnlyList<InnerDialog>? before, CancellationToken cancellationToken)
+    {
+        if (await InnerDialogsAsync(identity, cancellationToken).ConfigureAwait(false) is not { Count: > 0 } after)
+            return null;
+        if (before is not null
+            && after.FirstOrDefault(dialog => !before.Any(earlier => string.Equals(earlier.Id, dialog.Id, StringComparison.Ordinal)))
+                is { } asked)
+        {
+            return PromptedInside(identity, title, asked);
+        }
+
+        // FIX167B (RVQ1 R1, RVL34 C2 option 1): what was there before could not be read: this dialog may be the
+        // application's own question to save, so the window is kept for it (a click or a key into it waits for the
+        // person's yes), without telling it as the close's question.
+        if (before is null)
+            External.AskedOnCloseDialogs.AddInsideUnproven(identity.Handle, identity.ProcessId, after[0].Id);
+        return DialogOpen(identity, title, after[0], readBefore: before is not null);
+    }
+
+    // APPC4: a dialog drawn inside the window that is not the close's question, said as what it is.
+    private static WindowCloseResult DialogOpen(WindowIdentity identity, string? title, InnerDialog open, bool readBefore) =>
+        new(false, true, identity.ProcessId, WindowControlErrorCodes.WindowDialogOpen,
+            Title: string.IsNullOrWhiteSpace(title) ? null : title,
+            DialogButtons: open.Buttons, DialogTitle: string.IsNullOrWhiteSpace(open.Title) ? null : open.Title,
+            DialogOpenBefore: readBefore);
+
+    // APPC2: told as PromptedAsync tells a dialog that is a window: the window that asked, the dialog's title and buttons
+    // as read, its Cancel when the worker named one. Its handle is the window's own (the dialog has none), kept as one
+    // BAXY's close provoked (AskedOnCloseDialogs): a click into that window waits for the person's yes while it is kept.
+    private static WindowCloseResult PromptedInside(WindowIdentity identity, string? title, InnerDialog dialog)
+    {
+        External.AskedOnCloseDialogs.AddInside(identity.Handle, identity.ProcessId, dialog.Id);
+        return new(false, true, identity.ProcessId, WindowControlErrorCodes.ClosePrompted, ClosePrompted: true,
+            Title: string.IsNullOrWhiteSpace(title) ? null : title,
+            DialogButtons: dialog.Buttons, DialogTitle: string.IsNullOrWhiteSpace(dialog.Title) ? null : dialog.Title,
+            Dialog: identity.Handle, DialogCancel: dialog.Cancel, DialogDefault: dialog.Focused);
     }
 
     // What became of the window within the attempts: gone, hidden, or still there (Present).
@@ -1797,6 +1982,15 @@ internal interface IWindowControlPlatform
     ValueTask DelayAsync(TimeSpan delay, CancellationToken cancellationToken);
     // v3 r22 uso real: the visible top-level windows of the same process that the window owns (its dialogs).
     IReadOnlyList<nint> OwnedDialogs(WindowIdentity identity) => [];
+    // GUA6: the buttons a dialog shows (their text, in order, without access-key marks), read from its own child
+    // windows; empty when it has none that say (a dialog drawn by the application itself).
+    IReadOnlyList<string> DialogButtons(nint dialog) => [];
+    // GUAR2: which of those buttons is the dialog's Cancel by Windows' own contract (control id IDCANCEL), or null.
+    string? DialogCancel(nint dialog, IReadOnlyList<string> buttons) => null;
+    // SEG11 (b'): which of those buttons Enter presses by Windows' own contract (the default push button style), or null.
+    string? DialogDefault(nint dialog, IReadOnlyList<string> buttons) => null;
+    // GUA6: a dialog's own title, or null.
+    string? DialogTitle(nint dialog) => null;
     // v3 r22 revisión: whether the window's application is capturing the microphone now (MicrophoneInUse).
     bool CapturesMicrophone(WindowIdentity identity) => false;
     // PC-F8 cierre: whether the window is a console or a terminal (its window class); a platform that cannot tell
@@ -1874,6 +2068,18 @@ internal sealed partial class Win32WindowControlPlatform : IWindowControlPlatfor
         return Observe(identity);
     }
 
+    /// <summary>
+    /// A title is the one asked when it is that title, folded (case, accents, whitespace), or, WIN2 (P4), the name of the
+    /// document it shows without its file's extension («vivo25-chat» for «vivo25-chat.txt»). WIN3 (RVQ16 A1): never for a
+    /// window of a protected process (a console, a terminal, an editor, BAXY's own, a system tool): window.close, focus and
+    /// move are not judged by ActRefused, so a name looser than its whole title must not reach it («administrator» is not
+    /// the console whose title is «Administrator: …»); the whole title, folded, is what it always was.
+    /// </summary>
+    internal static bool TitleIsAsked(string windowTitle, string asked, string foldedAsked, string processName) =>
+        InstalledApplicationResolver.Normalize(windowTitle) == foldedAsked
+        || (!External.VisibleControlSurface.ProtectedFrom(processName, null)
+            && External.VisibleControlSurface.TitleNamesWholeDocument(windowTitle, asked));
+
     public WindowEnumeration FindVisibleWindows(string processName, int limit,
         bool byTitle = false, int offset = 0, bool allWindows = false,
         CancellationToken cancellationToken = default)
@@ -1899,7 +2105,7 @@ internal sealed partial class Win32WindowControlPlatform : IWindowControlPlatfor
             {
                 using Process process = Process.GetProcessById(checked((int)owner));
                 bool matches = allWindows || (title is not null
-                    ? title.Length > 0 && InstalledApplicationResolver.Normalize(ReadWindowTitle(handle)) == title
+                    ? title.Length > 0 && TitleIsAsked(ReadWindowTitle(handle), processName, title, process.ProcessName)
                     : string.Equals(process.ProcessName, processName, StringComparison.OrdinalIgnoreCase));
                 if (!matches || !ListedForProcess(handle, static window => GetWindow(window, OwnerWindow), ReadWindowTitle))
                     return true;
@@ -2173,6 +2379,102 @@ internal sealed partial class Win32WindowControlPlatform : IWindowControlPlatfor
         return WindowsInstalledApplicationPlatform.CountTabs(identity.Handle, TabCountBudget);
     }
 
+    public IReadOnlyList<string> DialogButtons(nint dialog) => ButtonsOf(dialog);
+
+    public string? DialogCancel(nint dialog, IReadOnlyList<string> buttons) =>
+        buttons.FirstOrDefault(button => IsCancelOf(dialog, button));
+
+    public string? DialogDefault(nint dialog, IReadOnlyList<string> buttons) =>
+        DefaultOf(dialog) is { } label && buttons.Contains(label) ? label : null;
+
+    // GUA7 (RVT1 G7): the buttons of that very dialog, read again, while it shows as a window another one owns in the
+    // process that asked; null when it does not (the App forgets the dialog then).
+    internal static IReadOnlyList<string>? WaitingDialogButtons(int processId, nint dialog)
+    {
+        if (dialog == 0 || !IsWindowVisible(dialog) || GetWindow(dialog, OwnerWindow) == nint.Zero)
+            return null;
+        _ = GetWindowThreadProcessId(dialog, out uint owner);
+        return owner == unchecked((uint)processId) ? ButtonsOf(dialog) : null;
+    }
+
+    // GUA8 (RVT1 G9): only what a person can press to answer the dialog. A «Button» child is also a check box, a radio
+    // button or a group box (its BS_ type, the style's low 4 bits); those, and a disabled button, are not its buttons.
+    // SEG14 (RVS7 A-7): one filter for every reading of them: each one's label, its control id and its type. SEG16
+    // (RVS8 A-4): one filter, not one walk: each reading walks the children again (a close's dialog: its buttons, its
+    // Cancel once per button, its default; 1+N+1 EnumChildWindows, as before).
+    private static List<(string Label, int ControlId, long Type)> PushButtonsOf(nint dialog)
+    {
+        var buttons = new List<(string Label, int ControlId, long Type)>();
+        EnumWindowsProc callback = (child, _) =>
+        {
+            long type = GetWindowLongPtr(child, StyleIndex).ToInt64() & 0xF;
+            if (IsWindowVisible(child) && IsWindowEnabled(child)
+                && string.Equals(ReadClassName(child), "Button", StringComparison.OrdinalIgnoreCase)
+                && IsPushButtonType(type)
+                && Label(ReadWindowTitle(child)) is { Length: > 0 } label)
+            {
+                buttons.Add((label, GetDlgCtrlID(child), type));
+            }
+
+            return true;
+        };
+        _ = EnumChildWindows(dialog, callback, nint.Zero);
+        GC.KeepAlive(callback);
+        return buttons;
+    }
+
+    private static List<string> ButtonsOf(nint dialog) => [.. PushButtonsOf(dialog).Select(static button => button.Label)];
+
+    // BS_PUSHBUTTON, BS_DEFPUSHBUTTON, BS_OWNERDRAW (a push button the application paints), BS_SPLITBUTTON,
+    // BS_DEFSPLITBUTTON, BS_COMMANDLINK and BS_DEFCOMMANDLINK.
+    private static bool IsPushButtonType(long type) => type is 0x0 or 0x1 or 0xB or 0xC or 0xD or 0xE or 0xF;
+
+    // SEG11 (b') (VIVS3, Paint: to «sí» the 4B proposed «No guardar», the dialog's default unsaid): the button Enter presses
+    // now, by Windows' own contract, the one push button whose type is a default one (BS_DEFPUSHBUTTON, BS_DEFSPLITBUTTON,
+    // BS_DEFCOMMANDLINK; the dialog manager moves it with the focus among push buttons): its label as a person reads it, or
+    // null when none or more than one is. Never what its words mean.
+    internal static string? DefaultOf(nint dialog)
+    {
+        if (dialog == 0)
+            return null;
+        string[] found = [.. PushButtonsOf(dialog).Where(static button => button.Type is 0x1 or 0xD or 0xF)
+            .Select(static button => button.Label)];
+        return found.Length == 1 ? found[0] : null;
+    }
+
+    // GUAR1 (fila 31): a dialog's Cancel by Windows' own contract is its push button whose control id is IDCANCEL (winuser.h):
+    // the one Escape presses and the one its own close answers with (Dialog Box Default Message Processing: WM_CLOSE posts
+    // BN_CLICKED with IDCANCEL). Whether <paramref name="label"/>, as written, is that button's label and no other button of
+    // the dialog's: compared as a person reads it (Label), never what the words mean. A dialog whose buttons are no windows of
+    // their own (a task dialog, one the application draws) tells no id, and nothing of it is this.
+    private const int CancelControlId = 2;
+
+    internal static bool IsCancelOf(nint dialog, string label)
+    {
+        string wanted = label.Trim();
+        if (dialog == 0 || wanted.Length == 0)
+            return false;
+        int cancels = 0, others = 0;
+        foreach ((string shown, int controlId, _) in PushButtonsOf(dialog))
+        {
+            if (!string.Equals(shown, wanted, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (controlId == CancelControlId)
+                cancels++;
+            else
+                others++;
+        }
+
+        return cancels == 1 && others == 0;
+    }
+
+    public string? DialogTitle(nint dialog) => ReadWindowTitle(dialog) is { Length: > 0 } title ? title : null;
+
+    // A button's text as a person reads it: «&No guardar» is «No guardar» («&&» is one «&»).
+    internal static string Label(string text) =>
+        text.Replace("&&", "\u0001", StringComparison.Ordinal).Replace("&", string.Empty, StringComparison.Ordinal)
+            .Replace("\u0001", "&", StringComparison.Ordinal).Trim();
+
     public IReadOnlyList<nint> OwnedDialogs(WindowIdentity identity)
     {
         var dialogs = new List<nint>();
@@ -2323,6 +2625,13 @@ internal sealed partial class Win32WindowControlPlatform : IWindowControlPlatfor
     [LibraryImport("user32.dll", EntryPoint = "GetWindowTextW")]
     private static unsafe partial int GetWindowText(nint window, char* text, int capacity);
 
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool EnumChildWindows(nint parent, EnumWindowsProc callback, nint lParam);
+
+    [LibraryImport("user32.dll")]
+    private static partial int GetDlgCtrlID(nint window);
+
     [StructLayout(LayoutKind.Sequential)]
     private struct NativeRect
     {
@@ -2339,6 +2648,10 @@ internal sealed partial class Win32WindowControlPlatform : IWindowControlPlatfor
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool IsWindowVisible(nint windowHandle);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool IsWindowEnabled(nint windowHandle);
 
     [LibraryImport("user32.dll")]
     private static partial nint GetForegroundWindow();

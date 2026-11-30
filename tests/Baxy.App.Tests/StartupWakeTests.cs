@@ -315,6 +315,45 @@ public sealed class StartupWakeTests
         }
     }
 
+    // EXT1 (1.5.6 installed, 2026-11-17): «echo cancellation off: No module named 'pyaudiowpatch'» on every installation,
+    // only on the mind's stderr; the owner played music and their request was not heard, and the view said nothing. The
+    // mind's voice.started says whether the stage the switch asks for did not open, and the voice state carries it.
+    [TestCase(true, true)]
+    [TestCase(false, false)]
+    [TestCase(null, false)]
+    public async Task AnEarThatHearsWithoutTheEchoCancellationItWantsSaysSo(bool? echoOff, bool said)
+    {
+        string? before = Environment.GetEnvironmentVariable(WakeOnStart);
+        Environment.SetEnvironmentVariable(WakeOnStart, "1");
+        try
+        {
+            using var fake = new FakeMind();
+            JsonObject script = VoiceStatus(pending: false);
+            var started = new JsonObject { ["type"] = "voice.started", ["mode"] = "wake" };
+            if (echoOff is { } off)
+            {
+                started["echoOff"] = off;
+            }
+
+            script["reply"]!["voice.start"] = started;
+            fake.Script(script);
+            MainWindowViewModel viewModel = await ViewModelHarness.WithMindAsync();
+            await using (viewModel)
+            await using (var view = new ChannelHarness(viewModel))
+            {
+                Assert.That(await ViewModelHarness.UntilAsync(() => viewModel.IsWakeListening, seconds: 15), Is.True);
+
+                (_, JsonObject voice) = await view.SendAsync("GET", "/voice/status");
+
+                Assert.That((bool?)voice["echo_off"], Is.EqualTo(said));
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(WakeOnStart, before);
+        }
+    }
+
     private static JsonObject VoiceStatus(bool pending) => new()
     {
         ["reply"] = new JsonObject

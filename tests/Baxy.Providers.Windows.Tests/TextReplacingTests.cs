@@ -203,6 +203,8 @@ public sealed class TextReplacingTests
             Assert.That(receipt.ErrorCode, Is.EqualTo("input_field_not_readable"));
             Assert.That(receipt.EffectMayHaveOccurred, Is.False);
             Assert.That(keyboard.Texts, Is.Empty);
+            // OFI2: what was not done, and why, instead of a bare code.
+            Assert.That(receipt.Result?.GetProperty("next").GetString(), Does.StartWith("nothing was changed: replacing"));
             Assert.That(keyboard.Chords, Is.Empty);
             Assert.That(messages.Content[Edit], Is.EqualTo("el martes"));
         });
@@ -244,6 +246,51 @@ public sealed class TextReplacingTests
             Assert.That(receipt.Verified, Is.True, receipt.ErrorCode);
             Assert.That(fields.Requests.Single(), Is.EqualTo(("4.2.7", (string?)null)), "the field is only read");
             Assert.That(messages.Content[Edit], Is.EqualTo("reunión con Pedro el miércoles"));
+        });
+    }
+
+    // OFI3 (revisión de ofi2, A4): a document its application draws itself (no edit control) sent replacing to «replace true
+    // and the field's index», and that, refused for a document, back to replacing: a loop with no way out. Neither is
+    // offered for it; what is true of it is said.
+    [Test]
+    public async Task ADocumentWithNoEditControlIsNotSentToReplaceIt()
+    {
+        var keyboard = new FakeDesktopKeyboard();
+        var fields = new FakeViewedFields(
+            """{"ok":true,"error":"","kind":"Document","className":"","nativeHwnd":0,"focused":true,"password":false,"readOnly":false,"enabled":true,"valueLength":27,"method":"","delivered":false}""");
+
+        ExternalCapabilityReceipt receipt = await Replace(keyboard, new FakeFieldMessages(),
+            """{"text":"miércoles","replacing":"martes","window":4660,"index":3}""", fields);
+
+        string next = receipt.Result?.GetProperty("next").GetString() ?? string.Empty;
+        Assert.Multiple(() =>
+        {
+            Assert.That(receipt.ErrorCode, Is.EqualTo("input_field_not_readable"));
+            Assert.That(receipt.EffectMayHaveOccurred, Is.False);
+            Assert.That(keyboard.Texts, Is.Empty);
+            Assert.That(next, Does.StartWith("nothing was changed: this is a document with no edit control"));
+            Assert.That(next, Does.Not.Contain("replace true and the field's index"));
+        });
+    }
+
+    // OFI3 (A5): with no way to read fields at all (no message channel), nothing is said of the field: none was looked at.
+    [Test]
+    public async Task WithNoFieldReadTheRefusalSaysNothingOfTheField()
+    {
+        var keyboard = new FakeDesktopKeyboard { Front = new DesktopForeground(4660, 4242, "Documento") };
+        var adapter = new WindowsDesktopInteractionAdapter(
+            new NoProcessRunner(), "folder.ps1", "file.ps1", "select.ps1", "keys.ps1", keyboard);
+
+        ExternalCapabilityReceipt receipt = await adapter.InvokeAsync(
+            "input.text.type", Json("""{"text":"miércoles","replacing":"martes"}"""), CancellationToken.None);
+
+        string next = receipt.Result?.GetProperty("next").GetString() ?? string.Empty;
+        Assert.Multiple(() =>
+        {
+            Assert.That(receipt.ErrorCode, Is.EqualTo("input_field_not_readable"));
+            Assert.That(keyboard.Texts, Is.Empty);
+            Assert.That(next, Does.StartWith("nothing was changed: no field's text could be read here"));
+            Assert.That(next, Does.Not.Contain("draws its own fields"));
         });
     }
 

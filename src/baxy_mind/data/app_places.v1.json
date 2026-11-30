@@ -78,7 +78,7 @@
    }
   },
   "Epic Games Launcher": {
-   "_about": "Uso real 2026-10-20 («en Epic Games ve a la tienda de Fortnite»: siete clics sin ventana). El lanzador no expone nada al árbol de accesibilidad (0 elementos con nombre), así que dentro de él sólo llegan sus direcciones propias. Medido en el PC el 2026-10-20 con el lanzamiento del shell y una captura de su ventana: com.epicgames.launcher://store abre la portada de la Tienda y …/store/browse?q=rocket%20league la búsqueda de la tienda con ese filtro (Fortnite: …/store/p/fortnite llega a su página). …://library no cambia de página: no es un lugar. «game»: la página de un juego por su nombre escrito como dirección (…/store/p/fortnite, medido; …/store/p/rocket-league), el hueco {slug}.",
+   "_about": "Uso real 2026-10-20 (ir a la página de un juego en la tienda de Epic: siete clics sin ventana). El lanzador no expone nada al árbol de accesibilidad (0 elementos con nombre), así que dentro de él sólo llegan sus direcciones propias. Medido en el PC el 2026-10-20 con el lanzamiento del shell y una captura de su ventana: com.epicgames.launcher://store abre la portada de la Tienda y …/store/browse?q=rocket%20league la búsqueda de la tienda con ese filtro (Fortnite: …/store/p/fortnite llega a su página). …://library no cambia de página: no es un lugar. «game»: la página de un juego por su nombre escrito como dirección (…/store/p/fortnite, medido; …/store/p/rocket-league), el hueco {slug}.",
    "schemes": ["com.epicgames.launcher"],
    "store": "epic",
    "places": {
