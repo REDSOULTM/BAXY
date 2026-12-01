@@ -1411,12 +1411,36 @@ class Guide:
         return self.question()
 
     def answer(self, text: str, routines: Any = None, unsure: bool = False,
-               today: _dt.date | None = None) -> tuple[str, dict[str, Any] | None, bool]:
+               today: _dt.date | None = None, read: str = "") -> tuple[str, dict[str, Any] | None, bool]:
         """The person's words as the answer to the step's question: (what BAXY says, the baxy.routines create to
-        propose or None, whether the guide ended). ``today`` is the clock's date, for a day said («mañana»)."""
+        propose or None, whether the guide ended). ``today`` is the clock's date, for a day said («mañana»).
+        ``read``: heard with doubt, the model read them as filling the routine («fills») or as its «sí» («yes»)
+        (Mind._guide_read): asked again, and the step's form on a copy (the trials below) never passes over that
+        reading (blind review of RUTP3 D/E, B1: «no, mejor a las nueve» ended «No la guardé.»; I1: an hour read
+        counted as answering nothing). Words that fill answered: the counts start again, as when a sure answer moves
+        the routine (blind review of RUTP3 G: the next answer that adds nothing ended the guide). A «sí» answered
+        nothing: nothing counted is touched (with both counts at 0 the mind still puts the silence off, as after any
+        doubtful turn: blind review of RUTP3 H)."""
         before = self._state()
         self.known = routines
+        if unsure and read:
+            if read == "fills":
+                self.misses, self.unread = 0, 0
+            return self._t("unsure", question=self.question()), None, False
         said, arguments, ended = self._answer(text, routines, unsure, today)
+        if unsure and not ended:
+            # RVRUT2 I3: words heard with doubt are asked again, but those that, heard sure, would neither fill the
+            # routine nor end the guide (a trial on a copy) answer nothing and count as in a sure turn: at the steps
+            # leaves counts them (kind, when, what, which, a word refused) a second one in a row leaves the guide, and
+            # the silence is not put off. Asked again without a count, two
+            # questions heard with doubt at «¿Qué cambio…?» or «¿Cuál…?» never left it.
+            trial = replace(self)
+            _, _, over = trial._answer(text, routines, False, today)
+            nothing = not over and trial._state() == before
+            self.misses = self.misses + 1 if nothing else 0
+            if nothing:
+                self.refused = trial.refused   # «¿Qué palabra…?»: leaves asks for a word refused, as in a sure turn
+            return said, arguments, ended
         self.misses = 0 if ended or unsure or self._state() != before else self.misses + 1
         if self._state() != before:
             self.unread = 0   # RUT14B: an answer that moved the routine starts the count of the model's reads again
@@ -1428,6 +1452,16 @@ class Guide:
             left = {"change": "cancelled_change", "all": "kept_one" if self.about else "kept_all",
                     "which": "left"}.get(self.mode, "cancelled")
             return self._t(left), None, True
+        # RUTP1 (VOZ10): the ear's doubt keeps words from filling the routine or saving it, never from ending it: a «no»
+        # to a question that saves or deletes something does neither, and asked again it kept the guide open over
+        # what the person said next.
+        if unsure and self.step in ("confirm", "confirm_all"):
+            # RVRUT2 L1: the step's own rule, as in a sure turn, on a copy: words that end it with nothing done («no»,
+            # «no, déjala así») end it; anything else, a «sí» among them, is asked again
+            trial = replace(self)
+            said, arguments, ended = trial._answer(text, routines, False, today)
+            if ended and arguments is None:
+                return said, None, True
         if unsure:
             return self._t("unsure", question=self.question()), None, False
         if self.step == "what":

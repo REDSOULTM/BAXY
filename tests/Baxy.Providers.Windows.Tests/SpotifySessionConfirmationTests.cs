@@ -56,7 +56,7 @@ public sealed class SpotifySessionConfirmationTests
             Assert.That(receipt.Result?.GetProperty("beforeNowPlaying").GetString(), Is.EqualTo(StaleLine));
             Assert.That(receipt.Result?.GetProperty("playbackEvidence").GetString(), Is.EqualTo("media_session_changed"));
             // Nothing says it is what was asked for: the words searched are none of what plays, and that is told.
-            Assert.That(receipt.Result?.GetProperty("queryMatched").GetBoolean(), Is.False);
+            Assert.That(receipt.Result?.GetProperty("queryWordsInNowPlaying").GetString(), Is.EqualTo("none"));
             Assert.That(sessions.Reads, Is.EqualTo(3));
         });
     }

@@ -20,7 +20,7 @@ FREE = (None, 2500, 3100, 3264, 3292, 3300, 3400, 3527, 3528, 3600, 3700, 3879, 
 
 
 def _cells(command: list[str]) -> str:
-    return command[command.index("-c") + 1]
+    return command[command.index("--kv-unified-per-slot" if "--kv-unified-per-slot" in command else "-c") + 1]
 
 
 @pytest.mark.parametrize("chosen", ORDER)

@@ -14,8 +14,9 @@ export type Fam = 'apps' | 'ventanas' | 'archivos' | 'web' | 'musica' | 'memoria
 
 /** a call the model made (FieldStepProjection): «ok» completed and its effect was read back, «same» found the asked
  *  state already there, «sent» was delivered without reading its effect, «read» is a read whose output is the result,
- *  «fail» failed, «skip» did not run, «maybe» may have run or completed without a verification. */
-export type StepStatus = 'run' | 'ok' | 'same' | 'sent' | 'read' | 'fail' | 'skip' | 'maybe';
+ *  «fail» failed, «skip» did not run, «maybe» may have run or completed without a verification, «doubt» was seen done but what it
+ *  produced holds none of the words asked for (SPOT4B: it is not «may have run»). */
+export type StepStatus = 'run' | 'ok' | 'same' | 'sent' | 'read' | 'fail' | 'skip' | 'maybe' | 'doubt';
 
 export interface Step {
   id: string;
@@ -24,7 +25,7 @@ export interface Step {
   status: StepStatus;
   /** how it was verified and what the provider observed (required with ok, same, sent and read). */
   obs?: string;
-  /** why it failed, did not run or may have run (required with fail, skip and maybe). */
+  /** why it failed, did not run or may have run (required with fail, skip, maybe and doubt: for «doubt», what is doubtful about a call seen done). */
   reason?: string;
   /** what left the PC, when the call went out to the internet. */
   net?: string;
@@ -41,6 +42,10 @@ export interface Confirmation {
   risk?: string | null;
   title: string;
   target: string;
+  /** MSGV2: of a call that sends words to someone, those words whole, as they go (the target says to whom and how). */
+  text?: string | null;
+  /** MSGV2: of an email, its subject, or that it has none. */
+  subject?: string | null;
   context?: string | null;
   /** when the kernel's token expires, ms since the epoch. */
   expires: number;

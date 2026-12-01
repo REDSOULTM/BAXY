@@ -272,7 +272,6 @@ internal sealed class BaxyUpdateHandler : IOperationHandler, IInvocationPrefligh
 
         ReleaseInstaller installer = release.Installer;
         string folder = UpdateInstallerFile.Folder(dataRoot);
-        string? exe;
 
         // The App stops waiting for this answer (UpdatePanel.InstallTimeout) and then says it does not know whether the
         // installer opened: by then the download ended here, as done or as failed, and no installer starts after it.
@@ -291,75 +290,101 @@ internal sealed class BaxyUpdateHandler : IOperationHandler, IInvocationPrefligh
         (string Path, string Sha256)? installed = latest.FilesListed
             ? await InstalledInstallerAsync(release, within.Token).ConfigureAwait(false)
             : null;
-        receipt["installerDownloaded"] = installed is null;
-        try
-        {
-            exe = installed is not null
-                ? CopyInstalled(installed.Value.Path, folder, _installed.ToString(3))
-                : await DownloadAsync(
-                    installer, UpdateInstallerFile.Target(dataRoot, latest.Version.ToString(3)), within.Token).ConfigureAwait(false);
-        }
-        catch (IOException full) when (IsDiskFull(full))
-        {
-            // UPD1 (REV10 m2): not a cut download, and trying again at once fills the disk again.
-            return OperationOutcome.Failure("baxy_update_disk_full", Json(receipt));
-        }
-        catch (Exception failed) when (failed is HttpRequestException or IOException or UnauthorizedAccessException
-            or OperationCanceledException && !cancellationToken.IsCancellationRequested)
-        {
-            return OperationOutcome.RetryableFailure("baxy_update_download_failed", Json(receipt));
-        }
 
-        if (exe is null)
+        // UPDFIX: at most twice, and the second time always with the release's own installer (installed is null then).
+        while (true)
         {
-            // What came is not what the owner signed: it is deleted and never run.
-            return OperationOutcome.Failure("baxy_update_hash_mismatch", Json(receipt));
+            receipt["installerDownloaded"] = installed is null;
+            string? exe;
+            try
+            {
+                exe = installed is not null
+                    ? CopyInstalled(installed.Value.Path, folder, _installed.ToString(3))
+                    : await DownloadAsync(
+                        installer, UpdateInstallerFile.Target(dataRoot, latest.Version.ToString(3)), within.Token).ConfigureAwait(false);
+            }
+            catch (IOException full) when (IsDiskFull(full))
+            {
+                // UPD1 (REV10 m2): not a cut download, and trying again at once fills the disk again.
+                return OperationOutcome.Failure("baxy_update_disk_full", Json(receipt));
+            }
+            catch (Exception failed) when (failed is HttpRequestException or IOException or UnauthorizedAccessException
+                or OperationCanceledException && !cancellationToken.IsCancellationRequested)
+            {
+                return OperationOutcome.RetryableFailure("baxy_update_download_failed", Json(receipt));
+            }
+
+            if (exe is null)
+            {
+                // What came is not what the owner signed: it is deleted and never run.
+                return OperationOutcome.Failure("baxy_update_hash_mismatch", Json(receipt));
+            }
+
+            // UNI1 (REV8 S2): from the check to the start the installer is held open with no sharing for writing or deleting,
+            // so no other program can change or replace it in between (CWE-367, time-of-check time-of-use), and its SHA-256
+            // is read again through that same handle. Windows still starts it: an image is opened for execute, which the
+            // read sharing allows (Microsoft Learn, CreateFileW, dwShareMode; measured in
+            // BaxyUpdateHandlerTests.AnExeHeldOpenWithReadSharingStillStarts).
+            using FileStream held = new(exe, FileMode.Open, FileAccess.Read, FileShare.Read);
+            string sha = Convert.ToHexStringLower(await SHA256.HashDataAsync(held, cancellationToken).ConfigureAwait(false));
+            if (sha != (installed?.Sha256 ?? installer.Sha256))
+            {
+                // UPD1 (REV10 m1): what the view says for this code is «I deleted it and did not open it».
+                await held.DisposeAsync().ConfigureAwait(false);
+                Delete(exe);
+                return OperationOutcome.Failure("baxy_update_hash_mismatch", Json(receipt));
+            }
+
+            // AUT2: an older installer applies the newer release published where its parts are (--release); the release's own
+            // installer carries it.
+            string[] update = installed is null ? ["--update", "--dir", _distribution.Root]
+                : ["--update", "--dir", _distribution.Root, "--release", release.BaseUrl!];
+
+            // AUT2 (encargo: «que la bajada de los ficheros la haga BAXY abierta […] y que se cierre sólo para el cambio de
+            // carpeta»): a release that names its oldest installer has one that downloads apart (--fetch). It runs first,
+            // with BAXY open, and the App says and shows how far it is (update-progress.json); BAXY closes only after it.
+            if (release.InstallerMin is not null
+                && await FetchAsync(Started(exe, folder, [.. update, "--fetch"]), folder, receipt, within.Token).ConfigureAwait(false) is { } notFetched)
+            {
+                // UPDFIX (UPD1650 §3): the installed installer refused the release itself before changing anything: it does
+                // not trust the key this handler just verified release.json with (one built for a test; every installation
+                // the day the key changes), or it is older than the release allows. The release's own installer, under the
+                // same signed size and SHA-256 as any download, gets its one try; any other failure stands as it is.
+                if (installed is null || (string?)receipt["reason"] is not (RefusedUnsigned or RefusedTooOld))
+                {
+                    return notFetched;
+                }
+
+                receipt["installedInstallerRefused"] = receipt["reason"]?.DeepClone();
+                receipt.Remove("reason");
+                // The App shows the progress file while it is newer than this install (UpdatePanel.Fetching): the refused
+                // one would say the old installer's version, with no count, while the release's installer downloads.
+                Delete(Path.Combine(folder, UpdateProgressFile));
+                installed = null;
+                continue;
+            }
+
+            if (!_start(Started(exe, folder, update)))
+            {
+                return OperationOutcome.Failure("baxy_update_installer_not_started", Json(receipt));
+            }
+
+            receipt["installerSha256"] = sha;
+            receipt["installerStarted"] = true;
+            receipt["installerBytes"] = installer.Bytes;
+            receipt["updated"] = false;
+            receipt["now"] = Updating(latest.Version.ToString(3), installer.Bytes);
+            receipt["appExitRequested"] = AskTheAppToExit();
+            receipt["delivered"] = true;
+            receipt["authority"] = "baxy_update_installer_started";
+            return Success(receipt);
         }
-
-        // UNI1 (REV8 S2): from the check to the start the installer is held open with no sharing for writing or deleting,
-        // so no other program can change or replace it in between (CWE-367, time-of-check time-of-use), and its SHA-256
-        // is read again through that same handle. Windows still starts it: an image is opened for execute, which the
-        // read sharing allows (Microsoft Learn, CreateFileW, dwShareMode; measured in
-        // BaxyUpdateHandlerTests.AnExeHeldOpenWithReadSharingStillStarts).
-        using FileStream held = new(exe, FileMode.Open, FileAccess.Read, FileShare.Read);
-        string sha = Convert.ToHexStringLower(await SHA256.HashDataAsync(held, cancellationToken).ConfigureAwait(false));
-        if (sha != (installed?.Sha256 ?? installer.Sha256))
-        {
-            // UPD1 (REV10 m1): what the view says for this code is «I deleted it and did not open it».
-            await held.DisposeAsync().ConfigureAwait(false);
-            Delete(exe);
-            return OperationOutcome.Failure("baxy_update_hash_mismatch", Json(receipt));
-        }
-
-        // AUT2: an older installer applies the newer release published where its parts are (--release); the release's own
-        // installer carries it.
-        string[] update = installed is null ? ["--update", "--dir", _distribution.Root]
-            : ["--update", "--dir", _distribution.Root, "--release", release.BaseUrl!];
-
-        // AUT2 (encargo: «que la bajada de los ficheros la haga BAXY abierta […] y que se cierre sólo para el cambio de
-        // carpeta»): a release that names its oldest installer has one that downloads apart (--fetch). It runs first,
-        // with BAXY open, and the App says and shows how far it is (update-progress.json); BAXY closes only after it.
-        if (release.InstallerMin is not null
-            && await FetchAsync(Started(exe, folder, [.. update, "--fetch"]), folder, receipt, within.Token).ConfigureAwait(false) is { } notFetched)
-        {
-            return notFetched;
-        }
-
-        if (!_start(Started(exe, folder, update)))
-        {
-            return OperationOutcome.Failure("baxy_update_installer_not_started", Json(receipt));
-        }
-
-        receipt["installerSha256"] = sha;
-        receipt["installerStarted"] = true;
-        receipt["installerBytes"] = installer.Bytes;
-        receipt["updated"] = false;
-        receipt["now"] = Updating(latest.Version.ToString(3), installer.Bytes);
-        receipt["appExitRequested"] = AskTheAppToExit();
-        receipt["delivered"] = true;
-        receipt["authority"] = "baxy_update_installer_started";
-        return Success(receipt);
     }
+
+    // UPDFIX: the reasons an installer's --release refuses a release before downloading or changing anything
+    // (src/Baxy.Installer/SilentUpdate.cs Reason and Program.cs TooOld).
+    private const string RefusedUnsigned = "unsigned";
+    private const string RefusedTooOld = "installer_too_old";
 
     // INT36F (orden del dueño, 13-11-2026: «el usuario debe simplemente decir Baxi actualízate y que se actualice
     // automáticamente. Así de simple»). Measured on int36c: to «Baxi, actualízate» the model called check 20 of 20 and,
@@ -616,6 +641,8 @@ internal sealed class BaxyUpdateHandler : IOperationHandler, IInvocationPrefligh
     /// copy that uninstalls, in its folder), with its SHA-256, when it applies <paramref name="release"/> itself: at least
     /// the oldest installer the release names, and carrying the agreement the release brings (the license texts it left
     /// installed are that agreement), since it leaves its own texts installed. Null when the release's installer is needed.
+    /// Whether it trusts the key release.json is signed with is not read here: its --fetch says so («unsigned»), and then
+    /// InstallAsync goes on with the release's own installer (UPDFIX).
     /// </summary>
     private async Task<(string Path, string Sha256)?> InstalledInstallerAsync(SignedRelease release, CancellationToken cancellationToken)
     {

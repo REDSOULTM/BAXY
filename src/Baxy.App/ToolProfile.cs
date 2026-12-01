@@ -282,11 +282,22 @@ internal sealed class ToolProfile
     /// <summary>RAILU1: what a mind is configured with, read from the profile once: the operations it withholds
     /// (<see cref="Withheld(IEnumerable{string})"/>) and, with them, how many tools it keeps (<see cref="Kept"/>), which is
     /// the figure it produces: the profile's, with the memory's own switch moving none (RAIL1).</summary>
-    internal (IReadOnlySet<string> Withheld, int Kept) Weigh(IEnumerable<string> catalog)
+    internal (IReadOnlySet<string> Withheld, int Kept) Weigh(IEnumerable<string> catalog, bool? memoryOff = null)
     {
         ArgumentNullException.ThrowIfNull(catalog);
         (string profile, HashSet<string>? on) = Read();
-        return (WithheldBy(profile, on, catalog, MemoryOff), CatalogNames.Count(name => Keeps(profile, on, name)));
+        // FIL6: the switch as the caller read it once, so that the set withheld and the fact told beside it are one reading.
+        return (WithheldBy(profile, on, catalog, memoryOff ?? MemoryOff), CatalogNames.Count(name => Keeps(profile, on, name)));
+    }
+
+    /// <summary>FIL6 (FIL6L 4a): the mind with this identity has just taken the profile as <see cref="Weigh"/> read it, as its
+    /// catalog is configured: the rail says that figure now, not the hello's (the profile may have changed between the hello
+    /// and the configuring, and the rest of the start, the reading of the prefix, takes minutes on a 4 GB card). Another
+    /// identity than the active one paints nothing, as for any figure.</summary>
+    internal void Configured(long mind, int kept)
+    {
+        Said(mind, kept);
+        CardFitDone?.Invoke();
     }
 
     /// <summary>The tools the mind sees whole in the profile chosen now (the others go as stubs).</summary>
@@ -390,7 +401,7 @@ internal sealed class ToolProfile
     }
 
     /// <summary>ARR2 (P7; VIVR1 on the GTX 1650: Esencial taken at ~171 s, the rail said «Capacidades 195» until «Listo» at
-    /// 614 s): told after each <see cref="FitCard"/> (and, RAIL3, each <see cref="StartAgain"/> and, RAIL4, <see cref="Stopped"/>,
+    /// 614 s): told after each <see cref="FitCard"/> (and, FIL6, each <see cref="Configured"/>; RAIL3, each <see cref="StartAgain"/> and, RAIL4, <see cref="Stopped"/>,
     /// which take the figure back; RAILU1, each <see cref="BeginMind"/> and <see cref="RetireCount"/>),
     /// outside the lock, so that what counts the profile's tools says it as
     /// soon as the card's start chose it, not when the mind is ready.</summary>
@@ -849,13 +860,15 @@ internal sealed class ToolProfile
             && value.TryGetValue(out string? action) && action is "stop" or "snooze";
     }
 
-    /// <summary>A mind came up with these operations withheld.</summary>
-    internal void Started(IReadOnlySet<string> withheld, long mind = 0, int? kept = null)
+    /// <summary>A mind came up with these operations withheld. FIL6 (FIL6L 4c): <paramref name="memoryOff"/> is the switch the mind was configured with (null: the one now): the
+    /// key of what runs keeps that fact, so a switch that moved while the mind loaded relaunches it as one that moves after
+    /// «Listo» does.</summary>
+    internal void Started(IReadOnlySet<string> withheld, long mind = 0, int? kept = null, bool? memoryOff = null)
     {
         ArgumentNullException.ThrowIfNull(withheld);
         lock (_sync)
         {
-            _applied = Key(withheld, MemoryOff);
+            _applied = Key(withheld, memoryOff ?? MemoryOff);
             _tryTheirs = false;
             _started = true;
         }

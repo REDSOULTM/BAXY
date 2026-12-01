@@ -8,17 +8,18 @@ namespace Baxy.GuardOracle;
 /// <summary>
 /// The App's shape guards, as the Python decision benches can ask them (scripts/renew/bench_decision.py and
 /// bench_sesion_larga.py judge the model's first call and never saw a guard send it back). It runs the App's own
-/// NetworkEgress, SaidFolders, SaidApplication and SaidVerbs, in NativeTurnLoop's order, and re-implements none of their
+/// NetworkEgress, SaidFolders, SaidApplication, SaidVerbs and CalculatorNamed, in NativeTurnLoop's order, and re-implements none of their
 /// rules: one JSON object per request, one per answer.
 /// <list type="bullet">
 /// <item><c>{"heard": words, "answering": false}</c>: the person's words open a turn (NativeTurnLoop.RunAsync).</item>
-/// <item><c>{"asked": true}</c>: the model ended the turn with a question (NativeTurnLoop.DriveAsync, «question»).</item>
+/// <item><c>{"asked": true, "question": text}</c>: the model ended the turn with a question, <c>question</c> as published
+/// (NativeTurnLoop.DriveAsync, «question»); <c>{"told": text}</c>: it ended it with an answer, as published («reply»).</item>
 /// <item><c>{"call": op, "arguments": {…}}</c>: <c>{"refused": observation}</c>, the result the model reads, or
 /// <c>{"operation", "arguments", "note", "held"}</c>, the call as it would run (NativeTurnLoop.ExecuteAsync);
 /// <c>held</c>, NetworkEgress.Holds' cause when the App holds it for the person's «sí» (null: it runs).</item>
 /// <item><c>{"ran": op, "arguments": {…}, "observation": json}</c>: a call's result (SaidFolders.Ran,
-/// NetworkEgress.Observed); <c>{"observation": json}</c>, that result with the said note of the call as the model reads
-/// it (NativeTurnLoop.WithSaid).</item>
+/// NetworkEgress.Observed); <c>{"observation": json}</c>, that result with the said note of the call and the Calculator's
+/// name in their words as the model reads it (NativeTurnLoop.WithSaid, CalculatorNamed).</item>
 /// <item><c>{"reset": true}</c>: a new session (NativeTurnLoop.Reset).</item>
 /// </list>
 /// Not here: the owner's switches in Settings (Host.Refuse), the kernel's confirmation and argument checks, and
@@ -30,6 +31,7 @@ internal sealed class GuardOracle
     private readonly SaidFolders _said;
     private readonly SaidApplication _saidApp = new();
     private readonly SaidVerbs _saidVerbs = new();
+    private readonly CalculatorNamed _calculatorNamed = new();
     // The said note of the last call that goes, by its key, for its result (ran).
     private (string Key, string Note)? _told;
 
@@ -60,7 +62,15 @@ internal sealed class GuardOracle
         }
         else if (request["asked"] is not null)
         {
-            _egress.Asked();
+            // NativeTurnLoop.DriveAsync, «question»: what BAXY said, and that it asked (NetworkEgress.Told, Asked).
+            string? question = (string?)(request["question"] as JsonValue);
+            _egress.Told(question);
+            _egress.Asked(question);
+        }
+        else if (request["told"] is JsonValue told)
+        {
+            // NativeTurnLoop.DriveAsync, «reply»: what BAXY said (NetworkEgress.Told).
+            _egress.Told((string?)told);
         }
         else if (request["ran"] is JsonValue ran)
         {
@@ -73,6 +83,7 @@ internal sealed class GuardOracle
             }
 
             _told = null;
+            observation = _calculatorNamed.WithCalculatorNamed((string?)ran ?? string.Empty, observation);
             _egress.Observed((string?)ran ?? string.Empty, observation);
             return new JsonObject { ["observation"] = observation }.ToJsonString(SaidFolders.AsWritten);
         }
@@ -83,6 +94,7 @@ internal sealed class GuardOracle
             _said.Clear();
             _saidApp.Clear();
             _saidVerbs.Clear();
+            _calculatorNamed.Clear();
         }
         else
         {
@@ -101,12 +113,14 @@ internal sealed class GuardOracle
             _said.Answered(text);
             _saidApp.Answered(text);
             _saidVerbs.Answered(text);
+            _calculatorNamed.Answered(text);
         }
         else
         {
             _said.Heard(text);
             _saidApp.Heard(text);
             _saidVerbs.Heard(text);
+            _calculatorNamed.Heard(text);
         }
     }
 

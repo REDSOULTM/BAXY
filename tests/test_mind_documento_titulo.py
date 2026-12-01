@@ -90,13 +90,15 @@ def test_a_title_of_their_words_said_for_something_else_is_read_apart(tmp_path: 
     assert len(asked) == 1 and "«abre un documento de Word en blanco para dictar»" in asked[0]["messages"][1]["content"]
 
 
-def test_made_again_it_waits_for_their_yes_with_the_title(tmp_path: Path, monkeypatch) -> None:
+def test_made_again_it_goes_on_unmarked(  # CONF1: it waited for their «sí»
+    tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("BAXY_AYUDAS", raising=False)
     mind, server = _with_tools(tmp_path, [_create("Nuevo documento"), _create("Nuevo documento")])
     _reads(server, "NINGUNO")
     step = mind.decide(1, "abre un documento de Word en blanco para dictar")
     assert step["kind"] == "action" and step["operation"] == "office_document_create"
-    assert step.get("unnamed") is True and step.get("unsaidTitle") == "Nuevo documento"
+    # CONF1 (orden del propietario 30-11: crear en lo propio va directo): back once, then on, unmarked.
+    assert not step.get("unnamed") and "unsaidTitle" not in step
     assert [t["error"] for t in _not_run(mind)] == ["title_not_said"]
 
 
@@ -220,14 +222,15 @@ def test_without_the_shortcut_a_title_said_in_a_row_is_read_apart(tmp_path: Path
 # APPB14C (RVAPPB14, condición 2 y menor 9): the limits of the gate as they are today, fixed by tests so that what was
 # measured keeps standing. Each one says what the gate lets through; an arrangement by form is in APLAZADOS.
 
-def test_the_second_call_with_another_title_not_said_waits_for_their_yes(tmp_path: Path, monkeypatch) -> None:
+def test_the_second_call_with_another_title_not_said_goes_on(  # CONF1
+    tmp_path: Path, monkeypatch) -> None:
     # The comment of the gate promises «the same title or another one not said»: the card carries the second one.
     monkeypatch.delenv("BAXY_AYUDAS", raising=False)
     mind, server = _with_tools(tmp_path, [_create("Nuevo documento"), _create("Sin nombre")])
     _reads(server, "NINGUNO")
     step = mind.decide(1, "abre un documento de Word en blanco para dictar")
     assert step["kind"] == "action" and step["operation"] == "office_document_create"
-    assert step.get("unnamed") is True and step.get("unsaidTitle") == "Sin nombre"
+    assert step["arguments"]["title"] == "Sin nombre" and not step.get("unnamed")  # CONF1: no longer marked
     told = _not_run(mind)
     assert [t["title"] for t in told] == ["Nuevo documento"] and told[0]["error"] == "title_not_said"
 

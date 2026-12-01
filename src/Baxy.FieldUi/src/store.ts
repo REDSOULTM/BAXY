@@ -19,7 +19,7 @@ export interface Journey {
 export function journeyAtEnd(journey: Journey | null, status: StepStatus, fam: Fam): Journey | null {
   if (!journey) return journey;
   if (status === 'fail') return { ...journey, fail: fam };
-  if (status === 'maybe') return { ...journey, maybe: fam };
+  if (status === 'maybe' || status === 'doubt') return { ...journey, maybe: fam };
   return journey;
 }
 
@@ -89,7 +89,7 @@ const MAX_ITEMS = 150;
 function moodOf(steps: Step[]): Mood {
   if (steps.some((s) => s.status === 'fail')) return 'sad';
   // sent without reading its effect is not known done: it reads as a doubt, like one that may have run
-  if (steps.some((s) => s.status === 'maybe' || s.status === 'sent')) return 'curious';
+  if (steps.some((s) => s.status === 'maybe' || s.status === 'doubt' || s.status === 'sent')) return 'curious';
   if (steps.some((s) => s.status === 'ok' || s.status === 'same' || s.status === 'read')) return 'happy';
   return null;
 }

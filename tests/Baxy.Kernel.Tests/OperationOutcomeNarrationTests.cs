@@ -120,6 +120,16 @@ public sealed class OperationOutcomeNarrationTests
     [TestCase("input.key.press", "{\"delivered\":true,\"after\":{\"omitted\":3}}", "delivered_only")]
     [TestCase("input.text.type",
         "{\"delivered\":true,\"readBack\":false,\"after\":{\"changed\":[\"[2] Edit «Buscar» = hola\"]}}", "delivered_only")]
+    // SPOT3: a search whose now-playing holds none of its words is that state, first; with no state it reads back as it does today.
+    [TestCase("media.play.query",
+        "{\"query\":\"Los Andamios\",\"beforeNowPlaying\":\"b\",\"observedNowPlaying\":\"a\",\"queryWordsInNowPlaying\":\"none\",\"playbackStatus\":\"playing\"}",
+        "query_words_none")]
+    [TestCase("media.play.query",
+        "{\"query\":\"Los Andamios\",\"observedNowPlaying\":\"a\",\"queryWordsInNowPlaying\":\"none\",\"changed\":false}",
+        "query_words_none")]
+    [TestCase("media.play.query",
+        "{\"query\":\"Hojas de Papel\",\"beforeNowPlaying\":\"b\",\"observedNowPlaying\":\"hojas de papel de x\",\"playbackStatus\":\"playing\"}",
+        "readback")]
     public void ACompletedCallSaysHowItWasVerified(string operation, string result, string verification)
     {
         using JsonDocument message = JsonDocument.Parse(OperationVisibleFacts.FromOutcome(

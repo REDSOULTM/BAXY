@@ -59,7 +59,7 @@ def test_the_notes_of_vivo43_wait_for_the_yes_with_the_name_said(tmp_path: Path,
     asked = _reads(server, "bloc de notas")
     step = mind.decide(1, "abre el bloc de notas")
     assert step["kind"] == "action" and step["arguments"]["appId"] == "Notas rápidas"
-    assert step.get("unnamed") is True and step.get("saidName") == "bloc de notas"
+    assert "unnamed" not in step and "saidName" not in step  # CONF1: opens unmarked
     assert len(asked) == 1 and "«abre el bloc de notas»" in asked[0]["messages"][1]["content"]
     assert _not_run(mind) == []  # nothing goes back to the model: the App holds it, the card says both names
 
@@ -83,7 +83,7 @@ def test_another_pair_of_the_same_form_waits_too(tmp_path: Path, monkeypatch) ->
     mind, server = _with_list(tmp_path, [_call("app_open", {"appId": "Grabadora de pantalla"})])
     _reads(server, "grabadora de sonidos")
     step = mind.decide(1, "abre la grabadora de sonidos")
-    assert step.get("unnamed") is True and step.get("saidName") == "grabadora de sonidos"
+    assert "unnamed" not in step and "saidName" not in step  # CONF1: opens unmarked
 
 
 def test_three_letters_in_capitals_are_a_word_of_content(tmp_path: Path, monkeypatch) -> None:
@@ -93,7 +93,7 @@ def test_three_letters_in_capitals_are_a_word_of_content(tmp_path: Path, monkeyp
     mind, server = _with_list(tmp_path, [_call("app_open", {"appId": "Lector de noticias"})], listed)
     _reads(server, "lector de PDF")
     step = mind.decide(1, "abre el lector de PDF")
-    assert step.get("unnamed") is True and step.get("saidName") == "lector de PDF"
+    assert "unnamed" not in step and "saidName" not in step  # CONF1: opens unmarked
 
 
 def test_ordinary_openings_ask_nothing(tmp_path: Path, monkeypatch) -> None:
@@ -131,7 +131,7 @@ def test_the_name_on_the_card_holds_only_their_words(tmp_path: Path, monkeypatch
     mind, server = _with_list(tmp_path, [_call("app_open", {"appId": "Notas rápidas"})])
     _reads(server, "Bloc de notas de Windows")
     step = mind.decide(1, "abre el bloc de notas")
-    assert step.get("unnamed") is True and step.get("saidName") == "Bloc de notas"
+    assert "unnamed" not in step and "saidName" not in step  # CONF1: opens unmarked
 
 
 def test_the_installed_one_named_so_goes_back_every_time(tmp_path: Path, monkeypatch) -> None:
@@ -196,7 +196,8 @@ def test_three_capitals_of_the_catalog_still_are_a_word_of_content(tmp_path: Pat
                                          _say("¿Abro OBS Studio?")], EMPTY)
     _reads(server, "grabadora obs")
     step = mind.decide(1, "abre la grabadora obs")
-    assert step.get("unnamed") is True or step["kind"] != "action" or _not_run(mind) != []
+    # CONF1: no longer marked for the App to hold: it opens (a wrong application opened is the model's, in LIMITES).
+    assert not step.get("unnamed")
 
 
 # APPB12C (C3 de RVAPPB12): limits, written in documentacion/APLAZADOS.md and in the 1.5.7 notes. They are fixed here so
@@ -221,7 +222,8 @@ def test_limit_a_name_given_alone_as_the_answer_to_which_one_runs_with_no_card(t
         asked = _reads(server, "bloc de notas")
         assert mind.decide(1, "abre una aplicación")["kind"] != "action"
         step = mind.decide(2, answer)
-        assert step["arguments"]["appId"] == "Notas rápidas" and bool(step.get("unnamed")) is held, answer
+        # CONF1 (orden del propietario 30-11): the gate still reads it, but the call is no longer marked: it opens.
+        assert step["arguments"]["appId"] == "Notas rápidas" and not step.get("unnamed"), answer
         assert len(asked) == int(held) and _not_run(mind) == [], answer
 
 

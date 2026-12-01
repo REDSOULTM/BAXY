@@ -144,6 +144,40 @@ public sealed class MediaSoundWithoutSessionTests
         Assert.That(sounding.GetArrayLength(), Is.EqualTo(1));
     }
 
+    // RVW16A I2: when only something with no process name sounds, the failure says nothing of the mixer (no «mixerRead»
+    // with an empty list, which the model reads as «nothing sounds»): the code alone, as with a mixer nobody read.
+    [Test]
+    public void OnlySomethingWithNoNameSoundingLeavesTheFailureAlone()
+    {
+        using IDisposable setting = ModelAids.Use("all");
+
+        Assert.That(WindowsMediaSessionAdapter.NoSession("media.control", [new AudioSessionProgram("", null)]).Result, Is.Null);
+    }
+
+    // RVW15 (D1): an active session of the default output whose process cannot be named (it ended, or Windows will not say)
+    // still sounds: it is kept, with no name, so that an empty list is «nothing sounds» and the receipt says «not_read» for
+    // it. Only the system sounds and a session that is not active are left out.
+    [Test]
+    public void ASoundingSessionWhoseProcessHasNoNameIsKeptWithoutOne()
+    {
+        string? shownFor = null;
+        int namesAsked = 0;
+        AudioSessionProgram? unnamed = WindowsCoreAudioPlatform.SoundingProgram(false, true, () => null, () => shownFor = "asked");
+        AudioSessionProgram? named = WindowsCoreAudioPlatform.SoundingProgram(false, true, () => "lumen", () => "Lumen");
+        AudioSessionProgram? system = WindowsCoreAudioPlatform.SoundingProgram(true, true, () => { namesAsked++; return "audiodg"; }, () => null);
+        AudioSessionProgram? idle = WindowsCoreAudioPlatform.SoundingProgram(false, false, () => { namesAsked++; return "lumen"; }, () => null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(unnamed, Is.EqualTo(new AudioSessionProgram(string.Empty, null)));
+            Assert.That(shownFor, Is.Null, "no name is read for a process that has none");
+            Assert.That(named, Is.EqualTo(new AudioSessionProgram("lumen", "Lumen")));
+            Assert.That(system, Is.Null, "system sounds");
+            Assert.That(idle, Is.Null, "not active");
+            Assert.That(namesAsked, Is.Zero, "the process name is read only for a session that may sound");
+        });
+    }
+
     // MSES2 (RVL14 A-3): BAXY's voice leaves through the mind's Python process, a sibling of this one under the App, so it
     // sounded as «something that publishes no media controls». The process table is simulated: the App (100) started this
     // process (200) and the mind (300), which started a helper (310); a browser (400) and a chat (410) are somebody else's.

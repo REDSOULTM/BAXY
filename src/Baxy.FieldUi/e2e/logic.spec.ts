@@ -47,6 +47,13 @@ test('un equipo que lee el modelo demasiado lento lo dice con lo medido y con qu
   expect(causeAdvice('modelo_ausente', es, card)).toBe('Reinstala BAXY para recuperarlo: tus datos no se borran.');
   expect(causeAdvice('ram_insuficiente', es)).toBe('Cierra programas que no estés usando para liberar memoria.');
   expect(startedOnlyOnce('lectura_lenta')).toBe(true);
+  // FIXW12 (RVW12 I-2): a load still working at the mind's ceiling on that card: it did not stop advancing, and the way
+  // out is the card's (one attempt, as the host does)
+  expect(causeText('carga_lenta', es)).toBe('todavía cargaba en los 2 minutos antes de que se acabara el tiempo que BAXY le da para arrancar');
+  expect(causeText('carga_lenta', translator('en'))).toBe('it was still loading in the 2 minutes before the time BAXY gives it to start ran out');
+  expect(causeText('carga_lenta', es, null, null, card)).not.toContain('dejó de avanzar');
+  expect(causeAdvice('carga_lenta', es, card)).toBe(causeAdvice('tiempo', es, card));
+  expect(startedOnlyOnce('carga_lenta', card)).toBe(true);
   expect(startedOnlyOnce('ram_insuficiente')).toBe(false);
   // VRAM4B: a start on a card that does not hold the profile is tried once by the host: no «falló varias veces»
   expect(startedOnlyOnce('vram_insuficiente', card)).toBe(true);
@@ -178,6 +185,7 @@ test('la red marca aparte una llamada que puede haber corrido («?») de una que
   expect(journeyAtEnd(walk, 'ok', 'apps')).toBe(walk);
   expect(journeyAtEnd(walk, 'skip', 'apps')).toBe(walk);
   expect(journeyAtEnd(null, 'maybe', 'apps')).toBeNull();
+  expect(journeyAtEnd(walk, 'doubt', 'musica')).toEqual({ ...walk, maybe: 'musica' });
 });
 
 test('el recorrido de la red sólo crece: lo ya caminado no se reordena ni pierde su último tramo, sin familias repetidas seguidas', async () => {
@@ -207,6 +215,18 @@ test('la insignia de un pedido dice cómo terminó sólo con los estados de sus 
   expect(kind('read')).toBe('read');
   expect(kind('ok', 'sent')).toBe('sent');
   expect(kind('ok', 'maybe')).toBe('maybe');
+  // SPOT4B (RVSPOT4 §5.1): a playback seen done whose result holds none of the words asked for is «doubt», not «maybe»: the
+  // header says what is doubtful and never «Puede que se haya hecho»; the weaker word still wins when both are present.
+  expect(kind('ok', 'doubt')).toBe('doubt');
+  expect(kind('doubt', 'maybe')).toBe('maybe');
+  expect(kind('doubt', 'fail')).toBe('part');
+  expect(kind('doubt', 'sent')).toBe('doubt');
+  // SPOT4C (RVSPOT4B C1): a doubtful step beside one not done is «Hecho en parte», like a checked one beside it; never
+  // a header stronger than the same search seen verified.
+  expect(kind('doubt', 'skip')).toBe('part');
+  expect(outcomeOf(st('doubt'))?.label.es).toBe('Hecho, pero puede no ser lo pedido');
+  expect(outcomeOf(st('doubt'))?.label.en).toBe('Done, but it may not be what you asked for');
+  expect(outcomeOf(st('doubt'))?.label.es).not.toContain('Puede que se haya hecho');
   expect(kind('ok', 'fail')).toBe('part');
   // RVT4 B1: no typed fact says whether a read was asked (V5.md, known limit): a read done keeps «Hecho en parte».
   expect(kind('read', 'fail')).toBe('part');

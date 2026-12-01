@@ -89,7 +89,7 @@ html.a11y :focus-visible{outline:2px solid var(--carmine);outline-offset:2px}
 .bx-chip.st-fail .ic{background:var(--bad);color:#fff}
 .bx-chip.st-skip{border-style:dashed;color:var(--t-muted)}
 .bx-chip.st-skip .ic{color:var(--t-muted);border:1px solid var(--t-dim)}
-.bx-chip.st-maybe .ic{background:color-mix(in srgb,var(--maybe) 22%,transparent);color:var(--maybe)}
+.bx-chip.st-maybe .ic,.bx-chip.st-doubt .ic{background:color-mix(in srgb,var(--maybe) 22%,transparent);color:var(--maybe)}
 .bx-chip.st-same .ic{color:var(--ok);border:1px solid color-mix(in srgb,var(--ok) 45%,transparent)}
 .bx-chip.st-sent .ic{color:var(--maybe);border:1px solid color-mix(in srgb,var(--maybe) 50%,transparent)}
 .bx-chip.st-read .ic{background:color-mix(in srgb,var(--t-second) 16%,transparent);color:var(--t-second)}
@@ -98,7 +98,7 @@ html.a11y :focus-visible{outline:2px solid var(--carmine);outline-offset:2px}
 .bx-why b{font-weight:500}
 .bx-obs{border:1px solid var(--hair);border-radius:3px;background:var(--bg-panel);padding:8px 10px;display:flex;flex-direction:column;gap:4px;animation:bxFade .2s ease both}
 .bx-obs .h{display:flex;justify-content:space-between;font:10px var(--mono);letter-spacing:.04em;color:var(--t-muted)}
-.bx-obs.st-ok .h span:first-child{color:var(--ok)}.bx-obs.st-fail .h span:first-child{color:var(--bad)}.bx-obs.st-maybe .h span:first-child{color:var(--maybe)}.bx-obs.st-same .h span:first-child{color:var(--ok)}.bx-obs.st-sent .h span:first-child{color:var(--maybe)}
+.bx-obs.st-ok .h span:first-child{color:var(--ok)}.bx-obs.st-fail .h span:first-child{color:var(--bad)}.bx-obs.st-maybe .h span:first-child,.bx-obs.st-doubt .h span:first-child{color:var(--maybe)}.bx-obs.st-same .h span:first-child{color:var(--ok)}.bx-obs.st-sent .h span:first-child{color:var(--maybe)}
 .bx-obs .t{font-size:12px;color:var(--t-bone);line-height:1.45;overflow-wrap:anywhere}
 .bx-obs .net{display:flex;align-items:center;gap:5px;font:10px var(--mono);color:var(--netc)}
 .bx-card{border:1px solid color-mix(in srgb,var(--carmine) 55%,var(--hair));border-radius:4px;background:var(--bg-panel);padding:10px 12px;display:flex;flex-direction:column;gap:4px;box-shadow:0 0 0 3px color-mix(in srgb,var(--carmine) 7%,transparent);animation:bxFade .3s ease both}
@@ -109,6 +109,9 @@ html.a11y :focus-visible{outline:2px solid var(--carmine);outline-offset:2px}
 .bx-card .risk,.bx-card .ctx{font:10px var(--mono);color:var(--t-second);border:1px solid var(--hair);border-radius:2px;padding:1px 5px}
 .bx-card .ti{font-size:13px;font-weight:500;color:var(--t-bone);line-height:1.4;text-wrap:pretty}
 .bx-card .tg{font:11px var(--mono);color:var(--t-second);overflow-wrap:anywhere}
+/* MSGV2: a message's words, whole: wrapped, with their own lines and spaces, never cut */
+.bx-card .sj{font:11px var(--mono);color:var(--t-second);overflow-wrap:anywhere}
+.bx-card .tx{font-size:12.5px;color:var(--t-bone);line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:4px;padding:6px 8px;border-left:2px solid var(--hair)}
 .bx-card .ft{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px}
 .bx-card .exp{font:10px var(--mono);color:var(--t-muted)}
 .bx-card .btns{display:flex;gap:6px}
@@ -311,7 +314,7 @@ html.lt{--readc:#2F4FC4}
 .bx-out.o-ok,.bx-out.o-same{color:var(--ok);background:color-mix(in srgb,var(--ok) 14%,transparent)}
 .bx-out.o-same{background:transparent;border:1px solid color-mix(in srgb,var(--ok) 60%,transparent)}
 .bx-out.o-read{color:var(--readc);background:color-mix(in srgb,var(--readc) 14%,transparent)}
-.bx-out.o-sent,.bx-out.o-maybe,.bx-out.o-part{color:var(--maybe);background:color-mix(in srgb,var(--maybe) 15%,transparent)}
+.bx-out.o-sent,.bx-out.o-maybe,.bx-out.o-doubt,.bx-out.o-part{color:var(--maybe);background:color-mix(in srgb,var(--maybe) 15%,transparent)}
 .bx-out.o-fail{color:var(--bad);background:color-mix(in srgb,var(--bad) 14%,transparent)}
 .bx-out.o-skip{color:var(--t-second);border:1px dashed var(--t-dim)}
 .bx-c4-baxy.o-fail{border-color:color-mix(in srgb,var(--bad) 45%,var(--hair))}
@@ -325,7 +328,7 @@ html.lt{--readc:#2F4FC4}
 .bx-how-s .ic{width:18px;height:18px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font:600 10px var(--sans);color:var(--t-second);border:1px solid var(--t-dim)}
 .bx-how-s.st-ok .ic,.bx-how-s.st-read .ic,.bx-how-s.st-same .ic{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 50%,transparent);background:color-mix(in srgb,var(--ok) 12%,transparent)}
 .bx-how-s.st-fail .ic{color:#fff;background:var(--bad);border-color:var(--bad)}
-.bx-how-s.st-sent .ic,.bx-how-s.st-maybe .ic{color:var(--maybe);border-color:color-mix(in srgb,var(--maybe) 55%,transparent)}
+.bx-how-s.st-sent .ic,.bx-how-s.st-maybe .ic,.bx-how-s.st-doubt .ic{color:var(--maybe);border-color:color-mix(in srgb,var(--maybe) 55%,transparent)}
 .bx-how-s.st-skip .ic{border-style:dashed}
 .bx-how-s .b{display:flex;flex-direction:column;gap:2px;min-width:0}
 .bx-how-s .k{font:500 12.5px var(--sans);color:var(--t-bone);overflow-wrap:anywhere}

@@ -125,7 +125,7 @@ def test_on_a_card_the_factory_fits_whole_another_model_starts_in_the_profile_th
     monkeypatch.setenv("BAXY_RENEW_CTX_NEEDS", FACTORY)
     server, launched = _started(monkeypatch, tmp_path, _llama_like(tmp_path), 4500)
     command = launched[0]
-    assert command[command.index("-c") + 1] == "32768"
+    assert command[command.index("--kv-unified-per-slot" if "--kv-unified-per-slot" in command else "-c") + 1] == "32768"
     assert server.card_fit is not None and server.card_fit["needs"] == ESENCIAL
     assert server.card_fit["needMb"] == llm_server.card_mib(61440, "cuda", server.shape) + llm_server.CARD_MARGIN_MIB
     assert server.card_short is None and not server.card_refused
@@ -145,7 +145,7 @@ def test_a_model_the_card_cannot_hold_launches_no_server_and_says_so(tmp_path, m
 def test_the_automatic_context_never_passes_the_models_own(tmp_path, monkeypatch) -> None:
     server, launched = _started(monkeypatch, tmp_path, _llama_like(tmp_path, context=40960), None)
     assert server.context == 40960
-    assert launched[0][launched[0].index("-c") + 1] == "40960"
+    assert launched[0][launched[0].index("--kv-unified-per-slot" if "--kv-unified-per-slot" in launched[0] else "-c") + 1] == "40960"
     # a context the person gave is theirs
     given, _ = _started(monkeypatch, tmp_path, _llama_like(tmp_path, context=40960), None, context=53248)
     assert given.context == 53248
@@ -157,7 +157,7 @@ def test_a_gguf_that_cannot_be_read_keeps_the_measured_line(tmp_path, monkeypatc
     monkeypatch.setenv("BAXY_RENEW_CTX_NEEDS", FACTORY)
     server, launched = _started(monkeypatch, tmp_path, str(broken), 3400)
     assert server.shape is None
-    assert launched[0][launched[0].index("-c") + 1] == "32768" and server.card_fit["needs"] == ESENCIAL
+    assert launched[0][launched[0].index("--kv-unified-per-slot" if "--kv-unified-per-slot" in launched[0] else "-c") + 1] == "32768" and server.card_fit["needs"] == ESENCIAL
 
 
 @pytest.mark.parametrize("free", [None, 1500, 3300, 3400, 3528, 3600, 3704, 4000, 4232, 4500, 15000])

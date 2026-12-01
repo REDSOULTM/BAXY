@@ -43,7 +43,8 @@ def _in_ram(command: list[str]) -> bool:
 
 
 def _cells(command: list[str]) -> int:
-    return int(command[command.index("-c") + 1])
+    # ANSW2: with the slot of the questions apart, each slot's cells are --kv-unified-per-slot (-c is the pool).
+    return int(command[command.index("--kv-unified-per-slot" if "--kv-unified-per-slot" in command else "-c") + 1])
 
 
 def test_the_4_gb_card_keeps_its_command_byte_for_byte(tmp_path: Path, monkeypatch) -> None:

@@ -129,7 +129,8 @@ internal sealed class SaidFolders
     /// <summary>A heartbeat or a new session: no words of the person's hold.</summary>
     internal void Clear() => Heard(string.Empty);
 
-    /// <summary>The one file of the person's the call names, when it is there (SaidVerbs: an append presupposes it).</summary>
+    /// <summary>The one file of the person's the call names, when it is there (SaidVerbs: an append presupposes it, and a
+    /// replacement goes under its hash).</summary>
     internal string? FileThere(string operation, ProductOperationDescriptor descriptor, JsonObject arguments) =>
         ReachOf(operation, descriptor, arguments) is { Sandbox: false, Items: [string file] } && File.Exists(file)
             ? file

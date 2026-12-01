@@ -40,6 +40,29 @@ test('Enter en la caja de texto vacía responde Sí; Esc sobre un botón respond
   await expect.poll(answers).toEqual([{ approve: true, card: 'c2' }, { approve: false, card: 'c1' }]);
 });
 
+// MSGV2 (MSG159L V2): the card of a message showed its first 47 characters and «…», and neither to whom nor how. It
+// shows its words whole, wrapped and with their lines, under to whom and by which app; and other words on the same card
+// are another «sí», so its Sí waits again.
+test('la tarjeta de un mensaje enseña el texto entero, a quién y por dónde; otro texto vuelve a apagar el Sí', async () => {
+  const text = 'Llego a las ocho y cuarto, el metro va lentísimo hoy y no hay manera de que avance; guárdame sitio, que voy corriendo ya\ny otra línea';
+  const message = { title: 'Enviar un mensaje', target: 'Para Lucía · por WhatsApp', risk: 'llega a otra persona', text };
+  h = await openView({ items: [card('c1', message)] });
+  const c = h.page.locator('.bx-card.s-pending');
+  await expect(c.locator('.tg')).toHaveText('Para Lucía · por WhatsApp');
+  const tx = c.locator('.tx');
+  expect(await tx.evaluate((e) => e.textContent)).toBe(text);
+  expect(await c.textContent()).not.toContain('…');
+  // wrapped inside the card, never cut nor overflowing it: more than one line, its own break kept
+  const box = await tx.evaluate((e) => ({ wide: e.scrollWidth <= e.clientWidth, lines: e.getBoundingClientRect().height / parseFloat(getComputedStyle(e).lineHeight), card: e.closest('.bx-card')!.getBoundingClientRect().right - e.getBoundingClientRect().right }));
+  expect(box.wide).toBe(true);
+  expect(box.lines).toBeGreaterThanOrEqual(2);
+  expect(box.card).toBeGreaterThanOrEqual(0);
+  await siReady(h.page);
+  h.emit({ type: 'item', item: card('c1', { ...message, text: text.replace('ocho', 'nueve') }) });
+  await expect(c.locator('.tx')).toContainText('nueve');
+  await expect(c.locator('.bx-btn.yes')).toHaveAttribute('aria-disabled', 'true');
+});
+
 test('una tarjeta se responde una vez: el segundo Sí no llega al host ni dice que no se tomó', async () => {
   h = await openView({ items: [card('c1')] });
   let n = 0;
@@ -2291,6 +2314,9 @@ test('una alarma que suena se para o se pospone desde su tarjeta y la tarjeta di
   const ringCard = h.page.locator('.bx-card.k-ring');
   await expect(ringCard).toContainText('sal a trabajar');
   await expect(ringCard).toHaveAttribute('role', 'alert');
+  // TXTPARA: the card does not promise the voice works while BAXY speaks its words (the ear is deaf then): it says when
+  // «BAXY, para» is heard and that the buttons always work.
+  await expect(ringCard.locator('.exp')).toHaveText('sonando · di «BAXY, para» cuando no hable, o pulsa un botón');
   await ringCard.locator('.bx-btn', { hasText: 'Posponer 10 min' }).click();
   await ringCard.locator('.bx-btn', { hasText: 'Parar' }).click();
   await expect.poll(rings).toEqual([{ id: '89abcdef', action: 'snooze' }, { id: '89abcdef', action: 'stop' }]);
@@ -5701,6 +5727,30 @@ test('carril: «Capacidades» dice «—» mientras la App no ha decidido el per
   // RAIL3 (R-A1): a new start of the mind takes the decision back (tools: null again): the rail goes back to «—», not to a stale 50
   h.emit({ type: 'surfaces', sessions: 1, memory: 1, tools: null, tools_total: 195, triggers: 0 });
   await expect(btn.locator('.n')).toHaveText('—');
+});
+
+// FIL6 (FIL6L 3): the «—» of «Capacidades» while BAXY starts is slowness, not a failure (a 4 GB card takes minutes to say hello);
+// the button says so, to the eye (title) and to a screen reader (name), and only then.
+test('carril: el «—» de «Capacidades» dice que BAXY está arrancando, y sólo mientras arranca', async () => {
+  h = await openView();
+  const btn = h.page.locator('.bx-mod', { hasText: 'Capacidades' });
+  h.emit({ type: 'boot', stt: null, wake: null, tts: null, model: false, startedAt: 1, readyAt: null });
+  h.emit({ type: 'state', value: 'booting' });
+  h.emit({ type: 'surfaces', sessions: 1, memory: 1, tools: null, tools_total: 195, triggers: 0 });
+  await expect(h.page.locator('.bx-statel')).toContainText('Arrancando');
+  await expect(btn.locator('.n')).toHaveText('—');
+  await expect(btn).toHaveAttribute('title', /arrancando/);
+  await expect(btn).toHaveAttribute('aria-label', /Capacidades.*arrancando/);
+  // with the figure, or once started, the button says nothing more than before
+  h.emit({ type: 'surfaces', sessions: 1, memory: 1, tools: 50, tools_total: 195, triggers: 0 });
+  await expect(btn.locator('.n')).toHaveText('50');
+  await expect(btn).not.toHaveAttribute('title', /.+/);
+  await expect(btn).not.toHaveAttribute('aria-label', /.+/);
+  h.emit({ type: 'boot', stt: true, wake: true, tts: true, model: true, startedAt: 1, readyAt: 2 });
+  h.emit({ type: 'state', value: 'idle' });
+  h.emit({ type: 'surfaces', sessions: 1, memory: 1, tools: null, tools_total: 195, triggers: 0 });
+  await expect(btn.locator('.n')).toHaveText('—');
+  await expect(btn).not.toHaveAttribute('title', /.+/);
 });
 
 test('rutinas: el panel dice en llano cómo se dispara cada una y qué hace, y marca la que no correrá', async () => {

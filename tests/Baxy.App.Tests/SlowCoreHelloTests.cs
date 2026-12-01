@@ -123,24 +123,88 @@ public sealed class SlowCoreHelloTests
     // ARR3D (C4, R1): a guard, not the proof of the reorder: with a child still holding the core's output open the channel
     // does not end and only the exit tells, so the end is seen when it comes, not after the whole budget. Setting the
     // fields before the exit's subscription closes a window of microseconds that no test can force.
+    // FLAKY1 (1): the child (cmd, and the ping under it) is outside the core's job by design (childrenOutside: what the
+    // core opens for the person outlives it), so nothing ended it: it stayed ~11 s after the test. The stand-in writes the
+    // ids of what it opened; the test ends them by id, with their tree, and checks that none is left.
     [Test]
     public async Task ACoreThatEndsWhileAChildHoldsItsChannelIsSeenWhenItEnds()
     {
         int lates = 0;
+        string opened = Path.Combine(_folder, "children.txt");
+        DateTime begun = DateTime.Now;
         await using var client = StandIn(
-            "Start-Process -FilePath cmd.exe -ArgumentList '/c','ping -n 12 127.0.0.1 >nul' -NoNewWindow; Start-Sleep -Milliseconds 500; exit 3");
+            "$c = Start-Process -FilePath cmd.exe -ArgumentList '/c','ping -n 12 127.0.0.1 >nul' -NoNewWindow -PassThru; "
+            + "$p = $null; for ($i = 0; $i -lt 250 -and -not $p; $i++) { "
+            + "$p = Get-CimInstance Win32_Process -Filter \"ParentProcessId=$($c.Id) AND Name='PING.EXE'\"; "
+            + "if (-not $p) { Start-Sleep -Milliseconds 20 } }; "
+            + $"[IO.File]::WriteAllText('{opened}', \"$($c.Id) $($p.ProcessId)\"); Start-Sleep -Milliseconds 500; exit 3");
         var clock = Stopwatch.StartNew();
+        int[] children = [];
+        try
+        {
+            Assert.That(
+                async () => await client.StartAsync(
+                    TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60), () => Interlocked.Increment(ref lates),
+                    CancellationToken.None),
+                Throws.InstanceOf<IOException>());
+            Assert.Multiple(() =>
+            {
+                Assert.That(clock.Elapsed, Is.LessThan(TimeSpan.FromSeconds(20)), "seen when it ended, not after 60 s");
+                Assert.That(lates, Is.Zero);
+            });
+        }
+        finally
+        {
+            children = OpenedBy(opened);
+            EndTrees(children, begun);
+        }
 
-        Assert.That(
-            async () => await client.StartAsync(
-                TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60), () => Interlocked.Increment(ref lates),
-                CancellationToken.None),
-            Throws.InstanceOf<IOException>());
         Assert.Multiple(() =>
         {
-            Assert.That(clock.Elapsed, Is.LessThan(TimeSpan.FromSeconds(20)), "seen when it ended, not after 60 s");
-            Assert.That(lates, Is.Zero);
+            Assert.That(children, Has.Length.EqualTo(2), "the stand-in said the ids of the cmd and of its ping");
+            Assert.That(children.Where(Running), Is.Empty, "nothing the test opened is left running");
         });
+    }
+
+    // The ids the stand-in wrote (cmd's, then its ping's); none if it wrote nothing.
+    private static int[] OpenedBy(string file) => File.Exists(file)
+        ? [.. File.ReadAllText(file).Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(int.Parse)]
+        : [];
+
+    // Each one, by its id and with what it started, only if it is the one this test opened (started since the test began;
+    // an id can be reused once its process ended).
+    private static void EndTrees(IEnumerable<int> ids, DateTime begun)
+    {
+        foreach (int id in ids)
+        {
+            try
+            {
+                using Process process = Process.GetProcessById(id);
+                if (process.StartTime >= begun.AddSeconds(-1))
+                {
+                    process.Kill(entireProcessTree: true);
+                    process.WaitForExit(TimeSpan.FromSeconds(10));
+                }
+            }
+            catch (Exception exception) when (exception is ArgumentException or InvalidOperationException
+                or System.ComponentModel.Win32Exception)
+            {
+                // It ended already.
+            }
+        }
+    }
+
+    private static bool Running(int id)
+    {
+        try
+        {
+            using Process process = Process.GetProcessById(id);
+            return !process.HasExited;
+        }
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
+        {
+            return false;
+        }
     }
 
     // The healthy hellos measured in the App (ARR3B) ended by 8.8 s; the late ones were killed at 10 s and the third core
@@ -219,6 +283,13 @@ public sealed class SlowCoreHelloTests
             Convert.ToBase64String(Encoding.Unicode.GetBytes(script)),
         ],
     };
+
+    // FLAKY1: the same hello, said once the file <paramref name="gate"/> exists (the test opens the gate).
+    internal static string HelloWhen(string folder, string gate) =>
+        HelloAfter(folder, TimeSpan.Zero).Replace(
+            "Start-Sleep -Milliseconds 0; ",
+            $"while (-not [IO.File]::Exists('{gate}')) {{ Start-Sleep -Milliseconds 50 }}; ",
+            StringComparison.Ordinal);
 
     // A real hello (the operations the interface requires) with the stand-in's own process id, said after the wait.
     internal static string HelloAfter(string folder, TimeSpan wait)

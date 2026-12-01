@@ -1167,6 +1167,10 @@ internal sealed class WindowsKnownFileAdapter : IExternalOperationAdapter
         if (!string.Equals(observedSha256, expectedSha256, StringComparison.Ordinal))
             return ExternalJson.Failure(operation, "known_edit_postread_failed", effectObserved: true);
         string observedText = TextFileEncoding.Decode(observed);
+        // SAYV2 (e2e final6c V6E048: an edit of one line, told as if the file were replaced whole): how many lines with text
+        // the file had, how many of them it still has (TextLoss's count: spaces around and order ignored), and how many it
+        // has now.
+        (int linesBefore, int linesKept, int lines) = TextLoss.LinesOf(plan!.Text, observedText);
         return ExternalJson.Success(operation, ExternalJson.Create(writer =>
         {
             writer.WriteStartObject(); writer.WriteNumber("version", 1);
@@ -1177,6 +1181,9 @@ internal sealed class WindowsKnownFileAdapter : IExternalOperationAdapter
             writer.WriteNumber("newTextOccurrences",
                 newText.Length == 0 ? 0 : TextReplacement.Occurrences(observedText, newText));
             writer.WriteNumber("characters", observedText.Length);
+            writer.WriteNumber("linesBefore", linesBefore);
+            writer.WriteNumber("linesKept", linesKept);
+            writer.WriteNumber("lines", lines);
             writer.WriteString("previousSha256", previousSha256);
             writer.WriteString("sha256", observedSha256);
             writer.WriteBoolean("previousVersionRecycled", true);

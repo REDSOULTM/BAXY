@@ -162,6 +162,7 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
                 MindForTurn = MindForTurnAsync,
                 Registry = () => _retryableOperations,
                 MemoryProtector = () => _memoryProtector,
+                BrowserMark = Path.Combine(MemoryOperationProtector.DataRootPath(), BrowserMark.FileName),
                 Publish = (text, route) =>
                 {
                     // A heartbeat speaks only when the person is free; otherwise its words are a notification.
@@ -520,6 +521,9 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
 
     internal void UseCoreClientForTests(CoreProcessClient client) => _coreClient = client;
 
+    /// <summary>FLAKY1: the core each start launches (a stand-in that says hello late), so a test runs InitializeAsync whole.</summary>
+    internal Func<CoreProcessClient>? NewCoreClientForTests { get; init; }
+
     /// <summary>
     /// The notice a start gives when its core has not said hello within the usual time. It reaches the interface's thread
     /// and marks the start only if that core is still the current one and has not said hello by then (ARR3C blind review).
@@ -866,7 +870,7 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
             await _coreClient.DisposeAsync();
         }
 
-        var client = new CoreProcessClient();
+        CoreProcessClient client = NewCoreClientForTests?.Invoke() ?? new CoreProcessClient();
         Volatile.Write(ref _coreDisconnectObserved, 0);
         Action disconnectedHandler = () => OnCoreDisconnected(client);
         _coreDisconnectedHandler = disconnectedHandler;
@@ -1053,8 +1057,86 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
     }
 
     /// <summary>The session's conversation as the mind holds it, to keep with the session the view shows.</summary>
-    internal async Task<JsonArray?> ExportMindSessionAsync(CancellationToken cancellationToken) =>
-        _mindClient is { IsReady: true } mind ? await mind.SessionExportAsync(cancellationToken) : null;
+    /// <remarks>FIXW11 (RVW11 I3): none from a mind that holds a conversation «olvidar todo» took
+    /// (<see cref="SessionOpening.GoneHeld"/>): kept under the id on screen, it came back to the disk.</remarks>
+    /// <remarks>FIXW11 (blind review, C1): none either when what the mind holds changed while it exported (a conversation
+    /// opened, a new one, or one «olvidar todo» took): an export asked while another conversation opens waits behind its
+    /// session.load and comes back with that one, which may be gone by then.</remarks>
+    internal async Task<JsonArray?> ExportMindSessionAsync(CancellationToken cancellationToken)
+    {
+        // FIXW11 (second blind reading, B1): asked while a change is on its way to the mind, the export waits behind it and
+        // comes back with what it brought, and the change's own return may reach the view after the export's: it is not
+        // asked.
+        if (_mindClient is not { IsReady: true } mind || ReferenceEquals(mind, _holdsForgotten)
+            || Volatile.Read(ref _mindChanging) > 0)
+        {
+            return null;
+        }
+
+        int held = Volatile.Read(ref _mindHolds);
+        JsonArray? conversation = await mind.SessionExportAsync(cancellationToken);
+        return held == Volatile.Read(ref _mindHolds) && !ReferenceEquals(mind, _holdsForgotten) ? conversation : null;
+    }
+
+    // FIXW11 (blind review, C1): what the mind holds changes (or may have changed) from here: an export across it is not
+    // the conversation on screen's.
+    private void MindHoldsAnother() => Interlocked.Increment(ref _mindHolds);
+
+    // FIXW11 (second blind reading, B1): a change of what the mind holds asked of it, until its answer came back.
+    private void MindChangeStarts()
+    {
+        Interlocked.Increment(ref _mindChanging);
+        MindHoldsAnother();
+    }
+
+    private void MindChangeEnds()
+    {
+        MindHoldsAnother();
+        Interlocked.Decrement(ref _mindChanging);
+    }
+
+    // FIXW11 (RVW11 I3): inside the turn's gate, before the model reads anything: a mind that holds what «olvidar todo» took
+    // gets the conversation on screen back as it was kept (or starts over, with none kept). False when it could not: the
+    // model does not read the forgotten conversation, and the turn does not run. A mind that is not up holds nothing to
+    // read; one that starts is given the one on screen (KeptConversation).
+    private async Task<bool> MindLeftTheForgottenAsync(CancellationToken cancellationToken)
+    {
+        if (_holdsForgotten is not { } held)
+        {
+            return true;
+        }
+
+        if (!ReferenceEquals(held, _mindClient))
+        {
+            _holdsForgotten = null;
+            return true;
+        }
+
+        if (!held.IsReady)
+        {
+            return true;
+        }
+
+        bool back;
+        MindChangeStarts();
+        try
+        {
+            back = KeptConversation?.Invoke() is { Count: > 0 } kept
+                ? await held.SessionLoadAsync(kept, cancellationToken)
+                : await held.NewSessionAsync(cancellationToken);
+        }
+        finally
+        {
+            MindChangeEnds();
+        }
+
+        if (back && ReferenceEquals(held, _holdsForgotten))
+        {
+            _holdsForgotten = null;
+        }
+
+        return back;
+    }
 
     /// <summary>The model's name for a conversation that closed (its mind conversation as exported), or null. Only a model on
     /// this PC names it (INT17, revisión ciega): by API the whole conversation would go to the company to be named, also one
@@ -1085,28 +1167,70 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
         }
     }
 
-    /// <summary>Opens a kept session: nothing pending survives, the mind gets its conversation back and the transcript
-    /// the heartbeat reads is that session's words.</summary>
-    internal async Task<bool> OpenSessionAsync(JsonArray? mindConversation,
-        IReadOnlyList<ConversationMessage> messages, CancellationToken cancellationToken)
+    /// <summary>How an opening ended (<see cref="OpenKeptSessionAsync"/>).</summary>
+    internal enum SessionOpening
+    {
+        /// <summary>The mind and the view hold the conversation opened.</summary>
+        Opened,
+
+        /// <summary>Nothing changed: the turn was taken, no mind is up, or the mind did not load it.</summary>
+        NotOpened,
+
+        /// <summary>It was gone once the mind loaded it, and the mind and the view started over.</summary>
+        GoneStartedOver,
+
+        /// <summary>It was gone once the mind loaded it and the mind could not start over: the view keeps the one on
+        /// screen, and the mind holds the gone one until it is given that one back.</summary>
+        GoneHeld,
+    }
+
+    /// <summary>
+    /// Opens a kept session: nothing pending survives, the mind gets its conversation back and the transcript the
+    /// heartbeat reads is that session's words; and <paramref name="stillKept"/> is asked once the mind loaded it, still
+    /// holding the turn. FIXW11 (blind review, C3): asked after the turn was let go, a turn or a heartbeat waiting for it could run
+    /// first and the model read a conversation «olvidar todo» took while the mind loaded it.
+    /// FIXW12 (RVW12 I-1): <paramref name="settled"/> is told how it ended (not when nothing changed), still holding the turn
+    /// too: the view's channel shows the conversation opened, or the new one, before a turn waiting for it runs.
+    /// </summary>
+    internal async Task<SessionOpening> OpenKeptSessionAsync(JsonArray? mindConversation,
+        IReadOnlyList<ConversationMessage> messages, Func<bool> stillKept, Action<SessionOpening>? settled,
+        CancellationToken cancellationToken)
     {
         // 2026-10-22, review of the App: the opening holds the turn while the mind loads the session; a person's turn
         // sent meanwhile ran across it (its words cleared with the old conversation) and a heartbeat could start.
         if (IsBusy || _mindClient is not { IsReady: true } mind || !_turnGate.Wait(0, CancellationToken.None))
         {
-            return false;
+            return SessionOpening.NotOpened;
         }
 
         try
         {
-            bool loaded = mindConversation is { Count: > 0 }
-                ? await mind.SessionLoadAsync(mindConversation, cancellationToken)
-                : await mind.NewSessionAsync(cancellationToken);
-            if (!loaded)
+            bool loaded;
+            MindChangeStarts();
+            try
             {
-                return false;
+                loaded = mindConversation is { Count: > 0 }
+                    ? await mind.SessionLoadAsync(mindConversation, cancellationToken)
+                    : await mind.NewSessionAsync(cancellationToken);
+            }
+            finally
+            {
+                MindChangeEnds();
             }
 
+            if (!loaded)
+            {
+                return SessionOpening.NotOpened;
+            }
+
+            if (!stillKept())
+            {
+                SessionOpening gone = await StartOverFromTheGoneAsync(mind, cancellationToken);
+                settled?.Invoke(gone);
+                return gone;
+            }
+
+            _holdsForgotten = null;
             _loop.Reset();
             Messages.Clear();
             foreach (ConversationMessage message in messages)
@@ -1116,7 +1240,8 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
 
             OnPropertyChanged(nameof(HasPendingConfirmation));
             StatusDescription = IdleStatus();
-            return true;
+            settled?.Invoke(SessionOpening.Opened);
+            return SessionOpening.Opened;
         }
         finally
         {
@@ -1124,9 +1249,49 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
         }
     }
 
+    // FIXW11 (blind review, C3): inside the opening's turn, the conversation the mind just loaded is gone: the mind starts
+    // over, and the view with it; if it cannot, the view keeps the one on screen (its words stay for the heartbeat) and
+    // the mind is marked as holding the gone one: until it starts over or loads another, what it exports is not kept
+    // (ExportMindSessionAsync), and a turn or a heartbeat first gives it the one on screen back (MindLeftTheForgottenAsync).
+    private async Task<SessionOpening> StartOverFromTheGoneAsync(MindSidecarClient mind, CancellationToken cancellationToken)
+    {
+        bool started;
+        MindChangeStarts();
+        try
+        {
+            started = await mind.NewSessionAsync(cancellationToken);
+        }
+        finally
+        {
+            MindChangeEnds();
+        }
+
+        if (!started)
+        {
+            _holdsForgotten = mind;
+            return SessionOpening.GoneHeld;
+        }
+
+        _holdsForgotten = null;
+        _loop.Reset();
+        Messages.Clear();
+        OnPropertyChanged(nameof(HasPendingConfirmation));
+        StatusDescription = IdleStatus();
+        return SessionOpening.GoneStartedOver;
+    }
+
     /// <summary>The mind's conversation of the session the view shows, as the view's channel last kept it, or null: what
     /// a mind that starts is given back.</summary>
     internal Func<JsonArray?>? KeptConversation { get; set; }
+
+    // FIXW11 (RVW11 I3): the mind that holds a conversation «olvidar todo» took, or null (SessionOpening.GoneHeld).
+    private MindSidecarClient? _holdsForgotten;
+
+    // FIXW11 (blind review, C1): counts the changes of what the mind holds (MindHoldsAnother).
+    private int _mindHolds;
+
+    // FIXW11 (second blind reading, B1): the changes of what the mind holds asked of it and not answered yet.
+    private int _mindChanging;
 
     /// <summary>Keeps the conversation the view shows with the mind that serves it (the view's channel asks it for its own
     /// and saves both), before a relaunch ends that mind.</summary>
@@ -1200,7 +1365,13 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
         _beatInterrupt = new CancellationTokenSource();
         try
         {
-            await _loop.RunBeatAsync(moment, cancellationToken, _beatInterrupt.Token);
+            if (await MindLeftTheForgottenAsync(cancellationToken))
+            {
+                // FIXW11 (blind review, C2): the moment's words were read before its engine round trips; a conversation
+                // opened, started over or deleted meanwhile left them behind. Holding the turn, they are the ones now.
+                HeartbeatMoment.Reread(moment, [.. Messages]);
+                await _loop.RunBeatAsync(moment, cancellationToken, _beatInterrupt.Token);
+            }
         }
         finally
         {
@@ -1264,6 +1435,13 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
         StatusDescription = "understanding";
         try
         {
+            if (!await MindLeftTheForgottenAsync(cancellationToken))
+            {
+                LastTurnFailure = "turn_failed";
+                ShellTraceSink.Record(ShellTraceScopes.Turn, turnTraceId, ShellTraceStages.TurnError, "mind_holds_forgotten");
+                return;
+            }
+
             await turn();
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -1328,11 +1506,26 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
 
         try
         {
-            if (_mindClient is { IsReady: true } mind && !await mind.NewSessionAsync(cancellationToken))
+            if (_mindClient is { IsReady: true } mind)
             {
-                return false;
+                bool started;
+                MindChangeStarts();
+                try
+                {
+                    started = await mind.NewSessionAsync(cancellationToken);
+                }
+                finally
+                {
+                    MindChangeEnds();
+                }
+
+                if (!started)
+                {
+                    return false;
+                }
             }
 
+            _holdsForgotten = null;
             _loop.Reset();
             Messages.Clear();
             if (silence)
@@ -2072,6 +2265,8 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
             (IReadOnlySet<string> withheld, int keptAtStart) = ToolProfileState.Weigh(
                 Baxy.Kernel.Operations.ProductCatalog.ToolDescriptors.Select(static descriptor => descriptor.Name));
             int configuredKept = keptAtStart;
+            // FIL6: the memory's switch the mind is configured with, read once beside the set it withholds, and kept for «Listo».
+            bool configuredMemoryOff = ToolProfileState.MemoryOff;
             // REM7: read again when the catalog is configured, after the core's hello and memory.status (MEM3), which
             // this start does not wait for.
             mind = new MindSidecarClient
@@ -2081,11 +2276,15 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
                 WithheldNow = () =>
                 {
                     // The figure goes with the set the mind is configured with, read from the profile together.
+                    configuredMemoryOff = ToolProfileState.MemoryOff;
                     (IReadOnlySet<string> now, configuredKept) = ToolProfileState.Weigh(
-                        Baxy.Kernel.Operations.ProductCatalog.ToolDescriptors.Select(static descriptor => descriptor.Name));
+                        Baxy.Kernel.Operations.ProductCatalog.ToolDescriptors.Select(static descriptor => descriptor.Name),
+                        configuredMemoryOff);
+                    // FIL6: the rail says what the mind takes as it takes it, not the hello's figure until «Listo».
+                    ToolProfileState.Configured(identity, configuredKept);
                     return now;
                 },
-                MemoryOffNow = () => ToolProfileState.MemoryOff,
+                MemoryOffNow = () => configuredMemoryOff,
                 CardSaid = (fit, memory) => ToolProfileState.FitCard(fit is not null && ownModel
                     && orElse.FirstOrDefault(smaller => smaller.Need == fit.Needs) is { Profile: { } fitting }
                         ? new ToolProfile.CardFitted(fitting, fit.FreeMb, fit.NeedMb) : null, ownModel ? memory?.Short : null, identity),
@@ -2093,12 +2292,14 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
             };
             mind.ModelReading += OnMindReading;
             mind.ModelReading += MeasureRead;
-            // FT/proveedores goal (review of the App): the mind waits up to 600 s for its model to load (wait_ready in
-            // __main__.py) before it says catalog.ready; at 120 s the App ended a slow but healthy load (no GPU, a cold
+            // FT/proveedores goal (review of the App): the mind waits for its model to load (wait_ready in
+            // __main__.py; ARR7: 600 s, and past them while its server reads the model or touches pages) before it says
+            // catalog.ready; at 120 s the App ended a slow but healthy load (no GPU, a cold
             // disk) and relaunched it for ever. A model server that dies is told at once (startup_failure). Uso 84: the
-            // 600 s are a window the mind's progress through its prompt prefix starts again (a cold read took 167.5 s on
+            // window is one the mind's progress through its prompt prefix starts again (a cold read took 167.5 s on
             // an AMD RX 7600, longer on a slower GPU), within MindSidecarClient.StartupCeiling.
-            bool started = await mind.TryStartAsync(catalog, TimeSpan.FromSeconds(600), linked.Token);
+            // FIXW12 (RVW12 I-3): a minute past the mind's own cut of a load that never worked (StartWindow).
+            bool started = await mind.TryStartAsync(catalog, MindSidecarClient.StartWindow, linked.Token);
             mind.ModelReading -= OnMindReading;
             mind.ModelReading -= MeasureRead;
             _mindOnProcessor = mind.ComputesOnProcessor == true;
@@ -2146,7 +2347,7 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
             _voiceSettled = voiceSettled.Task;
             _mindClient = mind;
             BehaviorState.Started(behavior);
-            ToolProfileState.Started(mind.ConfiguredWithheld ?? withheld, identity, configuredKept);
+            ToolProfileState.Started(mind.ConfiguredWithheld ?? withheld, identity, configuredKept, configuredMemoryOff);
             LanguageState.Started(mind.ConfiguredLanguage);
             FactoryBehavior = mind.FactoryBehavior ?? FactoryBehavior;
             // MOD1 D5: what this start took to read the prefix whole, if it did, is this PC's measure from now on.
@@ -2379,11 +2580,12 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
             return;
         }
 
-        // A mind starting on the translator stopped here would wait out its 600 s on a port with nobody there. API1 (a friend
-        // of the owner's, 4 GB card, 12-11-2026): one starting on BAXY's own model is cut too. It serves a choice the person
-        // left, and on a PC that reads the model too slowly it held the switch for up to 45 min (StartupCeiling): «Cambiando…»
-        // for ever, behind a card preparing the model the switch says it no longer loads. Its mind ends with its process's
-        // job, and the llama-server it started with it (LocalJsonlSidecarProcess, KillOnJobClose).
+        // A mind starting on the translator stopped here would wait on a port with nobody there, up to its start window
+        // (MindSidecarClient.StartWindow, 660 s). API1 (a friend of the owner's, 4 GB card, 12-11-2026): one starting
+        // on BAXY's own model is cut too. It serves a choice the person left, and on a PC that reads the model too
+        // slowly it held the switch for up to 45 min (StartupCeiling): «Cambiando…» for ever, behind a card preparing
+        // the model the switch says it no longer loads. Its mind ends with its process's job, and the llama-server it
+        // started with it (LocalJsonlSidecarProcess, KillOnJobClose).
         _ = model.Cut();
         CancellationTokenSource cut = _mindStartCut;
         _mindStartCut = new CancellationTokenSource();
@@ -3181,11 +3383,15 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
     /// </summary>
     internal async Task WaitForCoreRecoveryAsync(TimeSpan limit)
     {
+        // FLAKY1 (4): the end of the wait comes back on the caller's thread; by then the recovery may have ended or another
+        // taken its place, and judging the field then let the wait's own timeout out to the turn. The recovery waited for is
+        // judged, and only its own failure goes out.
+        Task recovery = _coreRecovery;
         try
         {
-            await _coreRecovery.WaitAsync(limit, CoreWaitClock).ConfigureAwait(true);
+            await recovery.WaitAsync(limit, CoreWaitClock).ConfigureAwait(true);
         }
-        catch (TimeoutException) when (!_coreRecovery.IsCompleted)
+        catch (TimeoutException timeout) when (!ReferenceEquals(timeout, recovery.Exception?.InnerException))
         {
         }
     }

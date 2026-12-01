@@ -1228,7 +1228,7 @@ internal sealed class FieldProductChannel : IAsyncDisposable
         string id = _transcript.NextId("k");
         JsonObject card = FieldStepProjection.Card(id, asked.Proposal ? "proposal" : "confirm",
             asked.Operation, asked.Arguments, asked.Risk, asked.ExpiresUtc, context, english, asked.EffectStarted, asked.Cause,
-            asked.Shown, asked.Said);
+            asked.Shown);
         _pendingCard = (id, asked);
         Publish(ItemEvent(_transcript.Card(card)));
     }
@@ -1592,7 +1592,8 @@ internal sealed class FieldProductChannel : IAsyncDisposable
     }
 
     // Keeps the current conversation (what the view showed and the mind's own) when it holds anything: the mind's
-    // conversation it kept, or null when there was nothing to keep or the mind exported none.
+    // conversation it kept, or null when there was nothing to keep, the mind exported none or another conversation took
+    // the view while it exported.
     private async Task<JsonArray?> SaveCurrentAsync(CancellationToken? cancellationToken = null)
     {
         if (_transcript.Items.Count == 0)
@@ -1600,6 +1601,7 @@ internal sealed class FieldProductChannel : IAsyncDisposable
             return null;
         }
 
+        string id = _sessionId;
         JsonArray? mind;
         try
         {
@@ -1612,11 +1614,19 @@ internal sealed class FieldProductChannel : IAsyncDisposable
             mind = null;
         }
 
+        // SAVE159 (RVLIN159F m-1): the export's return can reach the view after that of session.new; «borrar todas», a new
+        // conversation or another opened (StartSession, always another id) then ran first, and this mind is of the one that
+        // went: kept, it would come back under the new id. That one kept itself before it went, or was deleted.
+        if (id != _sessionId)
+        {
+            return null;
+        }
+
         // A mind lost in the turn exports nothing: its conversation stays as last kept, for the one that starts next
         // (2026-10-22, review of the App: the save wrote it away and the relaunched mind had nothing to get back).
         mind ??= _sessions.Load(_sessionId)?.Mind;
-        Kept(_sessions.Save(new FieldSessionStore.Session(_sessionId, SessionTitle, _sessionCreated, DateTimeOffset.UtcNow,
-            _transcript.Snapshot(), mind, _sessionLabelBy)));
+        Kept(_sessions.Save(() => new FieldSessionStore.Session(_sessionId, SessionTitle, _sessionCreated, DateTimeOffset.UtcNow,
+            _transcript.KeptSnapshot(), mind, _sessionLabelBy)));
         Publish(SurfacesEvent());
         return mind;
     }
@@ -1696,8 +1706,9 @@ internal sealed class FieldProductChannel : IAsyncDisposable
             return;
         }
 
-        if (_sessions.Load(closed.Id) is { } kept && kept.LabelBy != FieldSessionStore.LabelByPerson
-            && _sessions.Save(kept with { Label = title, LabelBy = FieldSessionStore.LabelByModel }))
+        if (_sessions.Update(closed.Id, kept => kept.LabelBy != FieldSessionStore.LabelByPerson
+                ? kept with { Label = title, LabelBy = FieldSessionStore.LabelByModel }
+                : null))
         {
             Interlocked.Increment(ref _sessionsRevision);
             Publish(SurfacesEvent());
@@ -1757,8 +1768,7 @@ internal sealed class FieldProductChannel : IAsyncDisposable
         _openNamed = true;
         _sessionLabel = title;
         _labelHeardUnsure = false; // a later request never takes the name back to a first sentence (VIS3)
-        if (_sessions.Load(id) is { } kept && kept.LabelBy == FieldSessionStore.LabelByFirst
-            && _sessions.Save(kept with { Label = title }))
+        if (_sessions.Update(id, kept => kept.LabelBy == FieldSessionStore.LabelByFirst ? kept with { Label = title } : null))
         {
             Interlocked.Increment(ref _sessionsRevision);
         }
@@ -1803,6 +1813,14 @@ internal sealed class FieldProductChannel : IAsyncDisposable
         }
 
         (string Id, JsonArray Mind)? closing = Closing(await SaveCurrentAsync().ConfigureAwait(true));
+        // SAVE159 (blind review): «olvidar todo» does not wait for the turn, and «borrar todas» may run first (the order of
+        // RVLIN159F m-1): either may have taken this one while the one on screen was kept. Gone, it is not opened.
+        if (_sessions.Load(id) is not { } still)
+        {
+            return Error("session_not_found", 404);
+        }
+
+        kept = still;
         // The heartbeat reads the session's words; the mind gets its own conversation back as it was kept.
         var messages = new List<ConversationMessage>();
         foreach (JsonNode? node in kept.Items)
@@ -1815,12 +1833,33 @@ internal sealed class FieldProductChannel : IAsyncDisposable
             }
         }
 
-        if (!await _viewModel.OpenSessionAsync(kept.Mind, messages, _lifetimeCancellation).ConfigureAwait(true))
+        // FIXW11 (blind review, C3): whether it is still kept is asked once the mind loaded it, before the turn is let go.
+        // FIXW12 (RVW12 I-1): and the view's conversation is the one opened (or a new one, once it was gone and the mind
+        // started over) before the turn is let go too: a turn or a heartbeat that waited for it runs in that one, and
+        // «olvidar todo» after it keeps it as the one on screen.
+        MainWindowViewModel.SessionOpening opening = await _viewModel.OpenKeptSessionAsync(kept.Mind, messages,
+            () => _sessions.Load(id) is not null, settled =>
+            {
+                if (settled == MainWindowViewModel.SessionOpening.Opened)
+                {
+                    StartSession(kept.Id, kept.Label, kept.Created, kept.Items, kept.LabelBy);
+                }
+                else if (settled == MainWindowViewModel.SessionOpening.GoneStartedOver)
+                {
+                    StartSession(NewSessionId(), null, DateTimeOffset.UtcNow, null);
+                }
+            }, _lifetimeCancellation).ConfigureAwait(true);
+        switch (opening)
         {
-            return Error("session_not_opened", 409);
+            case MainWindowViewModel.SessionOpening.NotOpened:
+                return Error("session_not_opened", 409);
+            case MainWindowViewModel.SessionOpening.GoneStartedOver:
+            case MainWindowViewModel.SessionOpening.GoneHeld:
+                return Error("session_not_found", 404);
+            default:
+                break;
         }
 
-        StartSession(kept.Id, kept.Label, kept.Created, kept.Items, kept.LabelBy);
         UnhandledFailures.Watch(NameClosedAsync(closing), "conversation.name");
         return Json(new JsonObject { ["ok"] = true });
     }

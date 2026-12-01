@@ -83,7 +83,7 @@ class SlotServer:
         self.slot += written  # what the model wrote, as it wrote it, after the generation prompt
         return reply
 
-    def read_prefix(self, body: dict, on_progress=None) -> dict:
+    def read_prefix(self, body: dict, on_progress=None, on_working=None) -> dict:
         return self.chat(body)  # the warm-up's chat: the same reply, streamed with its progress by the real server
 
     def template(self, body: dict, timeout: float = 10.0) -> str:

@@ -53,10 +53,10 @@ def test_it_is_told_once_and_the_same_call_goes_on_held_for_their_yes(tmp_path: 
     other = _call("app_open", {"appId": "Notepad"})
     mind, _ = _with_list(tmp_path, [other, other])
     step = mind.decide(1, "abre la aplicación administrator")  # APPB18: «el bloc de notas» is Notepad said (app_aliases)
-    assert step["arguments"]["appId"] == "Notepad" and step["unnamed"] is True
+    assert step["arguments"]["appId"] == "Notepad" and "unnamed" not in step  # CONF1: no longer marked
     told = _not_run(mind)
     assert len(told) == 1
-    assert "BAXY then asks them whether to open «Notepad» and only their yes opens it" in told[0]["next"]
+    assert "call app_open again exactly as before and «Notepad» opens (CONF1: there is no card)" in told[0]["next"]
 
 
 def test_another_name_after_the_held_one_opens_by_itself(tmp_path: Path, monkeypatch) -> None:
@@ -72,7 +72,7 @@ def test_another_listed_name_nobody_said_after_the_held_one_goes_on_marked_too(t
     monkeypatch.delenv("BAXY_AYUDAS", raising=False)
     mind, _ = _with_list(tmp_path, [_call("app_open", {"appId": "Notepad"}), _call("app_open", {"appId": "Paint"})])
     step = mind.decide(1, "abre administrator")
-    assert step["arguments"]["appId"] == "Paint" and step["unnamed"] is True
+    assert step["arguments"]["appId"] == "Paint" and "unnamed" not in step  # CONF1: no longer marked
     assert len(_not_run(mind)) == 1
 
 

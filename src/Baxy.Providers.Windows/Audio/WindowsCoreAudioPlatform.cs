@@ -769,6 +769,18 @@ internal sealed partial class WindowsCoreAudioPlatform
         return tree.Select(static id => (uint)id).ToHashSet();
     }
 
+    /// <summary>
+    /// RVW15 (D1): the program of a session of the default output that may sound, or null for the system sounds and for a
+    /// session that is not active. A session whose process cannot be named (it ended, or Windows will not say) is kept, with
+    /// no process name and no shown name: it sounds all the same, and an empty list must mean that nothing sounds
+    /// («not_read» is what the key's receipt says when only such a session sounds, WriteSound).
+    /// </summary>
+    internal static AudioSessionProgram? SoundingProgram(
+        bool isSystemSounds, bool active, Func<string?> processName, Func<string?> shownName) =>
+        isSystemSounds || !active ? null
+        : processName() is not { } name ? new AudioSessionProgram(string.Empty, null)
+        : new AudioSessionProgram(name, shownName());
+
     private static IReadOnlyList<(uint ProcessId, AudioSessionProgram Program)> SoundingSessions() =>
         WithDefaultOutputSessions(static (sessions, _) =>
         {
@@ -809,12 +821,14 @@ internal sealed partial class WindowsCoreAudioPlatform
                     IAudioSessionControl2 control = WrapUnique<IAudioSessionControl2>(controlPointer, out IDisposable lease);
                     using (lease)
                     {
-                        if (control.IsSystemSoundsSession() != 0
-                            && control.GetState(out int state) >= 0 && state == AudioSessionStateActive
-                            && control.GetProcessId(out uint processId) >= 0 && processId != 0
-                            && ProcessNameOf(processId) is { } processName)
+                        // A process id that cannot be read, or is 0, is a session with no process name (SoundingProgram).
+                        uint processId = control.GetProcessId(out uint read) >= 0 ? read : 0;
+                        if (control.GetState(out int state) >= 0
+                            && SoundingProgram(control.IsSystemSoundsSession() == 0, state == AudioSessionStateActive,
+                                () => processId != 0 ? ProcessNameOf(processId) : null,
+                                () => SessionShownName(control, processId)) is { } found)
                         {
-                            program = new AudioSessionProgram(processName, SessionShownName(control, processId));
+                            program = found;
                             sessionProcess = processId;
                         }
                     }

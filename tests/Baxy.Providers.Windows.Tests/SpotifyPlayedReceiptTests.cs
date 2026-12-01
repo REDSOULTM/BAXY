@@ -106,7 +106,70 @@ public sealed class SpotifyPlayedReceiptTests
         Assert.Multiple(() =>
         {
             Assert.That(receipt.Verified, Is.True);
-            Assert.That(receipt.Result!.Value.TryGetProperty("queryMatched", out _), Is.EqualTo(mismatch));
+            Assert.That(receipt.Result!.Value.TryGetProperty("queryWordsInNowPlaying", out _), Is.EqualTo(mismatch));
+        });
+    }
+
+    // SPOT2 (RCB1 caso 2, MUSV1 fila 7): a search whose now-playing line holds none of its words carries its own state,
+    // in the positive («queryWordsInNowPlaying»), never the boolean that carried the false claim's name («queryMatched»). What
+    // played, what played before and what was searched stay as the script read them.
+    [Test]
+    public async Task ASearchWhoseNowPlayingHoldsNoWordOfItCarriesTheCountNotAConclusion()
+    {
+        var adapter = new SpotifyDesktopAdapter(new Runner(Answer(
+            true, null, "Reproducir", line: "hojas de papel de tomas arrieta", title: "Tomas Arrieta - Hojas de Papel",
+            evidence: "now_playing_changed")));
+
+        ExternalCapabilityReceipt receipt = await adapter.InvokeAsync(
+            "media.play.query", Json("""{"provider":"spotify","query":"Los Andamius Cobri"}"""), CancellationToken.None);
+
+        JsonElement result = receipt.Result!.Value;
+        Assert.Multiple(() =>
+        {
+            Assert.That(receipt.Verified, Is.True, receipt.ErrorCode);
+            Assert.That(result.GetProperty("queryWordsInNowPlaying").GetString(), Is.EqualTo("none"));
+            Assert.That(result.TryGetProperty("queryMatched", out _), Is.False);
+            Assert.That(result.GetProperty("query").GetString(), Is.EqualTo("Los Andamius Cobri"));
+            Assert.That(result.GetProperty("observedNowPlaying").GetString(), Is.EqualTo("hojas de papel de tomas arrieta"));
+            Assert.That(result.GetProperty("beforeNowPlaying").GetString(), Is.EqualTo(StaleLine));
+        });
+    }
+
+    // Controls (as today): what plays holds a word of the search; nothing was read of what plays. Neither carries the
+    // state or the old boolean.
+    [TestCase("""{"provider":"spotify","query":"Hojas de Papel"}""", "hojas de papel de tomas arrieta")]
+    [TestCase("""{"provider":"spotify","query":"Los Andamius Cobri"}""", "")]
+    public async Task ASearchThatPlaysItsWordsOrWithNothingReadCarriesNoState(string arguments, string line)
+    {
+        var adapter = new SpotifyDesktopAdapter(new Runner(Answer(
+            true, null, "Reproducir", line: line, title: line.Length == 0 ? null : "Tomas Arrieta - Hojas de Papel",
+            evidence: "now_playing_changed")));
+
+        ExternalCapabilityReceipt receipt = await adapter.InvokeAsync("media.play.query", Json(arguments), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(receipt.Verified, Is.True, receipt.ErrorCode);
+            Assert.That(receipt.Result!.Value.TryGetProperty("queryWordsInNowPlaying", out _), Is.False);
+            Assert.That(receipt.Result!.Value.TryGetProperty("queryMatched", out _), Is.False);
+        });
+    }
+
+    // A line read blank with a window title that holds none of the words searched: nothing was read of what plays, so no
+    // state (the guard on the line, not on the title).
+    [Test]
+    public async Task ABlankNowPlayingLineWithAnUnrelatedWindowTitleCarriesNoState()
+    {
+        var adapter = new SpotifyDesktopAdapter(new Runner(Answer(
+            true, null, "Reproducir", line: "", title: "Tomas Arrieta - Hojas de Papel", evidence: "now_playing_changed")));
+
+        ExternalCapabilityReceipt receipt = await adapter.InvokeAsync(
+            "media.play.query", Json("""{"provider":"spotify","query":"Los Andamius Cobri"}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(receipt.Verified, Is.True, receipt.ErrorCode);
+            Assert.That(receipt.Result!.Value.TryGetProperty("queryWordsInNowPlaying", out _), Is.False);
         });
     }
 

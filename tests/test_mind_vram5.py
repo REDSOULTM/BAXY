@@ -60,6 +60,8 @@ def _measured(monkeypatch, free: int | None, total: int | None = None, integrate
 
 
 def _given(command: list[str], flag: str) -> str | None:
+    # ANSW2: with the slot of the questions apart, each slot's cells are --kv-unified-per-slot (-c is the pool).
+    flag = "--kv-unified-per-slot" if flag == "-c" and "--kv-unified-per-slot" in command else flag
     return command[command.index(flag) + 1] if flag in command else None
 
 
@@ -221,12 +223,12 @@ def test_a_slow_read_with_the_card_not_full_says_nothing_of_it(tmp_path, monkeyp
 # NVIDIA with memory to spare: the same command as before, but for the output matrix, on the card (VELX1,
 # test_mind_velx1_salida).
 
-def test_nvidia_with_room_has_the_same_command(tmp_path, monkeypatch) -> None:
+def test_nvidia_with_room_has_the_same_command_with_the_slot_of_the_questions_apart(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("BAXY_RENEW_CTX_NEEDS", FACTORY)
     _, command = _launched(monkeypatch, tmp_path, ONE_CUDA)
     assert command is not None
     assert command[command.index("-ngl"):] == [
-        "-ngl", "99", "-c", "77824", "-np", "1", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "--jinja",
+        "-ngl", "99", "-c", "78336", "--kv-unified-per-slot", "77824", "-np", "2", "-kvu", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "--jinja",
         "--reasoning", "off", "--reasoning-budget", "0", "--load-mode", "none", "-cram", "0", "-ctxcp", "10",
         "--slot-save-path", str(tmp_path / "BAXY" / "renew" / "slots")]
     assert COMPLETO < 77824

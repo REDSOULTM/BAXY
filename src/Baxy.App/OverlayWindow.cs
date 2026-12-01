@@ -366,7 +366,7 @@ internal sealed class OverlayWindow : Window
     {
         "working" or "read" => Color.FromRgb(0x8C, 0xA6, 0xFF),
         "ok" or "same" => Color.FromRgb(0x55, 0xC9, 0x94),
-        "ask" or "sent" or "maybe" or "part" => Color.FromRgb(0xE8, 0xB0, 0x4A),
+        "ask" or "sent" or "maybe" or "doubt" or "part" => Color.FromRgb(0xE8, 0xB0, 0x4A),
         "fail" => Color.FromRgb(0xFF, 0x84, 0x66),
         _ => Color.FromRgb(0xA9, 0xB2, 0xC3),
     };
@@ -403,7 +403,7 @@ internal sealed class OverlayWindow : Window
             "ok" or "same" or "read" => ("✓", Color.FromRgb(0x55, 0xC9, 0x94)),
             "fail" => ("✕", Color.FromRgb(0xFF, 0x84, 0x66)),
             "sent" => ("↗", Color.FromRgb(0xE8, 0xB0, 0x4A)),
-            "maybe" => ("?", Color.FromRgb(0xE8, 0xB0, 0x4A)),
+            "maybe" or "doubt" => ("?", Color.FromRgb(0xE8, 0xB0, 0x4A)),
             "skip" => ("–", Color.FromRgb(0xA9, 0xB2, 0xC3)),
             _ => ("◌", Color.FromRgb(0x8C, 0xA6, 0xFF)),
         };

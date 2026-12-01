@@ -1,4 +1,5 @@
-"""The local model server: one llama-server process owned by the mind, one slot, its prompt prefix kept in cache and on disk."""
+"""The local model server: one llama-server process owned by the mind, one slot for the conversation (and, where it fits, one
+for the questions apart: ANSW2, slots()), its prompt prefix kept in cache and on disk."""
 from __future__ import annotations
 
 import hashlib
@@ -12,6 +13,7 @@ import select
 import socket
 import statistics
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -24,7 +26,8 @@ from . import alternation
 from . import call_format as formats
 from . import gguf_shape
 from .gguf_shape import GgufShape
-from .memory import card_room_mb, free_memory_mb, gpu_dedicated_mb, gpu_shared_mb, installed_memory_mb
+from .memory import (card_room_mb, free_memory_mb, gpu_dedicated_mb, gpu_shared_mb, installed_memory_mb, page_faults,
+                     read_bytes)
 
 
 # Uso 95 (F9, uso real 2026-11-04 12:06): how ggml says, in the server's log, that a buffer could not be reserved. The
@@ -95,14 +98,32 @@ class _Advance:
     (time_ms and cache, server-context.cpp:2198-2201 at b11609), and not a mean: each token costs more the more were read
     (_read_cost). A stall whose read fits the ceiling is not slowness (a GPU's driver that hung reads nothing more at any
     pace): it stays a plain TimeoutError, which is relaunched. A turn's request (LlmServer.chat) is not paced: its cost was
-    measured only for the prefix (INT2), so it ends as it did, at the stall or the ceiling."""
+    measured only for the prefix (INT2), so it ends as it did, at the stall or the ceiling.
+
+    ARR6 (VIVO56, 2026-11-29): a server's first batch is also where it does what it does once, and on a cold disk that is
+    slow: on the 1650 the model took 2 min 55 s to load from its hard disk and the first 2,048 tokens did not come in the
+    120 s that followed (warm, 23 s), so a start that was working was taken for a hung one and relaunched («dejó de
+    avanzar»). With ``work``, the server's own count of page faults (memory.page_faults), a window that ends with no
+    progress but with WORK_PAGES or more pages touched since the last advance is not a stall: the server read the disk or
+    loaded code in it, and it has the window again (``on_worked`` is told, the App's window starts again). A hung server
+    touches none (a driver that hung reads nothing more), so it still ends at the stall: at the latest one window later
+    than without ``work``, when it worked in the window before it hung. No more than WORK_WINDOWS such windows in a row
+    (one that faults without end, a PC short of RAM reading the same pages again, is no read); the ceiling is the same.
+    Each window that ended with no progress is kept in ``windows`` (seconds into the read, pages touched or None, whether
+    it was taken as work), for the trace whether the read ends or not."""
 
     def __init__(self, stall: float, ceiling: float, on_progress: Callable[[int, int], None] | None,
-                 on_moved: Callable[[], None] | None = None, *, paced: bool = True) -> None:
+                 on_moved: Callable[[], None] | None = None, *, paced: bool = True,
+                 work: Callable[[], int | None] | None = None, on_worked: Callable[[], None] | None = None) -> None:
         now = time.monotonic()
         self.started = self.moved = now
         self.stall, self.ceiling, self.on_progress, self.on_moved = stall, ceiling, on_progress, on_moved
         self.paced = paced
+        self.work, self.on_worked = work, on_worked
+        self.pages = work() if work is not None else None  # the server's page faults at the last advance
+        self.worked = 0  # the windows that ended with no progress but with the server working (ARR6)
+        self.in_a_row = 0  # of them, since the last progress
+        self.windows: list[tuple[float, int | None, bool]] = []
         self.processed = -1
         self.tokens_per_s: int | None = None
         self.need_s: float | None = None
@@ -134,6 +155,16 @@ class _Advance:
         if read >= PREFIX_PACE_TOKENS and self.need_s > self.ceiling:
             raise ReadTooSlow(self.tokens_per_s, self.need_s)
 
+    def _working(self, now: float) -> bool:
+        """ARR6: whether the server touched WORK_PAGES or more pages since the last advance (or the last window it worked
+        in), and fewer than WORK_WINDOWS windows in a row were taken as work; the count read now is the next window's
+        start. Kept in ``windows``."""
+        pages, self.pages = self.pages, self.work() if self.work is not None else None
+        touched = None if pages is None or self.pages is None else (self.pages - pages) % 2 ** 32
+        working = touched is not None and touched >= WORK_PAGES and self.in_a_row < WORK_WINDOWS
+        self.windows.append((round(now - self.started, 1), touched, working))
+        return working
+
     def __call__(self, chunk: dict[str, Any] | None) -> None:
         now = time.monotonic()
         progress = chunk.get("prompt_progress") if chunk is not None else None
@@ -149,8 +180,17 @@ class _Advance:
                     self.on_progress(processed, total)
         if moved:
             self.moved = now
+            self.in_a_row = 0
+            if self.work is not None:
+                self.pages = self.work()
             if self.on_moved is not None:
                 self.on_moved()
+        elif self.work is not None and now - self.moved > self.stall and self._working(now):
+            self.moved = now
+            self.worked += 1
+            self.in_a_row += 1
+            if self.on_worked is not None:
+                self.on_worked()
         over = now - self.started > self.ceiling
         if over or now - self.moved > self.stall:
             if self.tokens_per_s is not None and self.need_s is not None and (over or self.need_s > self.ceiling):
@@ -158,6 +198,33 @@ class _Advance:
             if now - self.moved > self.stall:
                 raise TimeoutError(f"the server read nothing more of the prompt in {self.stall:.0f} s")
             raise TimeoutError(f"the prompt was not read in {self.ceiling:.0f} s")
+
+
+# ARR6: the page faults that say a server with no progress in a window still worked in it (_Advance, ``work``): one MiB of
+# 4 KiB pages. An idle llama-server faults none in 30 s (the 8282's on the 1650, 2026-11-29); a cold read faults that many
+# in well under a second.
+WORK_PAGES = 256
+# ARR6: the windows in a row a read may have with work and no progress (_Advance): four of PREFIX_STALL_S, 8 to 10 min with the
+# pings. The 1650 read its 2.7 GB model from its hard disk in 2 min 55 s (VIVO56): what a first batch reads cold of it, of
+# the projector and of the server's 1.2 GB of libraries, at that pace, fits in them.
+WORK_WINDOWS = 4
+# ARR7: the bytes a loading server must read in a window for it to be loading (LlmServer._wait_health), besides WORK_PAGES
+# pages: one MiB. The 1650 read its 2.7 GB model and projector at 5 to 30 MB a second (ARR6's p5l, 8 loops of CPU beside
+# it); a hung server reads nothing.
+LOAD_READ_BYTES = 1 << 20
+
+
+# FIXW12 (RVW12 I-2): the cause of a load still working at its ceiling on a card that does not hold the profile whole
+# (startup_failure; MindStartupFailure.LoadStillWorking in the App, causes.ts in the view).
+LOAD_STILL_WORKING = "carga_lenta"
+
+
+class LoadTooSlow(RuntimeError):
+    """ARR7: the server was still loading its model, reading its disk or touching pages, at LlmServer.LOAD_CEILING_S. No
+    hang, and no cause the App could say truly: «lectura_lenta» is a prefix read too slow and never tried again, and the
+    next load may well come from Windows' file cache (startup_failure gives it no cause: the App says the attempt did not
+    start and tries again, as it did at the 600 s before ARR7). On a card that does not hold the profile whole it has
+    one, LOAD_STILL_WORKING (FIXW12), for the App to keep what the card found."""
 
 
 # N9 (L5): the tokens read before a read's cost may end it, three of its batches (2,048 tokens by default, _Advance), and the
@@ -292,6 +359,17 @@ class LlmServer:
     # GPU reads), or past PREFIX_CEILING_S in all (the prefix at ~25 tok/s), the safety ceiling.
     PREFIX_STALL_S = 120.0
     PREFIX_CEILING_S = 1800.0
+    # ARR7 (VIVO55 at 738 s, ARR6's p5l at 662 s, the 1650 cold): the model's load had 600 s fixed from the server's launch
+    # (_wait_health) and from the catalog.configure (__main__'s wait_ready), and nothing was looked at: a server still
+    # reading its model was cut with «dejó de avanzar». A load is still cut no earlier (LOAD_STALL_FROM_S); past it, once
+    # the server it launched read nothing (LOAD_READ_BYTES) and touched no pages (WORK_PAGES) in the last LOAD_WINDOW_S,
+    # and at LOAD_CEILING_S in all. The window is the prefix's, so a server that hangs is cut at most one window after: a
+    # wait with neither that is longer (p5l's 147 s, blocked in the driver at 194-341 s) and falls past LOAD_STALL_FROM_S
+    # is still cut, as all of it was before. The ceiling, with the prefix's and the 59 s p5l took to launch the server
+    # (8 loops of CPU beside it), fits the App's whole start (MindSidecarClient.StartupCeiling, 45 min) with a minute left.
+    LOAD_STALL_FROM_S = 600.0
+    LOAD_WINDOW_S = PREFIX_STALL_S
+    LOAD_CEILING_S = 780.0
 
     def __init__(self, gguf: str, server: str, gpu_layers: str = "99", context: int | None = None,
                  extra_args: list[str] | None = None, log_name: str = "llama-server.log",
@@ -355,6 +433,10 @@ class LlmServer:
         # Encargo 11 (measurement only): BAXY_MIND_SLOT=<n> is the slot this mind takes on that shared remote server,
         # so several minds share one server of several slots (-np); 0 when unset, the one slot of the mind's own server.
         self.slot = _mind_slot(self.remote)
+        # ANSW2: the slots the server says it has (/props total_slots), read at the first question apart (_apart_slot).
+        self._apart_slots: int | None = None
+        # ANSW2 (RVANSW2 B1): whether the last start asked for the second slot (_apart_fits).
+        self.apart = False
         self.port = self.remote or _pinned_port() or _free_port()
         # MOD3: how this model writes a call (call_format.py), read from its template by Mind.warm; until then the one
         # the mind was written with. None for a template it cannot be read from: what needs it is off (fill_call).
@@ -372,6 +454,10 @@ class LlmServer:
         self._placement: list[str] = []  # where this run's server keeps the projector (projector_placement)
         self._ready = threading.Event()
         self._failure: str | None = None
+        self._load_slow = False  # ARR7: the load met its ceiling while it still worked (LoadTooSlow)
+        self._load_worked = 0  # ARR7: the windows of the load the server worked in so far (wait_ready tells the App)
+        self.load_windows: list[tuple[float, int | None, int | None, bool]] = []  # ARR7: from LOAD_STALL_FROM_S on
+        self.load_s: float | None = None  # ARR7: from the server's launch to its /health 200, or to the load's end
         self._deadline: float | None = None
         self._ceiling: float | None = None
         # The tokens of the prompt prefix the warm-up left in the server's cache (Mind.warm); 0 until it says.
@@ -398,6 +484,10 @@ class LlmServer:
         # every start for a start that takes a second), and the seconds left of the prefix being read (read_prefix).
         self.on_processor: bool | None = None
         self.prefix_left: int | None = None
+        # ARR6: the windows of the last prefix read that ended with no progress but with the server working, and every window
+        # that ended with no progress (seconds into the read, pages touched, taken as work), for the trace (read_prefix).
+        self.prefix_worked = 0
+        self.prefix_windows: list[tuple[float, int | None, bool]] = []
 
     @property
     def name(self) -> str:
@@ -558,7 +648,26 @@ class LlmServer:
         room = self.card_room if self.card_room is not None else measured[0]
         return held + output_mib(self.shape) <= room
 
+    def _apart_fits(self, measured: tuple[int | None] | None, projector_on_card: bool) -> bool:
+        """ANSW2 (RVANSW2 B1): whether this start asks for the second slot (APART_SLOT, slots()). It takes what apart_mib
+        says on the card (a hybrid's recurrent state is per sequence, and -kvu does not share it: +50 MiB measured on the
+        notebook's card with the factory's model, recurrent_values; and its APART_CELLS cells), which none of the card's
+        lines counts (card_mib, CARD_MARGIN_MIB). So it is asked for only where it fits after everything else this start put
+        on the card: the cells with their margin, or the projector's need, and the output matrix when it is there. Not on
+        Vulkan (not measured), not on a remote server, not on a card short of this profile or refused; where the card's
+        free memory is not known (no card read: the CPU, a test), nothing is measured against, as everywhere else here.
+        Otherwise one slot, and the question apart sets the conversation aside as before."""
+        if self.backend == "vulkan" or self.remote or self.card_short is not None or self.card_refused:
+            return False
+        if measured is None or measured[0] is None:
+            return True
+        held = vision_gpu_needs_mib() if projector_on_card else card_mib(self.context, self.backend, self.shape) + CARD_MARGIN_MIB
+        held += output_mib(self.shape) if self.output_on_card else 0
+        room = self.card_room if self.card_room is not None else measured[0]
+        return held + apart_mib(self.backend, self.shape) <= room
+
     def start(self) -> None:
+        self._apart_slots = None  # ANSW2: the slots are read again from the server this start launches (_apart_slot)
         vision = _vision_args()
         measured: tuple[int | None] | None = None
         integrated = False
@@ -636,8 +745,10 @@ class LlmServer:
         # is placed as before; the output matrix goes on the card only with room for it beside both (_output_to_card).
         placement = [] if self.remote or self.card_refused else projector_placement(self.server, self.backend, measured)
         self.output_on_card = self._output_to_card(measured, integrated, "--mmproj-offload" in placement)
+        self.apart = self._apart_fits(measured, "--mmproj-offload" in placement)
         common = [
-            "-ngl", self.gpu_layers, "-c", str(self.context), *slots(self.backend), *read_batch(self.backend),
+            "-ngl", self.gpu_layers, *cells(self.context, self.apart), *slots(self.backend, apart=self.apart),
+            *read_batch(self.backend),
             "-fa", self.flash,
             "-ctk", self.kv[0], "-ctv", self.kv[1], "--jinja", "--reasoning", "off", "--reasoning-budget", "0",
             # Read the GGUF into the GPU without mapping it: a mapped model keeps its pages in the working set after
@@ -709,8 +820,38 @@ class LlmServer:
         return urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", headers=authorization(self.key))
 
     def _wait_health(self) -> None:
-        deadline = time.monotonic() + 600
-        while time.monotonic() < deadline:
+        """Waits for the server to come up (/health 200) and says how it ended: ``_ready``, or ``_failure``. ARR7: the
+        load's counters (_load_counters) are read at each look. The first sign of work (_load_moved) in each window of
+        LOAD_WINDOW_S from the launch is told (``_load_worked``: wait_ready tells the App, whose window for the request
+        starts again), and each window is kept in ``load_windows`` (and, when the load is cut, the one under way). From
+        LOAD_STALL_FROM_S on, the load ends once the last LOAD_WINDOW_S hold no work, and at LOAD_CEILING_S (LoadTooSlow
+        when they hold some)."""
+        started = time.monotonic()
+        seen = [(started, self._load_counters())]  # the looks since the last one at least LOAD_WINDOW_S ago
+        windows, mark, told = 1, seen[0][1], False  # the window under way (from 1), its start's counters, whether told
+        while True:
+            now = time.monotonic()
+            counters = self._load_counters()
+            if not told and self._load_moved(mark, counters):
+                told = True
+                self._load_worked += 1
+            if now - started >= windows * self.LOAD_WINDOW_S:
+                self.load_windows.append((windows * self.LOAD_WINDOW_S, *self._load_since(mark, counters), told))
+                windows, mark, told = windows + 1, counters, False
+            seen.append((now, counters))
+            while len(seen) > 1 and now - seen[1][0] >= self.LOAD_WINDOW_S:
+                del seen[0]
+            if now - started >= self.LOAD_STALL_FROM_S:
+                worked = self._load_moved(seen[0][1], counters)
+                if not worked or now - started >= self.LOAD_CEILING_S:
+                    self.load_s = round(now - started, 1)
+                    if not self.load_windows or self.load_s - self.load_windows[-1][0] >= 1.0:
+                        self.load_windows.append((self.load_s, *self._load_since(mark, counters), told))
+                    self._load_slow = worked
+                    self._failure = (f"llama-server was still loading its model at {self.load_s:.0f} s" if worked
+                                     else "llama-server did not become healthy" if counters[1:] == (None, None)
+                                     else f"llama-server loaded nothing more in {self.LOAD_WINDOW_S:.0f} s")
+                    return
             if self._process is not None and self._process.poll() is not None:
                 # Uso-125: the VRAM counted free went to something else, or the driver cannot run the projector: a
                 # slower vision, not a BAXY that does not start.
@@ -722,11 +863,13 @@ class LlmServer:
                         self._settings = list(self._keyed_settings)
                     self._launch(["--no-mmproj-offload"] if self._placement else [])
                     continue
+                self.load_s = round(time.monotonic() - started, 1)
                 self._failure = f"llama-server exited with {self._process.returncode}"
                 return
             try:
                 with urllib.request.urlopen(self._get("/health"), timeout=2) as reply:
                     if reply.status == 200:
+                        self.load_s = round(time.monotonic() - started, 1)
                         self._failure = self._slot_missing()
                         if (self._failure is None and self._spilled() and self.output_on_card
                                 and self._keyed_settings is not None and self._process is not None and not self._closing):
@@ -746,7 +889,30 @@ class LlmServer:
                         return
             except Exception:  # noqa: BLE001 - still loading
                 time.sleep(0.3)
-        self._failure = "llama-server did not become healthy"
+
+    def _load_counters(self) -> tuple[Any, int | None, int | None]:
+        """ARR7: the server this mind launched (its process) with its page faults and the bytes it read so far, by its
+        own handle; no counts for a remote one, or when unread."""
+        process = self._process
+        handle = self._server_handle(process)
+        return (process, None, None) if handle is None else (process, page_faults(handle), read_bytes(handle))
+
+    @staticmethod
+    def _load_since(mark: tuple[Any, int | None, int | None],
+                    now: tuple[Any, int | None, int | None]) -> tuple[int | None, int | None]:
+        """ARR7: the pages touched and the bytes read from ``mark`` to ``now``. A process other than mark's (a relaunch,
+        VELX1 and VELX2) counts from its own start, its counters' 0: what the last one did is none of its work. The page
+        count is a DWORD (memory.page_faults): it wraps at 2**32."""
+        same = now[0] is mark[0]
+        pages = None if now[1] is None or (same and mark[1] is None) else (now[1] - (mark[1] if same else 0)) % 2 ** 32
+        read = None if now[2] is None or (same and mark[2] is None) else now[2] - (mark[2] if same else 0)
+        return pages, read
+
+    @classmethod
+    def _load_moved(cls, mark: tuple[Any, int | None, int | None], now: tuple[Any, int | None, int | None]) -> bool:
+        """ARR7: whether the server loaded since ``mark``: it read LOAD_READ_BYTES or touched WORK_PAGES pages."""
+        pages, read = cls._load_since(mark, now)
+        return (pages is not None and pages >= WORK_PAGES) or (read is not None and read >= LOAD_READ_BYTES)
 
     def _slot_missing(self) -> str | None:
         """Why a shared server cannot give this mind its slot (BAXY_MIND_SLOT), or None. llama-server takes a slot
@@ -758,11 +924,21 @@ class LlmServer:
             total = int(json.loads(reply.read()).get("total_slots") or 1)
         return None if self.slot < total else f"BAXY_MIND_SLOT {self.slot}: the server has {total} slots (-np)"
 
-    def wait_ready(self, timeout: float) -> None:
+    def wait_ready(self, timeout: float, on_working: Callable[[], None] | None = None) -> None:
+        """Waits ``timeout`` seconds at most for the server to come up; its load's end (_wait_health) is raised at once:
+        a RuntimeError, LoadTooSlow at its ceiling. ARR7: each window of the load the server worked in is told to
+        ``on_working`` (the catalog.configure's: the App's window starts again). FIXW12 (RVW12 I-4): the work counted
+        before this wait began (the first window's, the request came after the launch) is told at once: counted from
+        what it found, a load that worked only then never told the App."""
         deadline = time.monotonic() + timeout
+        told = 0
         while not self._ready.wait(0.25):
+            if on_working is not None and self._load_worked != told:
+                told = self._load_worked
+                on_working()
             if self._failure is not None or time.monotonic() > deadline:
-                raise RuntimeError(self._failure or "llama-server is not ready")
+                failure = self._failure or "llama-server is not ready"
+                raise LoadTooSlow(failure) if self._load_slow else RuntimeError(failure)
 
     def startup_failure(self, error: BaseException | None = None) -> dict[str, Any]:
         """Why the model did not come up (_why_not_started), and with it what this start found on a card that does not
@@ -772,7 +948,12 @@ class LlmServer:
             # VRAM4B: no server ran, so its log is an earlier run's: the cause is what the start measured.
             return {"cause": "vram_insuficiente", "cardShort": self.card_short}
         failure = self._why_not_started(error)
-        return {**failure, "cardShort": self.card_short} if self.card_short else failure
+        if self.card_short:
+            # RVARR7 (N1): the App takes what the card found only with a cause, and then makes one attempt and says the
+            # card's text and its way out (VRAM4B). FIXW12 (RVW12 I-2): a load still working at its ceiling there has a
+            # cause of its own, «carga_lenta» (it was still loading): «tiempo» («dejó de avanzar») was false of it.
+            return {**(failure or {"cause": LOAD_STILL_WORKING}), "cardShort": self.card_short}
+        return failure
 
     def _why_not_started(self, error: BaseException | None = None) -> dict[str, Any]:
         """The App's startup-failure shape (MindStartupFailure): why the model did not come up. A server that exited is
@@ -801,6 +982,8 @@ class LlmServer:
         if isinstance(error, ReadTooSlow):
             return {"cause": "lectura_lenta", "tokensPerS": error.tokens_per_s,
                     "needMinutes": math.ceil(error.need_s / 60), **self._card_full()}
+        if isinstance(error, LoadTooSlow):
+            return {}  # ARR7: still loading at its ceiling: no cause the App has is true of it (LoadTooSlow)
         return {"cause": "tiempo"}
 
     def _card_full(self) -> dict[str, Any]:
@@ -1014,13 +1197,17 @@ class LlmServer:
             self._advance()
         return state
 
-    def read_prefix(self, body: dict[str, Any],
-                    on_progress: Callable[[int, int], None] | None = None) -> dict[str, Any]:
+    def read_prefix(self, body: dict[str, Any], on_progress: Callable[[int, int], None] | None = None,
+                    on_working: Callable[[], None] | None = None) -> dict[str, Any]:
         """The warm-up's chat (Mind.warm), its reply as chat's: streamed with the server's progress through the prompt,
         each advance told to ``on_progress`` (tokens read so far, the prompt's tokens), and waited for while it advances
         (_Advance, PREFIX_STALL_S and PREFIX_CEILING_S). A server that stops advancing ends it with a TimeoutError: a
         silent one at the socket's own timeout, one that only sends its SSE pings (every 30 s by default,
-        sse_ping_interval, server-task.h:58 at b11609) at the stall."""
+        sse_ping_interval, server-task.h:58 at b11609) at the stall. ARR6: one that worked in a window with no progress
+        (its page faults, _Advance ``work``) has it again, ``on_working`` told; how many such windows it had stays in
+        ``prefix_worked``, and every window with no progress in ``prefix_windows``: this read's own, from 0 even when
+        it fails before streaming (RVAA159)."""
+        self.prefix_worked, self.prefix_windows = 0, []
         self.wait_ready(self._within(self.PREFIX_STALL_S))
         self.resident = None
         if not self.remote:
@@ -1031,8 +1218,24 @@ class LlmServer:
             if on_progress is not None:
                 on_progress(done, total)
 
-        watch = _Advance(self.PREFIX_STALL_S, self.PREFIX_CEILING_S, advanced)
-        return self._stream(self._alternated(body), self.PREFIX_STALL_S, lambda _text, _done: True, watch)
+        watch = _Advance(self.PREFIX_STALL_S, self.PREFIX_CEILING_S, advanced, work=self._server_pages,
+                         on_worked=on_working)
+        try:
+            return self._stream(self._alternated(body), self.PREFIX_STALL_S, lambda _text, _done: True, watch)
+        finally:
+            self.prefix_worked, self.prefix_windows = watch.worked, watch.windows
+
+    def _server_pages(self) -> int | None:
+        """ARR6: the page faults of the server this mind started (memory.page_faults, by its own handle); None for a
+        remote one, or when unread."""
+        handle = self._server_handle(self._process)
+        return None if handle is None else page_faults(handle)
+
+    def _server_handle(self, process: subprocess.Popen | None) -> int | None:
+        """ARR6: the handle of the server this mind started (``process``, the one it holds), for its own counters; None
+        for a remote one."""
+        handle = getattr(process, "_handle", None) if process is not None and not self.remote else None
+        return None if handle is None else int(handle)
 
     def _alternated(self, body: dict[str, Any]) -> dict[str, Any]:
         """MODX2: the request's conversation as this model's template takes it (alternation.fold, when it wants the two
@@ -1269,8 +1472,35 @@ class LlmServer:
         removes any left, *.bin).
         SIS4 (VIVO15): each step done is the server advancing (_advance), as a streamed read is: the three steps took
         a request's whole window with none told, the question failed and the decision after it found the budget spent
-        («El modelo no respondió»)."""
+        («El modelo no respondió»).
+        ANSW2 (LIM159: on the notebook with BAXY open, saving ~1.3 GB took ~16 s and restoring it ~44 s, and the «no»
+        to a card was read at 39-51 s, past the card's 24 s): on the mind's own server the question goes to a slot of its
+        own (APART_SLOT, slots(): -np 2 -kvu), the same words and grammar, no prompt kept, and that slot is erased at once
+        (POST /slots/1?action=erase: its cells and checkpoints freed, the cache's head back where slot 0 ends,
+        llama-kv-cache.cpp seq_rm at b11609), so the conversation's slot is neither written nor read nor moved, and the
+        next decision reads only its new words. A server with one slot (a remote one, or one started before) takes a
+        slot number modulo its slots (get_slot_by_id): there it is set aside as before."""
         self.wait_ready(self._within(timeout))
+        if self._apart_slot():
+            try:
+                reply = self._post("/v1/chat/completions",
+                                   {**self._alternated(body), "id_slot": APART_SLOT, "cache_prompt": False}, timeout)
+                self._advance()
+                return reply
+            except urllib.error.HTTPError as error:
+                # RVANSW2 I1: the server answered the question with an error (no cells left for it, or any other): the
+                # person's words are not lost; they are asked as before, setting the conversation aside, and it is said.
+                print(f"[baxy-mind] the slot of the questions apart answered {error.code}: the question sets the "
+                      "conversation aside", file=sys.stderr, flush=True)
+            finally:
+                try:
+                    # Within the request's budget (_open) and never longer than ERASE_SECONDS: after a question that
+                    # failed, the erase does not add another whole wait before the failure is told.
+                    self._post(f"/slots/{APART_SLOT}?action=erase", {}, min(timeout, self.ERASE_SECONDS))
+                except (OSError, ValueError, http.client.HTTPException) as error:
+                    # Its few tokens stay until the next question's prompt replaces them; said, not hidden.
+                    print(f"[baxy-mind] the slot of the questions apart was not erased: {type(error).__name__}",
+                          file=sys.stderr, flush=True)
         self.resident = None
         held = f"{ANSWER_HOLD}{self.slot}.bin"
         try:
@@ -1295,6 +1525,25 @@ class LlmServer:
                         (self.slot_dir / held).unlink(missing_ok=True)
                     except OSError:
                         pass  # held by the server this moment: forget_set_aside removes it
+
+    # ANSW2: the most an erase of the slot of the questions apart may wait (a few cells freed: milliseconds).
+    ERASE_SECONDS = 5.0
+
+    def _apart_slot(self) -> bool:
+        """ANSW2: whether a question apart goes to its own slot (APART_SLOT): only on the mind's own server, and only when
+        it says it has that slot (/props total_slots; read once, a failed read is asked again next time)."""
+        if self.remote or self.slot != 0:
+            return False
+        if self._apart_slots is None:
+            try:
+                with urllib.request.urlopen(self._get("/props"), timeout=self._within(10.0)) as reply:
+                    self._apart_slots = int(json.loads(reply.read()).get("total_slots") or 1)
+            except (OSError, ValueError, http.client.HTTPException) as error:
+                # Set aside as before this time (slow, never wrong), and said: a card answered late says why.
+                print(f"[baxy-mind] /props not read ({type(error).__name__}): the question apart sets the conversation aside",
+                      file=sys.stderr, flush=True)
+                return False
+        return self._apart_slots > APART_SLOT
 
     def _post(self, path: str, body: dict[str, Any], timeout: float) -> dict[str, Any]:
         request = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=json.dumps(body).encode("utf-8"),
@@ -1455,6 +1704,14 @@ SLOT_TOKENS = "slot_tokens"
 # The slot's state set aside around a question apart from the conversation (ask_apart), as the App's vision does
 # (baxy_vision_hold_<slot>.bin, LocalVisionEndpoint.HeldFile).
 ANSWER_HOLD = "baxy_answer_hold_"
+# ANSW2: the slot of the mind's own server the questions apart are asked in (slots(): -np 2 -kvu), slot 0 being the
+# conversation's.
+APART_SLOT = 1
+# ANSW2 (RVANSW2 I1): the cells the server has beside the mind's context for the question apart (-c context + these): with
+# -kvu both slots share the cells, so a conversation at the end of its context left the question none (llama.cpp b11609
+# then purges the idle slot 0, server-context.cpp:1813, and the next decision reads the conversation again). A question
+# apart is the exchange's two lines and a note (THEIR_ANSWER_ASKED: 400 characters of BAXY's words): 176 tokens measured.
+APART_CELLS = 512
 
 # w6-lat (2026-10-23): the KV cache's types, an option for an A/B over the default (q8_0 for K and V on every backend,
 # see kv_types). BAXY_RENEW_KV is one type for both («q4_0») or «K,V» («q8_0,q4_0»).
@@ -1611,6 +1868,15 @@ def output_mib(shape: GgufShape | None = None) -> int:
     return math.ceil((shape.token_embedding_bytes or 0) / gguf_shape.MIB) if shape.tied else 0
 
 
+def apart_mib(backend: str = "cuda", shape: GgufShape | None = None) -> int:
+    """ANSW2 (RVANSW2 B1): what the second slot takes on the card beyond card_mib: one more sequence's recurrent state
+    (f32, per sequence whatever -kvu shares: gguf_shape's recurrent_values, the measured model's 50.25 MiB; measured on the
+    notebook's RTX 3060 Laptop at 77,824 cells, 4,514 → 4,564 MiB used, INFORME_ANSW2.md) and its APART_CELLS cells."""
+    shape = shape or MEASURED_SHAPE
+    cell = VULKAN_CARD_CELL_MIB if backend == "vulkan" else CARD_CELL_MIB
+    return math.ceil(shape.recurrent_values * 4 / gguf_shape.MIB + APART_CELLS * cell)
+
+
 def card_mib(context: int, backend: str = "cuda", shape: GgufShape | None = None) -> int:
     """The video memory the server takes at ``context`` cells of the default cache on ``backend`` (see CARD_FIXED_MIB;
     VRAM5: VULKAN_CARD_FIXED_MIB on Vulkan), with the model of ``shape`` (MOD5, model_delta_mib; the measured one's
@@ -1761,14 +2027,28 @@ def reread_tokens(backend: str, kv: tuple[str, str]) -> int:
     return REREAD_TOKENS_SLOW if backend == "vulkan" and kv[0] != "f16" else REREAD_TOKENS
 
 
-def slots(backend: str) -> list[str]:
-    """llama-server's slots: one, the mind's (slot 0), on every backend. Vulkan had three on one unified cache
+def slots(backend: str, apart: bool = True) -> list[str]:
+    """llama-server's slots: ANSW2, two on one unified cache (-np 2 -kvu): the mind's (slot 0) and the one the questions
+    apart are asked in (APART_SLOT, LlmServer.ask_apart), so the conversation's state is not written to disk and read back
+    for a question of a few tokens; -kvu keeps one cache of -c cells for both, so slot 0 still has all of them (without it
+    each slot would get half). One with ``apart`` false (external_model's engine: its translator answers /props itself,
+    with one slot, and nothing is asked apart there). Vulkan keeps one (the question apart sets the conversation aside
+    there, as before): what a second slot takes of an AMD card's memory is not measured, and its driver moved a buffer to
+    shared memory with three (VRAM5, below). Before: one, the mind's (slot 0), on every backend. Vulkan had three on one unified cache
     («-np 3 -kvu»): measured on an RX 7600 (b11609, 2026-11-03, ft_v1/c5/AMD_TUKIPC_0311.md), with one or two slots the
     ~45k-token prefix read at 244 tokens/s and with three at 946. VRAM5 (AUD1 F1b): that was not the slots. With VUL1's
     VULKAN_PLAIN_VIDEO_MEMORY the same card read the same way with one slot (AMD3, 2026-11-09, INFORME_AMD3.md §3, the
     product's line: 1,176 against 1,182 tokens/s at 2k, 523 against 531 at 46k, 40.1 tokens/s written both ways) and took
     277 MiB less of its memory (4,745 against 5,022 MiB): the gap was which buffer the driver put in shared memory."""
-    return ["-np", "1"]
+    return ["-np", "2", "-kvu"] if apart and backend != "vulkan" else ["-np", "1"]
+
+
+def cells(context: int, apart: bool = False) -> list[str]:
+    """llama-server's cells: ``context`` (-c). ANSW2 (RVANSW2 I1): with the second slot (``apart``), -kvu shares one pool of
+    cells, so the pool has APART_CELLS more and each slot is capped at ``context`` (--kv-unified-per-slot,
+    server-context.cpp n_ctx_slot at b11609): the conversation's slot is refused past its context as before, and the
+    question apart always finds its cells free."""
+    return ["-c", str(context + APART_CELLS), "--kv-unified-per-slot", str(context)] if apart else ["-c", str(context)]
 
 
 def batch_size(backend: str) -> int:
@@ -2104,14 +2384,15 @@ def _remote_port() -> int | None:
 
 def _mind_slot(remote: int | None) -> int:
     """BAXY_MIND_SLOT: the mind's slot on a shared remote server (measurement only); 0 when unset. Another slot needs
-    BAXY_MIND_LLAMA_REMOTE: the mind's own server has one (-np 1)."""
+    BAXY_MIND_LLAMA_REMOTE: the mind's own server is not shared (slot 0 is the conversation's; slot 1, where it fits, the
+    questions apart: ANSW2)."""
     value = os.environ.get("BAXY_MIND_SLOT", "").strip()
     if not value:
         return 0
     if not value.isdigit():
         raise RuntimeError(f"BAXY_MIND_SLOT is not a slot number: {value}")
     if int(value) and remote is None:
-        raise RuntimeError(f"BAXY_MIND_SLOT {value} needs BAXY_MIND_LLAMA_REMOTE: the mind's own server has one slot")
+        raise RuntimeError(f"BAXY_MIND_SLOT {value} needs BAXY_MIND_LLAMA_REMOTE: the mind's own server is not shared")
     return int(value)
 
 

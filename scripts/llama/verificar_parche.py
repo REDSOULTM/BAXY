@@ -160,8 +160,8 @@ def capture(args: argparse.Namespace) -> int:
         records.append({"kind": "chat", "body": json.loads(json.dumps(body))})
         return reply
 
-    def rec_read_prefix(body, on_progress=None):  # the warm-up's chat, replayed as one
-        reply = read_prefix(body, on_progress)
+    def rec_read_prefix(body, on_progress=None, on_working=None):  # the warm-up's chat, replayed as one
+        reply = read_prefix(body, on_progress, on_working)
         records.append({"kind": "chat", "body": json.loads(json.dumps(body))})
         return reply
 

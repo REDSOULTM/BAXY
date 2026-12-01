@@ -32,6 +32,14 @@ public static class OperationVisibleFacts
     // Al máximo 8.2 (Tool Receipts, arXiv 2603.10060): how a completed call was verified, one typed fact the mind
     // translates (mind.py, _outcome), from what the receipts already write at the top of their result. The table, by
     // what the receipt says, first match:
+    //   queryWordsInNowPlaying:none    → query_words_none a search played, and what plays holds none of its words (Spotify:
+    //                                                     the adapter found no word of 4 letters or more of the search
+    //                                                     in what plays, the window title or the control pressed, which
+    //                                                     is all it knows: nothing says it is another result,
+    //                                                     that the song was not found or what was asked): first, before
+    //                                                     the others: it is the most specific fact of the receipt. The
+    //                                                     mind reads it as «readback» (SPOT4: the model sees today's line and
+    //                                                     this fact in the body); only the App's card tells it apart
     //   changed:false                  → unchanged       the state asked was already the current one: ExternalCapability
     //                                                     handlers' StateAlreadyReached (Spotify alreadyPlaying, winget
     //                                                     alreadyInstalled, a field alreadyFocused, radios, Bluetooth,
@@ -62,6 +70,9 @@ public static class OperationVisibleFacts
     // read back.
     public const string VerificationKey = "verification";
     public const string VerificationReadback = "readback";
+    public const string VerificationQueryWordsNone = "query_words_none";
+    public const string QueryWordsInNowPlayingKey = "queryWordsInNowPlaying";
+    public const string QueryWordsNone = "none";
     public const string VerificationDeliveredOnly = "delivered_only";
     public const string VerificationUnchanged = "unchanged";
     public const string VerificationOutputOnly = "output_only";
@@ -224,6 +235,12 @@ public static class OperationVisibleFacts
         ArgumentException.ThrowIfNullOrWhiteSpace(operation);
         if (result is { ValueKind: JsonValueKind.Object } receipt)
         {
+            if (receipt.TryGetProperty(QueryWordsInNowPlayingKey, out JsonElement words)
+                && words.ValueKind == JsonValueKind.String && words.GetString() == QueryWordsNone)
+            {
+                return VerificationQueryWordsNone;
+            }
+
             if (Is(receipt, "changed", JsonValueKind.False) || Is(receipt, "alreadyGone", JsonValueKind.True)
                 || (Is(receipt, "applied", JsonValueKind.False) && Is(receipt, "reconciled", JsonValueKind.False)))
             {

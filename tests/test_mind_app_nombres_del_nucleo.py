@@ -48,7 +48,7 @@ def test_an_appid_settings_nobody_said_is_held_as_the_configuracion_it_resolves_
     # What it says is true: «Settings» is not among their words.
     assert told[0]["reason"] == "nothing was opened yet and nothing failed: «Settings» is not among their words"
     # The same call again does not open by itself: it goes to the App for the person's «sí» (CONS1).
-    assert step["kind"] == "action" and step["arguments"]["appId"] == "Settings" and step["unnamed"] is True
+    assert step["kind"] == "action" and step["arguments"]["appId"] == "Settings" and "unnamed" not in step  # CONF1: no longer marked
 
 
 @pytest.mark.parametrize("said", ["open the settings app", "open settings", "abre los settings", "abre la configuración"])
@@ -73,7 +73,7 @@ def test_the_configuracion_nobody_named_is_held_as_before(tmp_path: Path, monkey
     monkeypatch.delenv("BAXY_AYUDAS", raising=False)
     mind, _ = _with_list(tmp_path, [_call("app_open", {"appId": "Configuración"}), _call("app_open", {"appId": "Configuración"})])
     step = mind.decide(1, "abre algo para cambiar el brillo")
-    assert len(_not_run(mind)) == 1 and step["unnamed"] is True
+    assert len(_not_run(mind)) == 1 and "unnamed" not in step  # CONF1: no longer marked
 
 
 @pytest.mark.parametrize("said", ["open the settings app", "abre los settings del juego", "open the game settings"])
@@ -84,7 +84,7 @@ def test_settings_said_does_not_name_the_configuracion_the_model_writes(tmp_path
     monkeypatch.delenv("BAXY_AYUDAS", raising=False)
     mind, _ = _with_list(tmp_path, [_call("app_open", {"appId": "Configuración"}), _call("app_open", {"appId": "Configuración"})])
     step = mind.decide(1, said)
-    assert len(_not_run(mind)) == 1 and step["unnamed"] is True
+    assert len(_not_run(mind)) == 1 and "unnamed" not in step  # CONF1: no longer marked
 
 
 def test_the_names_app_places_gives_an_application_are_names_it_is_listed_as() -> None:

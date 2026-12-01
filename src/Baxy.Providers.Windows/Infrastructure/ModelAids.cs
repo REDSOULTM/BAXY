@@ -9,9 +9,11 @@ namespace Baxy.Providers.Windows.Infrastructure;
 public static class ModelAids
 {
     /// <summary>
-    /// E011: a calculator.expression.evaluate with no Calculator window says app_open can start it. Holdout v5 V5E021: a
-    /// bare number they said, when the person's words name one operation on what it shows, goes as that operator and the
-    /// number (Baxy.App.SaidVerbs). Ajuste c3 (E011): ( ) or ^ on the Standard keypad says how that keypad computes.
+    /// E011: a calculator.expression.evaluate with no Calculator window says app_open can start it. Encargo 61: a currency
+    /// result, with the Calculator's name in the person's words, says so and the call (Baxy.App.CalculatorNamed); LEYOPE1:
+    /// a number alone, refused before anything is pressed, reads what the open Calculator shows and names the operators
+    /// (WindowsDeviceControlAdapter.LoneNumberNext). Ajuste c3
+    /// (E011): ( ) or ^ on the Standard keypad says how that keypad computes.
     /// </summary>
     public const string CalculatorNext = "calculator_next";
 
@@ -209,9 +211,10 @@ public static class ModelAids
     /// LocalFilesystemProvider.ReplacementAsksFirst); without the hash its refusal says how many lines and characters
     /// the file has and the exact file_write call that appends. Empty files and edits that keep
     /// most of the text go straight. V6E048: a file.edit that would leave its file with as little (TextLoss, the same
-    /// measure) asks the person first in normal mode (WindowsKnownFileAdapter's preflight). And a file.write without append
-    /// over a file of the person's, when their words say to add to it, goes as an append, and a move that can copy, when
-    /// they say to copy, goes as a copy (Baxy.App.SaidVerbs).
+    /// measure) asks the person first in normal mode (WindowsKnownFileAdapter's preflight). And by the person's verbs
+    /// (Baxy.App.SaidVerbs): a file.write without append over a file of theirs, when their words say to add to it, goes
+    /// as an append; a move that can copy, when they say to copy, goes as a copy; and «sobrescribe» puts the file's hash
+    /// on a write without one (a file.edit runs as written: LIN159F took out the rule that gave it file.write's arguments).
     /// </summary>
     public const string OverwriteGuard = "overwrite_guard";
 
@@ -243,6 +246,14 @@ public static class ModelAids
     /// memory gave is refused once, and the same words again go as written (Baxy.App.NetworkEgress).
     /// </summary>
     public const string SaidQuery = "said_query";
+
+    /// <summary>
+    /// NAV159 (HELD7 F13: «I need to check my bank account», «Should I open Chrome?», «sure but use edge»: a bank's site
+    /// nobody named, 3 of 3): a navigation to a site the person's words do not name, that no result of the session gave
+    /// and that BAXY's own words of the turn just before did not show, goes back once with that fact; the same site again
+    /// goes on to the holds as before (Baxy.App.NetworkEgress).
+    /// </summary>
+    public const string SaidSite = "said_site";
 
     /// <summary>
     /// Feria 2026-10-27 (a greeting asked for someone in the room opened a messaging client with a draft): a

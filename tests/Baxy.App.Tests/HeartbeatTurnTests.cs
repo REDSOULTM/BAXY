@@ -75,6 +75,30 @@ public sealed class HeartbeatTurnTests
         }
     }
 
+    // FIXW11 (blind review of fixw11, C2): the heartbeat reads the conversation's words before its two engine round trips,
+    // and a conversation opened, started over or deleted meanwhile (also one «olvidar todo» took on its way) left them
+    // behind. Holding the turn, the beat gives the model the words on screen now, never the ones that went.
+    [Test]
+    public async Task AHeartbeatGivesTheModelTheWordsOnScreenWhenItRunsNotTheOnesThatWent()
+    {
+        using var fake = new FakeMind();
+        MainWindowViewModel viewModel = await ViewModelHarness.WithMindAsync();
+        await using (viewModel)
+        {
+            ViewModelHarness.AcceptTurns(viewModel);
+            JsonObject moment = HeartbeatMoment.Observe([], [new ConversationMessage("Tú", "de la olvidada", true,
+                DateTimeOffset.Now)], null);
+            Assert.That(moment.ToJsonString(), Does.Contain("de la olvidada"));
+            viewModel.Messages.Add(new ConversationMessage("Tú", "de la de pantalla", true, DateTimeOffset.Now));
+
+            await viewModel.RunBeatAsync(moment, false, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(20));
+
+            JsonObject beat = fake.Requests("turn.beat").Single();
+            Assert.That(beat.ToJsonString(), Does.Not.Contain("de la olvidada"), "the model read words that went");
+            Assert.That(beat.ToJsonString(), Does.Contain("de la de pantalla"));
+        }
+    }
+
     // Revisión de calidad (2026-10-25): whether a heartbeat may run was read before the moment was gathered (memory and
     // reminders: two engine round trips of up to 10 s each); the owner who put BAXY to rest or silenced it meanwhile
     // still got the beat.

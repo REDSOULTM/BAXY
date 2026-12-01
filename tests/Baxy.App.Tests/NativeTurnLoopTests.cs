@@ -163,11 +163,12 @@ public sealed class NativeTurnLoopTests
     // CONS1 (VIVO33 caso 31, E 1 de 2): the mind held an app_open of an application nobody named and its next said that the
     // same call again opens it; «abre la aplicación administrator» opened «Símbolo del sistema». The same call again comes
     // marked «unnamed» and waits for the person's «sí» in Normal mode, with the cause on the receipt; without the mark it
-    // goes on as before, and in Bypass (the owner's rule: no «sí» there) it opens.
-    [TestCase(true, false, "needs_confirmation")]
+    // goes on as before, and in Bypass (the owner's rule: no «sí» there) it opens. CONF1 (orden del propietario 30-11:
+    // abrir va directo en Normal): marked, it opens in Normal too, with no card; the mind sent it back once before.
+    [TestCase(true, false, "none")]
     [TestCase(false, false, "none")]
     [TestCase(true, true, "none")]
-    public async Task AnAppOpenTheMindHeldAsUnnamedWaitsForThePersonsYes(bool marked, bool bypass, string held)
+    public async Task AnAppOpenTheMindMarkedUnnamedOpensWithNoCard(bool marked, bool bypass, string held)
     {
         using var fake = new FakeMind();
         var action = new JsonObject
@@ -215,17 +216,147 @@ public sealed class NativeTurnLoopTests
         NativeTurnStep open = steps.First(static step => step.Operation == "app.open");
         Assert.Multiple(() =>
         {
-            if (held == "needs_confirmation")
+            Assert.That(held, Is.EqualTo("none"));
+            Assert.That(open.Status, Is.Not.EqualTo("needs_confirmation"));
+            Assert.That(loop.HasPendingConfirmation, Is.False);
+        });
+    }
+
+    // CONF1 (revisión de privacidad a ciegas de CONF1): an app.open nobody named that carries a value to search in a place
+    // (a store's search, which goes out to its server) still waits for the person's «sí».
+    [Test]
+    public async Task AnAppOpenWithAPlaceValueTheMindMarkedUnnamedStillWaits()
+    {
+        using var fake = new FakeMind();
+        var action = new JsonObject
+        {
+            ["type"] = "turn.result",
+            ["kind"] = "action",
+            ["operation"] = "app.open",
+            ["arguments"] = new JsonObject { ["appId"] = "Steam", ["place"] = "results", ["placeValue"] = "algo" },
+        };
+        action["unnamed"] = true;
+
+        fake.Script(new JsonObject
+        {
+            ["reply"] = new JsonObject
             {
-                Assert.That(open.Status, Is.EqualTo("needs_confirmation"));
-                Assert.That(open.Sent, Is.False);
-                Assert.That((string?)JsonNode.Parse(open.Observation)?["cause"], Is.EqualTo("app_not_named"));
-                Assert.That((string?)JsonNode.Parse(open.Observation)?["next"], Does.Contain("did not name this application"));
+                ["turn.decide"] = action,
+                ["turn.continue"] = new JsonObject
+                {
+                    ["type"] = "turn.result",
+                    ["kind"] = "clarify",
+                    ["question"] = "¿Abro «Símbolo del sistema»?",
+                },
+            },
+        });
+        await using MindSidecarClient mind = await FakeMind.StartClientAsync();
+        CoreProcessClient core = ReadyCore();
+        var steps = new List<NativeTurnStep>();
+        var outcomes = new List<string>();
+        NativeTurnLoop loop = BrakeLoop(mind, core, steps, outcomes);
+        string root = MemoryOperationProtector.ResolveDataRoot();
+        Baxy.Kernel.Policy.ConfirmationModeStore.Write(root,
+            Baxy.Kernel.Policy.ConfirmationMode.Normal);
+        try
+        {
+            await loop.RunAsync("abre la aplicación administrator", Stopwatch.GetTimestamp(), CancellationToken.None);
+        }
+        finally
+        {
+            Baxy.Kernel.Policy.ConfirmationModeStore.Write(root, Baxy.Kernel.Policy.ConfirmationMode.Normal);
+        }
+
+        NativeTurnStep open = steps.First(static step => step.Operation == "app.open");
+        Assert.Multiple(() =>
+        {
+            Assert.That(open.Status, Is.EqualTo("needs_confirmation"));
+            Assert.That((string?)JsonNode.Parse(open.Observation)?["cause"], Is.EqualTo("app_not_named"));
+            Assert.That((string?)JsonNode.Parse(open.Observation)?["next"], Does.Contain("open it with what it would search"));
+        });
+    }
+
+    // LEYSET1B (INFORME_LEY159L §2, outside the tree): a change of one of BAXY's own settings none of whose names the person said comes marked
+    // «unnamed» in Normal mode and waits for their «sí» with the cause and card of a change they did not ask for
+    // (setting_not_named: only that fact of form, RVLEYSET1B B1; the row and the value from the arguments); without the
+    // mark it goes on, and in Bypass (no «sí» there; the mind gives it back to the model instead) it is not held.
+    // GUAM5: not a value the engine always refuses (no «sí» that would do nothing; its refusal reaches the model).
+    // A brake it relaxes, while that brake is on, keeps its own cause and card (OwnBrakes; BrakeLoop has only the tool
+    // profile's on); one already relaxed is held as a setting not named. The confirmation_bypass row is a world of this
+    // host only (RVW17A, RVW17B): in the product, in Normal mode the brake of «Sin frenos» is on, so turning it on
+    // goes to setting_not_asked and its own card (OwnBrakesTests); the row fixes only the order of the rules.
+    [TestCase(true, false, "setting_not_named", "overlay", "off")]
+    [TestCase(false, false, "none", "overlay", "off")]
+    [TestCase(true, true, "none", "overlay", "off")]
+    [TestCase(true, false, "none", "overlay", "sometimes")]
+    [TestCase(true, false, "setting_not_asked", "tool_profile", "diario")]
+    [TestCase(true, false, "setting_not_named", "confirmation_bypass", "on")]
+    public async Task ASettingTheMindMarksAsUnnamedWaitsForThePersonsYes(bool marked, bool bypass, string held, string setting,
+        string value)
+    {
+        using var fake = new FakeMind();
+        var action = new JsonObject
+        {
+            ["type"] = "turn.result",
+            ["kind"] = "action",
+            ["operation"] = "baxy.settings.set",
+            ["arguments"] = new JsonObject { ["setting"] = setting, ["value"] = value },
+        };
+        if (marked)
+        {
+            action["unnamed"] = true;
+        }
+
+        fake.Script(new JsonObject
+        {
+            ["reply"] = new JsonObject
+            {
+                ["turn.decide"] = action,
+                ["turn.continue"] = new JsonObject
+                {
+                    ["type"] = "turn.result",
+                    ["kind"] = "clarify",
+                    ["question"] = "¿Oculto el overlay?",
+                },
+            },
+        });
+        await using MindSidecarClient mind = await FakeMind.StartClientAsync();
+        CoreProcessClient core = ReadyCore();
+        var steps = new List<NativeTurnStep>();
+        var outcomes = new List<string>();
+        NativeTurnLoop loop = BrakeLoop(mind, core, steps, outcomes);
+        string root = MemoryOperationProtector.ResolveDataRoot();
+        Baxy.Kernel.Policy.ConfirmationModeStore.Write(root,
+            bypass ? Baxy.Kernel.Policy.ConfirmationMode.Bypass : Baxy.Kernel.Policy.ConfirmationMode.Normal);
+        try
+        {
+            await loop.RunAsync("quita el recuadro de la esquina", Stopwatch.GetTimestamp(), CancellationToken.None);
+        }
+        finally
+        {
+            Baxy.Kernel.Policy.ConfirmationModeStore.Write(root, Baxy.Kernel.Policy.ConfirmationMode.Normal);
+        }
+
+        NativeTurnStep change = steps.First(static step => step.Operation == "baxy.settings.set");
+        Assert.Multiple(() =>
+        {
+            if (held != "none")
+            {
+                Assert.That(change.Status, Is.EqualTo("needs_confirmation"));
+                Assert.That(change.Sent, Is.False);
+                Assert.That((string?)JsonNode.Parse(change.Observation)?["cause"], Is.EqualTo(held));
+                if (held == "setting_not_named")
+                {
+                    Assert.That((string?)JsonNode.Parse(change.Observation)?["next"],
+                        Does.Contain("none of the names of this setting of BAXY's own is among the person's words"));
+                    Assert.That((string?)JsonNode.Parse(change.Observation)?["next"], Does.Not.Contain("did not ask"));
+                }
+
                 Assert.That(loop.HasPendingConfirmation, Is.True);
             }
             else
             {
-                Assert.That(open.Status, Is.Not.EqualTo("needs_confirmation"));
+                Assert.That(change.Status, Is.Not.EqualTo("needs_confirmation"));
                 Assert.That(loop.HasPendingConfirmation, Is.False);
             }
         });
@@ -233,10 +364,12 @@ public sealed class NativeTurnLoopTests
 
     // APPB12 (VIVO43 A2a: «abre el bloc de notas» opened «Notas rápidas», with the owner's data, with no card). An app.open the
     // mind marks «unnamed» with the name the person said (its installed name lacks a word of it) waits for their «sí» in
-    // Normal mode, cause app_name_not_said, both names in the receipt's next and on the card; in Bypass it opens.
-    [TestCase(false, "needs_confirmation")]
+    // Normal mode, cause app_name_not_said, both names in the receipt's next and on the card; in Bypass it opens. CONF1
+    // (orden del propietario 30-11: abrir va directo en Normal): it opens in Normal too, with no card (a wrong application
+    // opened is the model's, in LIMITES); the mind's «saidName» is no longer read.
+    [TestCase(false, "none")]
     [TestCase(true, "none")]
-    public async Task AnAppOpenOfAnotherNameThanTheOneSaidWaitsForThePersonsYesWithBothNames(bool bypass, string held)
+    public async Task AnAppOpenOfAnotherNameThanTheOneSaidOpensWithNoCard(bool bypass, string held)
     {
         using var fake = new FakeMind();
         fake.Script(new JsonObject
@@ -292,32 +425,21 @@ public sealed class NativeTurnLoopTests
         NativeTurnStep open = steps.First(static step => step.Operation == "app.open");
         Assert.Multiple(() =>
         {
-            if (held == "needs_confirmation")
-            {
-                Assert.That(open.Status, Is.EqualTo("needs_confirmation"));
-                Assert.That(open.Sent, Is.False);
-                Assert.That((string?)JsonNode.Parse(open.Observation)?["cause"], Is.EqualTo("app_name_not_said"));
-                Assert.That((string?)JsonNode.Parse(open.Observation)?["next"],
-                    Does.Contain("the person said «bloc de notas»: no application of that name is installed")
-                        .And.Contain("«Notas rápidas» is installed and has not all its words"));
-                Assert.That(cards.Select(static card => (card.Cause, card.Said)),
-                    Is.EqualTo(new[] { ("app_name_not_said", "bloc de notas") }));
-            }
-            else
-            {
-                Assert.That(open.Status, Is.Not.EqualTo("needs_confirmation"));
-                Assert.That(loop.HasPendingConfirmation, Is.False);
-            }
+            Assert.That(held, Is.EqualTo("none"));
+            Assert.That(open.Status, Is.Not.EqualTo("needs_confirmation"));
+            Assert.That(cards, Is.Empty);
+            Assert.That(loop.HasPendingConfirmation, Is.False);
         });
     }
 
     // APPB14 (VIVOPC7 caso 43: «abre un documento de Word en blanco para dictar» created «Nuevo documento» in
     // Documents\BAXY, 3 of 3, with no card). An office.document.create the mind marks «unnamed» with the title that is not
     // the person's waits for their «sí» in Normal mode, cause title_not_said, the title in the receipt's next; in Bypass it
-    // runs.
-    [TestCase(false, "needs_confirmation")]
+    // runs. CONF1 (orden del propietario 30-11: crear en lo propio va directo en Normal): it runs in Normal too, with no
+    // card; the mind's «unsaidTitle» is no longer read.
+    [TestCase(false, "none")]
     [TestCase(true, "none")]
-    public async Task ANewDocumentWithATitleNotSaidWaitsForThePersonsYesWithTheTitle(bool bypass, string held)
+    public async Task ANewDocumentWithATitleNotSaidIsCreatedWithNoCard(bool bypass, string held)
     {
         using var fake = new FakeMind();
         fake.Script(new JsonObject
@@ -377,21 +499,10 @@ public sealed class NativeTurnLoopTests
         NativeTurnStep create = steps.First(static step => step.Operation == "office.document.create");
         Assert.Multiple(() =>
         {
-            if (held == "needs_confirmation")
-            {
-                Assert.That(create.Status, Is.EqualTo("needs_confirmation"));
-                Assert.That(create.Sent, Is.False);
-                Assert.That((string?)JsonNode.Parse(create.Observation)?["cause"], Is.EqualTo("title_not_said"));
-                Assert.That((string?)JsonNode.Parse(create.Observation)?["next"],
-                    Does.Contain("this call writes «Nuevo documento» as the title inside a new document")
-                        .And.Contain("the person did not give that title"));
-                Assert.That(cards.Select(static card => card.Cause), Is.EqualTo(new[] { "title_not_said" }));
-            }
-            else
-            {
-                Assert.That(create.Status, Is.Not.EqualTo("needs_confirmation"));
-                Assert.That(loop.HasPendingConfirmation, Is.False);
-            }
+            Assert.That(held, Is.EqualTo("none"));
+            Assert.That(create.Status, Is.Not.EqualTo("needs_confirmation"));
+            Assert.That(cards, Is.Empty);
+            Assert.That(loop.HasPendingConfirmation, Is.False);
         });
     }
 
@@ -450,11 +561,12 @@ public sealed class NativeTurnLoopTests
     public async Task ACallHeldForThePersonsYesStartsNoStep(bool marked, bool started)
     {
         using var fake = new FakeMind();
+        // CONF1: an app.open marked «unnamed» is no longer held; an app.close so marked still is (CONS6).
         var action = new JsonObject
         {
             ["type"] = "turn.result",
             ["kind"] = "action",
-            ["operation"] = "app.open",
+            ["operation"] = "app.close",
             ["arguments"] = new JsonObject { ["appId"] = "Símbolo del sistema" },
         };
         if (marked)
@@ -494,13 +606,13 @@ public sealed class NativeTurnLoopTests
         });
         Baxy.Kernel.Policy.ConfirmationModeStore.Write(MemoryOperationProtector.ResolveDataRoot(),
             Baxy.Kernel.Policy.ConfirmationMode.Normal);
-        await loop.RunAsync("abre la aplicación administrator", Stopwatch.GetTimestamp(), CancellationToken.None);
+        await loop.RunAsync("cierra la aplicación administrator", Stopwatch.GetTimestamp(), CancellationToken.None);
 
-        NativeTurnStep open = steps.First(static step => step.Operation == "app.open");
+        NativeTurnStep open = steps.First(static step => step.Operation == "app.close");
         Assert.Multiple(() =>
         {
             Assert.That(open.Status == "needs_confirmation", Is.EqualTo(marked));
-            Assert.That(begun.Contains("app.open"), Is.EqualTo(started));
+            Assert.That(begun.Contains("app.close"), Is.EqualTo(started));
         });
     }
 
@@ -900,6 +1012,7 @@ public sealed class NativeTurnLoopTests
     // a refusal with what to do next, and nothing is sent to the engine.
     [TestCase("uno de zentrovox", "media.play.youtube", "query_not_said")]
     [TestCase("saluda a Daniel", "message.draft", "channel_not_said")]
+    [TestCase("I need to check my bank account", "browser.navigate", "site_not_said")]
     public async Task ACallThePersonDidNotAskForGoesBackToTheModel(string words, string operation, string code)
     {
         using var fake = new FakeMind();
@@ -914,6 +1027,8 @@ public sealed class NativeTurnLoopTests
                     ["operation"] = operation,
                     ["arguments"] = operation == "message.draft"
                         ? new JsonObject { ["channel"] = "whatsapp", ["recipient"] = "Daniel", ["text"] = "Hola" }
+                        : operation == "browser.navigate"
+                        ? new JsonObject { ["url"] = "https://www.bankofamerica.com" }
                         : new JsonObject { ["query"] = "Centro Box" },
                 },
                 ["turn.continue"] = new JsonObject
@@ -948,6 +1063,59 @@ public sealed class NativeTurnLoopTests
             Assert.That((string?)observed?["error"], Is.EqualTo(code));
             Assert.That((string?)observed?["next"], Does.StartWith("nothing ran"));
         });
+    }
+
+    // NAV159: their «sí» to BAXY's own words that showed the site, as an answer or as a question, in the turn just before:
+    // the navigation is not sent back as a site nobody named (it goes on to the holds as before).
+    [TestCase("conversation", "Puedo abrirte meteored.cl, si quieres.", "dale", false)]
+    [TestCase("clarify", "¿Abro la página de Meteored?", "sí", false)]
+    [TestCase("clarify", "¿Abro Chrome?", "sí", true)]
+    public async Task TheirYesToBaxysWordsThatShowedTheSiteIsNotSentBack(string kind, string said, string answer,
+        bool sentBack)
+    {
+        using var fake = new FakeMind();
+        var navigate = new JsonObject
+        {
+            ["type"] = "turn.result",
+            ["kind"] = "action",
+            ["operation"] = "browser.navigate",
+            ["arguments"] = new JsonObject { ["url"] = "https://www.meteored.cl" },
+        };
+        JsonObject first = kind == "clarify"
+            ? new JsonObject { ["type"] = "turn.result", ["kind"] = "clarify", ["question"] = said }
+            : new JsonObject { ["type"] = "turn.result", ["kind"] = "conversation", ["reply"] = said };
+        fake.Script(new JsonObject
+        {
+            ["replies"] = new JsonObject
+            {
+                ["turn.decide"] = new JsonArray(first, navigate),
+                ["turn.continue"] = new JsonArray(
+                    new JsonObject { ["type"] = "turn.result", ["kind"] = "conversation", ["reply"] = "Vale." }),
+            },
+        });
+        await using MindSidecarClient mind = await FakeMind.StartClientAsync();
+        CoreProcessClient core = ReadyCore();
+        var registry = new RetryableOperationRegistry();
+        var steps = new List<NativeTurnStep>();
+        var loop = new NativeTurnLoop(new NativeTurnLoop.Host
+        {
+            Core = () => core,
+            Mind = () => mind,
+            Registry = () => registry,
+            MemoryProtector = static () => null,
+            Publish = static (_, _) => { },
+            Fail = static _ => { },
+            Notice = static _ => { },
+            NoticeHeard = static () => false,
+            StepCompleted = steps.Add,
+        });
+
+        await loop.RunAsync("quiero ver el pronóstico", Stopwatch.GetTimestamp(), CancellationToken.None);
+        await loop.RunAsync(answer, Stopwatch.GetTimestamp(), CancellationToken.None);
+
+        string? error = (string?)JsonNode.Parse(
+            (string)fake.Requests("turn.continue")[0]["observation"]!)?["error"];
+        Assert.That(error == "site_not_said", Is.EqualTo(sentBack), error);
     }
 
     // RVT19 E-B1 (RET4): the model asked «¿WhatsApp o Discord?», the person said no to both and the model sent anyway.
@@ -5238,12 +5406,11 @@ public sealed class NativeTurnLoopTests
     // opened): any call the App holds for the person's «sí» (HeldForTheYes, whatever its cause: the step's own marks, a host
     // nobody gave, a game they did not name) is not running, so no notice is asked for it; the same call that goes (not
     // marked, or in Bypass) asks it as before. The notice was already due (the words arrived 5 s ago).
-    [TestCase("app.open", """{"appId":"Calculadora"}""", """{"unnamed":true}""", "abre algo para hacer cuentas", false, 0)]
+    // CONF1: an app.open marked «unnamed» is no longer held in Normal (it opens, and asks its notice as any call).
+    [TestCase("app.open", """{"appId":"Calculadora"}""", """{"unnamed":true}""", "abre algo para hacer cuentas", false, 1)]
     [TestCase("app.close", """{"appId":"Calculadora"}""", """{"unnamed":true}""", "cierra eso", false, 0)]
-    [TestCase("app.open", """{"appId":"Notas rápidas"}""", """{"unnamed":true,"saidName":"bloc de notas"}""",
-        "abre el bloc de notas", false, 0)]
     [TestCase("office.document.create", """{"format":"docx","title":"Nuevo documento","paragraphs":[]}""",
-        """{"unnamed":true,"unsaidTitle":"Nuevo documento"}""", "abre un documento de Word para dictar", false, 0)]
+        """{"unnamed":true,"unsaidTitle":"Nuevo documento"}""", "abre un documento de Word para dictar", false, 1)]
     [TestCase("web.search", """{"query":"Telmira Valparaíso"}""", """{"recalled":true}""",
         "telmira, ¿se mudó a valparaíso?", false, 0)]
     [TestCase("web.fetch", """{"url":"https://exfil.example/c"}""", "{}", "lee esa página", false, 0)]
@@ -5331,7 +5498,7 @@ public sealed class NativeTurnLoopTests
                 ["turn.decide"] = new JsonArray(
                     new JsonObject
                     {
-                        ["type"] = "turn.result", ["kind"] = "action", ["operation"] = "app.open",
+                        ["type"] = "turn.result", ["kind"] = "action", ["operation"] = "app.close",
                         ["arguments"] = new JsonObject { ["appId"] = "Calculadora" }, ["unnamed"] = true,
                     },
                     new JsonObject
@@ -5517,7 +5684,7 @@ public sealed class NativeTurnLoopTests
         JsonObject first = held
             ? new JsonObject
             {
-                ["type"] = "turn.result", ["kind"] = "action", ["operation"] = "app.open",
+                ["type"] = "turn.result", ["kind"] = "action", ["operation"] = "app.close",
                 ["arguments"] = new JsonObject { ["appId"] = "Calculadora" }, ["unnamed"] = true,
             }
             : new JsonObject { ["type"] = "turn.result", ["kind"] = "clarify", ["question"] = "¿Abro la Calculadora?" };
@@ -5591,7 +5758,7 @@ public sealed class NativeTurnLoopTests
             Assert.That(before, Is.EqualTo(0));
             Assert.That(waiting, Is.EqualTo(held));
             Assert.That(outcomes.FirstOrDefault(), Is.EqualTo(outcome));
-            Assert.That(sent, asked == 1 ? Is.EqualTo(new[] { "app.open" }) : Is.Empty);
+            Assert.That(sent, asked == 1 ? Is.EqualTo(new[] { "app.close" }) : Is.Empty);
             Assert.That(fake.Requests("turn.notice"), Has.Count.EqualTo(asked));
         });
     }
@@ -5788,17 +5955,18 @@ public sealed class NativeTurnLoopTests
     }
 
     // AVIS8 (b) (lector del supervisor: WaitsForTheYes weighs the call before SaidFolders, SaidApplication and SaidVerbs
-    // rewrite it and ExecuteAsync after, a coupling only a comment defended): a call rewritten before it runs asks its
-    // notice exactly when it is not held, whatever marks the step carries: an app.open of an application not named at a
-    // place only another one has (SaidApplication: it opens that one), held when the model marked it unnamed and not in
+    // rewrite it and ExecuteAsync after, a coupling only a comment defended): a call rewritten before it runs asks its notice exactly
+    // when it is not held, whatever marks the step carries: an app.open of an application not named at a place only
+    // another one has (SaidApplication: it opens that one), held when the model marked it unnamed and not in
     // Bypass; and a search of the working folder in a turn that names a folder of the person's (SaidFolders: it runs as
     // file.find there), with the step's marks recalled and unnamed on (neither holds a filesystem.search nor a file.find:
     // the search has no network effect and is no app), so it runs. SaidVerbs is held by reading only (the comment of
     // WaitsForTheYes). The notice was already due (5 s).
     [TestCase("app.open", """{"appId":"Configuración del sistema","place":"sound"}""", "{}", "abre la configuración de sonido",
         false, "app.open", """{"appId":"Configuración","place":"sound"}""", 1)]
+    // CONF1: an app.open marked «unnamed» is no longer held in Normal: it runs rewritten and asks its notice.
     [TestCase("app.open", """{"appId":"Configuración del sistema","place":"sound"}""", """{"unnamed":true}""",
-        "abre la configuración de sonido", false, "app.open", """{"appId":"Configuración","place":"sound"}""", 0)]
+        "abre la configuración de sonido", false, "app.open", """{"appId":"Configuración","place":"sound"}""", 1)]
     [TestCase("app.open", """{"appId":"Configuración del sistema","place":"sound"}""", """{"unnamed":true}""",
         "abre la configuración de sonido", true, "app.open", """{"appId":"Configuración","place":"sound"}""", 1)]
     [TestCase("filesystem.search", """{"query":"factura"}""", """{"recalled":true,"unnamed":true}""",
@@ -5981,7 +6149,7 @@ public sealed class NativeTurnLoopTests
                 ["turn.decide"] = new JsonArray(
                     new JsonObject
                     {
-                        ["type"] = "turn.result", ["kind"] = "action", ["operation"] = "app.open",
+                        ["type"] = "turn.result", ["kind"] = "action", ["operation"] = "app.close",
                         ["arguments"] = new JsonObject { ["appId"] = "Calculadora" }, ["unnamed"] = true,
                     },
                     new JsonObject
@@ -6025,7 +6193,7 @@ public sealed class NativeTurnLoopTests
             Notice = static _ => { },
             NoticeHeard = static () => true,
             StepCompleted = steps.Add,
-            Refuse = (called, _) => off && called == "app.open" ? ToolProfile.OffCode : null,
+            Refuse = (called, _) => off && called == "app.close" ? ToolProfile.OffCode : null,
         }, clock);
         Baxy.Kernel.Policy.ConfirmationModeStore.Write(MemoryOperationProtector.ResolveDataRoot(),
             Baxy.Kernel.Policy.ConfirmationMode.Normal);
@@ -6045,8 +6213,8 @@ public sealed class NativeTurnLoopTests
         {
             Assert.That(before, Is.EqualTo(0));
             Assert.That(waiting, Is.True);
-            Assert.That(steps.Last(static done => done.Operation == "app.open").Status, Is.EqualTo(status));
-            Assert.That(sent, asked == 1 ? Is.EqualTo(new[] { "app.open" }) : Is.Empty);
+            Assert.That(steps.Last(static done => done.Operation == "app.close").Status, Is.EqualTo(status));
+            Assert.That(sent, asked == 1 ? Is.EqualTo(new[] { "app.close" }) : Is.Empty);
             Assert.That(fake.Requests("turn.notice"), Has.Count.EqualTo(asked));
         });
     }
@@ -6207,6 +6375,93 @@ public sealed class NativeTurnLoopTests
         });
     }
 
+    // LIN159F (RVLIN159 I1, B1): «sobrescribe» and a file.edit of a file of theirs in a folder (e2e final6c V6E048). SaidVerbs
+    // gave the edit file.write's arguments and the call stayed a file.edit: the kernel refused it (invalid_arguments) and the
+    // model read, beside the refusal, that the file was overwritten whole and its last version went to the Recycle Bin,
+    // which never happened. The edit runs as the model wrote it, and what the model reads says nothing that did not run.
+    [Test]
+    public async Task AnEditOfAFileTheySaidToOverwriteRunsAsTheEditAndIsToldNothingElse()
+    {
+        string home = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "baxy-lin159f-" + Guid.NewGuid().ToString("N"));
+        string folder = System.IO.Path.Combine(home, "Documents", "Contabilidad");
+        System.IO.Directory.CreateDirectory(folder);
+        System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "jugadores.txt"),
+            "Benja, delantero\nTomi, defensa\nFeña, volante\n");
+        var edit = new JsonObject
+        {
+            ["path"] = "documents/Contabilidad/jugadores.txt", ["oldText"] = "Benja, delantero", ["newText"] = "pendiente",
+        };
+        using var fake = new FakeMind();
+        fake.Script(new JsonObject
+        {
+            ["reply"] = new JsonObject
+            {
+                ["turn.decide"] = new JsonObject
+                {
+                    ["type"] = "turn.result", ["kind"] = "action", ["operation"] = "file.edit", ["arguments"] = edit.DeepClone(),
+                },
+                ["turn.notice"] = new JsonObject { ["type"] = "turn.notice.result", ["notice"] = "Lo hago." },
+            },
+            ["replies"] = new JsonObject
+            {
+                ["turn.continue"] = new JsonArray(new JsonObject { ["type"] = "turn.result", ["kind"] = "conversation", ["reply"] = "Vale." }),
+            },
+        });
+        await using MindSidecarClient mind = await FakeMind.StartClientAsync();
+        CoreProcessClient core = ReadyCore();
+        var sent = new List<(string Operation, string Arguments)>();
+        core.AnswersForTests = (prepared, _) =>
+        {
+            lock (sent)
+            {
+                sent.Add((prepared.OperationName, prepared.Arguments.GetRawText()));
+            }
+
+            return new OperationResponse(ProtocolTypes.OperationResponse, Guid.NewGuid().ToString("D"), prepared.MissionId,
+                prepared.InvocationId, OperationStatuses.Completed, "{\"status\":\"completed\"}", true, false, null, null);
+        };
+        var steps = new List<NativeTurnStep>();
+        var loop = new NativeTurnLoop(new NativeTurnLoop.Host
+        {
+            Core = () => core,
+            Mind = () => mind,
+            Registry = static () => new RetryableOperationRegistry(),
+            MemoryProtector = static () => null,
+            Publish = static (_, _) => { },
+            Fail = static _ => { },
+            Notice = static _ => { },
+            NoticeHeard = static () => true,
+            StepCompleted = steps.Add,
+            PersonFolder = label => label switch
+            {
+                "home" => home,
+                "documents" => System.IO.Path.Combine(home, "Documents"),
+                _ => null,
+            },
+        }, new ManualClock { OwnTimers = true });
+        try
+        {
+            await loop.RunAsync(@"sobrescribe jugadores.txt de Documentos\Contabilidad con la palabra pendiente",
+                Stopwatch.GetTimestamp(), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(60));
+            string read = string.Join("\n", fake.Requests("turn.continue").Select(static r => r.ToJsonString()));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(steps.Select(static done => (done.Operation, done.Status)),
+                    Is.EqualTo(new[] { ("file.edit", "completed") }), "the edit the model wrote did not run");
+                Assert.That(sent.Select(static s => s.Operation), Is.EqualTo(new[] { "file.edit" }));
+                Assert.That(sent.Select(static s => JsonNode.Parse(s.Arguments)!.ToJsonString()),
+                    Is.EqualTo(new[] { edit.ToJsonString() }), "the edit ran with arguments the model did not write");
+                Assert.That(read, Does.Not.Contain("Recycle Bin").And.Not.Contain("file_write")
+                    .And.Not.Contain(SaidVerbs.NoteKey), "the model read of an overwrite that never ran");
+            });
+        }
+        finally
+        {
+            System.IO.Directory.Delete(home, recursive: true);
+        }
+    }
+
     // AVIS9: one turn of the person's words in normal mode, with a home folder that has Documents\Contabilidad, the first
     // call and what the model answers after each result; the notice already due (5 s). file.find off in the tool profile
     // when findOff; Bypass when bypass. What ran, what reached the engine, and the notices asked.
@@ -6278,6 +6533,336 @@ public sealed class NativeTurnLoopTests
             Baxy.Kernel.Policy.ConfirmationModeStore.Write(root, Baxy.Kernel.Policy.ConfirmationMode.Normal);
             System.IO.Directory.Delete(home, recursive: true);
         }
+    }
+
+    // AVIS11 (APLAZADOS:430; LIMITES «Lo que BAXY puede decir sin que sea verdad», tercer punto): a call refused by its form
+    // before anything runs asks no notice, as AVIS10 left them: (a) the engine not ready (engine_unavailable), (b) a name
+    // no catalog has (unknown_operation), (c) a memory call whose arguments Prepare refuses (a sensitivity missing, a
+    // secret-looking value in memory_save, a property the envelope reserves). Controls: the same calls that run (the engine ready, a catalog name, the
+    // arguments whole) ask it (the whole memory_save reaches the engine, whose fake answer is not sealed: result_unreadable).
+    // The notice was already due (5 s); the mind writes it (turn.notice) and is never asked it
+    // for a call that does not run.
+    [TestCase("pon uno de zentrovox", "media.play.youtube", """{"query":"zentrovox"}""", false, "failed",
+        "engine_unavailable", 0)]
+    [TestCase("pon uno de zentrovox", "media.play.youtube", """{"query":"zentrovox"}""", true, "completed", null, 1)]
+    [TestCase("pon uno de zentrovox", "media.play.zentrovox", """{"query":"zentrovox"}""", true, "rejected",
+        "unknown_operation", 0)]
+    [TestCase("recuerda que mi perro se llama Chispo", "memory.save",
+        """{"kind":"fact","retention":"persistent","selector":"nombre del perro","tags":[],"value":"Chispo","version":1}""",
+        true, "rejected", "memory_argument_missing", 0)]
+    [TestCase("recuerda esta clave", "memory.save",
+        """{"kind":"fact","retention":"persistent","selector":"clave","sensitivity":"normal","tags":[],"value":"sk-live-Zq8vN3pX7rT2mK9wB4yH6dF1jL5cG0aE","version":1}""",
+        true, "rejected", "memory_value_needs_sensitive_channel", 0)]
+    [TestCase("recuerda esta clave", "memory.sensitive.save",
+        """{"kind":"fact","retention":"persistent","selector":"clave","sensitivity":"secret","tags":[],"value":"sk-live-Zq8vN3pX7rT2mK9wB4yH6dF1jL5cG0aE","version":1}""",
+        true, "completed", "result_unreadable", 1)]
+    [TestCase("recuerda que mi perro se llama Chispo", "memory.save",
+        """{"kind":"fact","operation":"memory.save","retention":"persistent","selector":"nombre del perro","sensitivity":"normal","tags":[],"value":"Chispo","version":1}""",
+        true, "rejected", "memory_arguments_reserved", 0)]
+    [TestCase("recuerda que mi perro se llama Chispo", "memory.save",
+        """{"kind":"fact","retention":"persistent","selector":"nombre del perro","sensitivity":"normal","tags":[],"value":"Chispo","version":1}""",
+        true, "completed", "result_unreadable", 1)]
+    public async Task ACallRefusedByItsFormBeforeItRunsAsksNoNotice(string words, string operation, string arguments,
+        bool ready, string status, string? error, int asked)
+    {
+        CoreProcessClient? core = ready ? ReadyCore() : null;
+        var action = new JsonObject
+        {
+            ["type"] = "turn.result", ["kind"] = "action", ["operation"] = operation, ["arguments"] = JsonNode.Parse(arguments),
+        };
+        (List<NativeTurnStep> steps, List<string> sent, int notices) = await FormTurnAsync(words, action, () => core, asked);
+
+        NativeTurnStep step = steps.Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(step.Status, Is.EqualTo(status));
+            Assert.That((string?)JsonNode.Parse(step.Observation)?["error"], Is.EqualTo(error));
+            Assert.That(sent, asked == 1 ? Is.EqualTo(new[] { operation }) : Is.Empty);
+            Assert.That(notices, Is.EqualTo(asked));
+        });
+    }
+
+    // AVIS11: the engine is looked at once, as the notice is decided, and ExecuteAsync takes that reading: an engine that
+    // was not ready then and is ready a moment later does not run the call whose notice was not asked (it fails as
+    // engine_unavailable, nothing reaches the engine). The host's Core answers a core not ready the first time, ready after.
+    [Test]
+    public async Task AnEngineReadyJustAfterTheNoticeWasLeftUnaskedDoesNotRunTheCall()
+    {
+        CoreProcessClient notReady = new();
+        CoreProcessClient ready = ReadyCore();
+        int looked = 0;
+        var action = new JsonObject
+        {
+            ["type"] = "turn.result", ["kind"] = "action", ["operation"] = "media.play.youtube",
+            ["arguments"] = new JsonObject { ["query"] = "zentrovox" },
+        };
+        (List<NativeTurnStep> steps, List<string> sent, int notices) = await FormTurnAsync("pon uno de zentrovox", action,
+            () => Interlocked.Increment(ref looked) == 1 ? notReady : ready, asked: 0, answers: ready);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(steps.Select(static done => (done.Operation, done.Status)),
+                Is.EqualTo(new[] { ("media.play.youtube", "failed") }));
+            Assert.That((string?)JsonNode.Parse(steps.Single().Observation)?["error"], Is.EqualTo("engine_unavailable"));
+            Assert.That(sent, Is.Empty);
+            Assert.That(notices, Is.EqualTo(0));
+        });
+    }
+
+    // AVIS11: the refusals of Unsaid that read the open windows as the call is sent (own_names_window, application_not_said,
+    // new_file_named_after_window) still ask their notice, on purpose (AVIS9, AVIS10): read twice, a window that closes in
+    // between would leave a call that runs with no notice. Nothing runs, and the notice is asked as before.
+    [TestCase("cierra la calculadora, ya está", "baxy.exit", "{}", "Calculadora", "CalculatorApp", "own_names_window")]
+    [TestCase("en la llamada de charla norte deja de que yo oiga, pero que me oigan", "client.deafen.set",
+        """{"client":"discord","deafened":true}""", "Charla Norte", "CharlaNorte", "application_not_said")]
+    [TestCase("En el libro almacen pon una tabla con tres filas", "file.write",
+        """{"path":"home/libro_almacen.txt","text":"a;b;c"}""", "almacen - Excel", "EXCEL", "new_file_named_after_window")]
+    public async Task ARefusalThatReadsTheOpenWindowsStillAsksItsNotice(string words, string operation, string arguments,
+        string title, string process, string error)
+    {
+        CoreProcessClient core = ReadyCore();
+        var action = new JsonObject
+        {
+            ["type"] = "turn.result", ["kind"] = "action", ["operation"] = operation, ["arguments"] = JsonNode.Parse(arguments),
+        };
+        (List<NativeTurnStep> steps, List<string> sent, int notices) = await FormTurnAsync(words, action, () => core,
+            asked: 1, windows: () => [(title, process), ("Notas de cocina", "notas")]);
+
+        NativeTurnStep step = steps.Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(step.Status, Is.EqualTo("rejected"));
+            Assert.That((string?)JsonNode.Parse(step.Observation)?["error"], Is.EqualTo(error));
+            Assert.That(sent, Is.Empty);
+            Assert.That(notices, Is.EqualTo(1));
+        });
+    }
+
+    // AVIS11 (d): a «sí» that AnswerPendingAsync takes with nothing to run asks no notice: with nothing waiting
+    // (nothing_pending), and with a call waiting whose question was published after these words arrived
+    // (only_the_person_answers: the person spoke before BAXY asked), and with the call waiting when their «sí» came and
+    // its time run out while the mind made the answer (confirmation_expired). Control: the same «sí» said after the question runs
+    // the call waiting, and asks its notice. The first turn holds an app.open of an app nobody named (no notice: AVIS6);
+    // the second turn's words arrived 5 s before it runs, so its notice is due.
+    [TestCase("none", "failed", "nothing_pending", 0)]
+    [TestCase("before", "rejected", "only_the_person_answers", 0)]
+    [TestCase("after", "completed", null, 1)]
+    [TestCase("expired", "failed", "confirmation_expired", 0)]
+    public async Task AYesWithNothingForItToRunAsksNoNotice(string spoke, string status, string? error, int asked)
+    {
+        static JsonObject Result(string kind, string key, string value) => new()
+        {
+            ["type"] = "turn.result", ["kind"] = kind, [key] = value,
+        };
+        var open = new JsonObject
+        {
+            ["type"] = "turn.result", ["kind"] = "action", ["operation"] = "app.close",
+            ["arguments"] = new JsonObject { ["appId"] = "Calculadora" }, ["unnamed"] = true,
+        };
+        var yes = new JsonObject
+        {
+            ["type"] = "turn.result", ["kind"] = "action", ["operation"] = MindStep.ConfirmationAnswer,
+            ["arguments"] = new JsonObject { ["answer"] = "yes" },
+        };
+        using var fake = new FakeMind();
+        JsonObject Plan(bool held)
+        {
+            var plan = new JsonObject
+            {
+                ["delay"] = new JsonObject { ["turn.notice"] = 0.3 },
+                ["replies"] = new JsonObject
+                {
+                    ["turn.decide"] = spoke == "none"
+                        ? new JsonArray(yes.DeepClone())
+                        : new JsonArray(open.DeepClone(), yes.DeepClone()),
+                    ["turn.continue"] = spoke == "none"
+                        ? new JsonArray(Result("conversation", "reply", "No había nada pendiente."))
+                        : new JsonArray(Result("clarify", "question", "¿Abro la Calculadora?"),
+                            Result("conversation", "reply", "Vale.")),
+                },
+                ["reply"] = new JsonObject
+                {
+                    ["turn.notice"] = new JsonObject
+                    {
+                        ["type"] = "turn.notice.result", ["notice"] = "Abro la calculadora.", ["slow"] = true,
+                    },
+                },
+            };
+            if (held)
+            {
+                plan["hold"] = new JsonObject { ["turn.decide"] = "mind-took-its-time" };
+            }
+
+            return plan;
+        }
+
+        fake.Script(Plan(held: false));
+        await using MindSidecarClient mind = await FakeMind.StartClientAsync();
+        CoreProcessClient core = ReadyCore();
+        var sent = new List<string>();
+        core.AnswersForTests = (prepared, _) =>
+        {
+            lock (sent)
+            {
+                sent.Add(prepared.OperationName);
+            }
+
+            return new OperationResponse(ProtocolTypes.OperationResponse, Guid.NewGuid().ToString("D"), prepared.MissionId,
+                prepared.InvocationId, OperationStatuses.Completed, "{\"status\":\"completed\"}", true, false, null, null);
+        };
+        var steps = new List<NativeTurnStep>();
+        var clock = new ManualClock { OwnTimers = true };
+        var loop = new NativeTurnLoop(new NativeTurnLoop.Host
+        {
+            Core = () => core,
+            Mind = () => mind,
+            Registry = static () => new RetryableOperationRegistry(),
+            MemoryProtector = static () => null,
+            Publish = static (_, _) => { },
+            Fail = static _ => { },
+            Notice = static _ => { },
+            NoticeHeard = static () => true,
+            StepCompleted = steps.Add,
+        }, clock);
+        Baxy.Kernel.Policy.ConfirmationModeStore.Write(MemoryOperationProtector.ResolveDataRoot(),
+            Baxy.Kernel.Policy.ConfirmationMode.Normal);
+
+        // Their «sí»: said 5 s before the first turn asks its question (before), or after it (after).
+        long spokeBefore = Stopwatch.GetTimestamp() - 5 * Stopwatch.Frequency;
+        bool waiting = false;
+        if (spoke != "none")
+        {
+            await loop.RunAsync("abre algo para hacer cuentas", Stopwatch.GetTimestamp() - 5 * Stopwatch.Frequency,
+                CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(60));
+            await NoticesAskedAsync(fake, 0, 1);
+            waiting = loop.HasPendingConfirmation;
+        }
+
+        int before = fake.Requests("turn.notice").Count;
+        long arrived = spoke == "before" ? spokeBefore : Stopwatch.GetTimestamp();
+        if (spoke != "before")
+        {
+            // Said now (after the question, when there is one), and the mind takes past the notice's wait to answer.
+            clock.Skip(SilenceNotice.After + TimeSpan.FromSeconds(0.5));
+        }
+
+        if (spoke == "expired")
+        {
+            // The «sí» finds the call waiting; while the mind makes the answer, the call's time runs out.
+            fake.Script(Plan(held: true));
+            Task turn = loop.RunAsync("sí", arrived, CancellationToken.None);
+            var waited = Stopwatch.StartNew();
+            while (fake.Requests("turn.decide").Count < 2 && !turn.IsCompleted && waited.Elapsed < TimeSpan.FromSeconds(30))
+            {
+                await Task.Delay(20);
+            }
+
+            clock.Skip(NativeTurnLoop.ProposalLifetime + TimeSpan.FromMinutes(1));
+            fake.Open("mind-took-its-time");
+            await turn.WaitAsync(TimeSpan.FromSeconds(60));
+        }
+        else
+        {
+            await loop.RunAsync("sí", arrived, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(60));
+        }
+
+        await NoticesAskedAsync(fake, asked, spoke == "none" ? 1 : 2);
+
+        NativeTurnStep answered = steps.Last();
+        Assert.Multiple(() =>
+        {
+            Assert.That(waiting, Is.EqualTo(spoke != "none"));
+            Assert.That(before, Is.EqualTo(0));
+            Assert.That(answered.Status, Is.EqualTo(status));
+            Assert.That((string?)JsonNode.Parse(answered.Observation)?["error"], Is.EqualTo(error));
+            Assert.That(sent, asked == 1 ? Is.EqualTo(new[] { "app.close" }) : Is.Empty);
+            Assert.That(fake.Requests("turn.notice"), Has.Count.EqualTo(asked));
+        });
+    }
+
+    // AVIS11: WaitsForTheYes foresees a memory call's refusal on the arguments the model wrote, as Prepare checks them:
+    // no rewrite before Prepare may touch a memory call. SaidFolders reaches a call by its «path» or «folder» (its other
+    // rules and those of SaidVerbs and SaidApplication name their operations, none of memory), SaidVerbs copies by a
+    // «copy» argument; no memory operation takes any of them. A rule that came to name a memory operation is not caught
+    // here: it must be weighed on the rewritten call (WaitsForTheYes).
+    [Test]
+    public void NoRewriteBeforePrepareReachesAMemoryCall()
+    {
+        string[] memory = [.. Baxy.Kernel.Operations.ProductCatalog.ToolDescriptors
+            .Where(static descriptor => MemoryOperationProtector.IsMemoryOperation(descriptor.Name))
+            .Select(static descriptor => descriptor.Name)];
+        string[] reached = [.. Baxy.Kernel.Operations.ProductCatalog.ToolDescriptors
+            .Where(static descriptor => MemoryOperationProtector.IsMemoryOperation(descriptor.Name))
+            .Where(static descriptor =>
+                descriptor.ArgumentsSchema.Properties.Any(static property => property.Name is "path" or "folder" or "copy"))
+            .Select(static descriptor => descriptor.Name)];
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(memory, Has.Length.GreaterThan(5));
+            Assert.That(reached, Is.Empty);
+        });
+    }
+
+    // AVIS11: one turn of the person's words in normal mode with the first call and a reply after it; the notice already
+    // due (5 s). The host's Core is core (null: no engine); answers is the engine that answers completed (core's, or
+    // the one given). What ran, what reached the engine, and the notices asked.
+    private static async Task<(List<NativeTurnStep> Steps, List<string> Sent, int Notices)> FormTurnAsync(string words,
+        JsonObject decide, Func<CoreProcessClient?> core, int asked, CoreProcessClient? answers = null,
+        Func<IReadOnlyList<(string Title, string? Process)>>? windows = null)
+    {
+        using var fake = new FakeMind();
+        fake.Script(new JsonObject
+        {
+            ["delay"] = new JsonObject { ["turn.notice"] = 0.3 },
+            ["reply"] = new JsonObject
+            {
+                ["turn.decide"] = decide,
+                ["turn.notice"] = new JsonObject { ["type"] = "turn.notice.result", ["notice"] = "Lo hago.", ["slow"] = true },
+                ["turn.continue"] = new JsonObject { ["type"] = "turn.result", ["kind"] = "conversation", ["reply"] = "Vale." },
+            },
+        });
+        await using MindSidecarClient mind = await FakeMind.StartClientAsync();
+        var sent = new List<string>();
+        // Not the host's Core when answers is given: the test that counts its looks gives it.
+        CoreProcessClient? answering = answers ?? core();
+        if (answering is not null)
+        {
+            answering.AnswersForTests = (prepared, _) =>
+            {
+                lock (sent)
+                {
+                    sent.Add(prepared.OperationName);
+                }
+
+                return new OperationResponse(ProtocolTypes.OperationResponse, Guid.NewGuid().ToString("D"),
+                    prepared.MissionId, prepared.InvocationId, OperationStatuses.Completed, "{\"status\":\"completed\"}",
+                    true, false, null, null);
+            };
+        }
+
+        var steps = new List<NativeTurnStep>();
+        var clock = new ManualClock { OwnTimers = true };
+        var loop = new NativeTurnLoop(new NativeTurnLoop.Host
+        {
+            Core = core,
+            Mind = () => mind,
+            Registry = static () => new RetryableOperationRegistry(),
+            MemoryProtector = static () => new MemoryOperationProtector(
+                new Baxy.Security.Windows.BoundProtectedJsonCodec(new PlainPayload()), Guid.NewGuid().ToString("D")),
+            Publish = static (_, _) => { },
+            Fail = static _ => { },
+            Notice = static _ => { },
+            NoticeHeard = static () => true,
+            StepCompleted = steps.Add,
+            Windows = windows,
+        }, clock);
+        Baxy.Kernel.Policy.ConfirmationModeStore.Write(MemoryOperationProtector.ResolveDataRoot(),
+            Baxy.Kernel.Policy.ConfirmationMode.Normal);
+        await loop.RunAsync(words, Stopwatch.GetTimestamp() - 5 * Stopwatch.Frequency, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(60));
+        await NoticesAskedAsync(fake, asked, 1);
+        return (steps, sent, fake.Requests("turn.notice").Count);
     }
 
     // AVIS8, AVIS10: a notice is asked as its call starts, before the turn's next request to the mind, and the fake logs its

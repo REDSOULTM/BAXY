@@ -161,6 +161,37 @@ public sealed class OverlayModelTests
         });
     }
 
+    // MSGV2: the overlay's Sí answers the card too. A message's card shows its words whole (FieldStepProjection.Card); the
+    // overlay says as many of them as fit and, when it cuts them, that it did and where they are whole.
+    [TestCase(120, false)]
+    [TestCase(900, true)]
+    public void AMessagesCardInTheOverlaySaysItsWordsOrThatTheyAreCut(int length, bool cut)
+    {
+        string text = string.Concat(Enumerable.Repeat("palabra ", 200))[..length];
+        var model = new OverlayModel();
+        model.Apply(You("y1", "mándale a Lucía que llego tarde"), T0);
+        model.Apply(new JsonObject
+        {
+            ["type"] = "item",
+            ["item"] = new JsonObject
+            {
+                ["who"] = "card", ["id"] = "c1", ["status"] = "pending", ["title"] = "Enviar un mensaje",
+                ["target"] = "Para Lucía · por WhatsApp", ["text"] = text, ["risk"] = "llega a otra persona",
+                ["expires"] = T0.AddMinutes(2).ToUnixTimeMilliseconds(),
+            },
+        }, T0.AddSeconds(1));
+
+        string said = model.Snapshot(T0.AddSeconds(2), 8, false)!.Say!;
+        Assert.Multiple(() =>
+        {
+            Assert.That(said, Does.StartWith("llega a otra persona\nEnviar un mensaje · "
+                + (cut ? "Texto recortado (entero en la ventana de BAXY) · " : string.Empty) + "Para Lucía · por WhatsApp: «"));
+            Assert.That(said, cut ? Does.Not.Contain(text) : Does.EndWith("«" + text + "»"));
+            Assert.That(model.Snapshot(T0.AddSeconds(2), 8, true)!.Say!.Contains("Text cut (whole in BAXY's window)", StringComparison.Ordinal),
+                Is.EqualTo(cut));
+        });
+    }
+
     // CLI3 (sessions of 17/18-11) and review RVT4 (B1): a look that read the window and the click that failed on it said
     // «◐ Hecho en parte» while the reply said «No pude»; but in «dime X y haz Y» the read was asked and done, and «No pude»
     // would say less than was done. No typed fact of a step says whether a read was asked (V5.md, known limit): the
@@ -186,6 +217,41 @@ public sealed class OverlayModelTests
             Assert.That(typed.Snapshot(T0.AddSeconds(3), 8, false)!.Title, Is.EqualTo("◐ Hecho en parte"),
                 "a text went out: something was done, if not checked");
             Assert.That(nothing.Snapshot(T0.AddSeconds(3), 8, false)!.Title, Is.EqualTo("✕ No pude"));
+        });
+    }
+
+    // SPOT4B (RVSPOT4 §5.1): a search played whose now-playing holds none of its words was SEEN done: the header must not
+    // say «Puede que se haya hecho» (that is a call whose effect is unknown); it says what is doubtful, in both languages.
+    // Controls: a step that may have run keeps its words, and beside a failed step the turn is still «Hecho en parte».
+    [Test]
+    public void ACallSeenDoneWhoseResultMayNotBeWhatWasAskedIsNotSaidMayHaveHappened()
+    {
+        OverlayModel Turn(params (string Id, string Label, string Status)[] steps)
+        {
+            var model = new OverlayModel();
+            model.Apply(You("y1", "pon algo"), T0);
+            model.Apply(Reply("Listo.", steps), T0.AddSeconds(2));
+            return model;
+        }
+
+        OverlayModel doubt = Turn(("s1", "Poner música", "doubt"));
+        OverlayModel maybe = Turn(("s1", "Cerrar una aplicación", "maybe"));
+        OverlayModel both = Turn(("s1", "Poner música", "doubt"), ("s2", "Cerrar una aplicación", "maybe"));
+        OverlayModel failed = Turn(("s1", "Poner música", "doubt"), ("s2", "Cerrar una aplicación", "fail"));
+        OverlayModel skipped = Turn(("s1", "Poner música", "doubt"), ("s2", "Subir el volumen", "skip"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(doubt.Snapshot(T0.AddSeconds(3), 8, false)!.Kind, Is.EqualTo("doubt"));
+            Assert.That(doubt.Snapshot(T0.AddSeconds(3), 8, false)!.Title, Is.EqualTo("? Hecho, pero puede no ser lo pedido"));
+            Assert.That(doubt.Snapshot(T0.AddSeconds(3), 8, true)!.Title, Is.EqualTo("? Done, but it may not be what you asked for"));
+            Assert.That(doubt.Snapshot(T0.AddSeconds(3), 8, false)!.Title, Does.Not.Contain("Puede que se haya hecho"));
+            Assert.That(maybe.Snapshot(T0.AddSeconds(3), 8, false)!.Title, Is.EqualTo("? Puede que se haya hecho"));
+            Assert.That(both.Snapshot(T0.AddSeconds(3), 8, false)!.Kind, Is.EqualTo("maybe"), "the weaker word wins when both are present");
+            Assert.That(failed.Snapshot(T0.AddSeconds(3), 8, false)!.Kind, Is.EqualTo("part"));
+            // SPOT4C (RVSPOT4B C1): beside a step not done the turn is «Hecho en parte», as with a verified search.
+            Assert.That(skipped.Snapshot(T0.AddSeconds(3), 8, false)!.Kind, Is.EqualTo("part"));
+            Assert.That(skipped.Snapshot(T0.AddSeconds(3), 8, false)!.Title, Is.EqualTo("◐ Hecho en parte"));
         });
     }
 

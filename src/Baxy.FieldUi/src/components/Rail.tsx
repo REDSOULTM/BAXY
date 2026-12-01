@@ -122,15 +122,20 @@ function RailView({ state, powered, onPower, metrics, net, api, apiPast, other, 
       <div className="min-block bx-modblock">
         <div className="sec-head"><span>{t('paneles', 'panels')}</span></div>
         <div className="bx-mods">
-          {MODS.map(([id, l, g]) => (
-            <button key={id} className="bx-mod" onClick={() => onPanel(id)}>
+          {MODS.map(([id, l, g]) => {
+            // FIL6 (FIL6L 3): the «—» of the catalog while BAXY starts is slowness, not a failure: no mind has said what it takes yet
+            const starting = id === 'catalog' && counts.catalog === null && state === 'booting';
+            return (
+            <button key={id} className="bx-mod" onClick={() => onPanel(id)} title={starting ? t('BAXY está arrancando: la cifra aparece cuando el modelo dice qué herramientas tiene', 'BAXY is starting: the number shows when the model says which tools it has') : undefined}
+              aria-label={starting ? t.w(l) + ' · ' + t('BAXY está arrancando', 'BAXY is starting') : undefined}>
               <span className="ic"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{g}</svg></span>
               <span className="l">{t.w(l)}</span>
               <span className={'n' + (id === 'proposals' && quiet ? ' q' : '')}>
                 {id === 'proposals' ? (quiet ? t('Silencio', 'Muted') : t('Activas', 'Active')) : id === 'routines' ? counts[id] ?? '' : counts[id] ?? '—'}
               </span>
             </button>
-          ))}
+            );
+          })}
         </div>
       </div>
       <div className="bx-foot">

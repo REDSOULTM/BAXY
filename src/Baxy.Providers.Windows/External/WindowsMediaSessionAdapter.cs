@@ -16,6 +16,13 @@ internal sealed class WindowsMediaSessionAdapter : IExternalOperationAdapter
     private const int SmtcMediaKeyPollIntervals = 16;
     private static readonly TimeSpan SmtcPostreadPollInterval =
         TimeSpan.FromMilliseconds(50);
+    // TEC5 (LIMITES fila 2): after the media key's session poll (16 × 50 ms), the mixer is read up to this many times, this
+    // far apart, until what sounds differs from what sounded before the key: the waits add up to 1,8 s, and each read takes
+    // its own time on top (on the notebook of 29-11, 10-160 ms with nothing playing; with a session playing, 150 ms more:
+    // its four peak reads), so the last read ends ≈ 2-2,5 s after the key. A player that takes longer than that to sound is
+    // read as «nothing sounds after the key».
+    internal const int MediaKeyMixerAfterReads = 3;
+    internal static readonly TimeSpan MediaKeyMixerAfterInterval = TimeSpan.FromMilliseconds(500);
     // Renew al máximo (6.1): media.status names the other sessions too, few and with short titles (the model reads
     // every token of the receipt).
     private const int StatusOtherSessionsLimit = 3;
@@ -86,6 +93,12 @@ internal sealed class WindowsMediaSessionAdapter : IExternalOperationAdapter
         // reads them (WindowsCoreAudioPlatform.SoundingApplicationPrograms); null in a fake: nothing is read.
         internal Func<IReadOnlyList<AudioSessionProgram>>? Sounding { get; init; }
     }
+
+    /// <summary>
+    /// TEC5: how long one read of the mixer around the media key may take; one that has not come back by then is «not
+    /// read» (never «nothing sounds») and the key's receipt goes on without it. A setting for tests.
+    /// </summary>
+    internal TimeSpan MixerReadLimit { get; init; } = TimeSpan.FromSeconds(1);
 
     /// <summary>The system media sessions now, as this adapter reads them.</summary>
     internal ValueTask<IReadOnlyList<(string Source, string Title, bool Playing)>> SessionsAsync() =>
@@ -586,6 +599,8 @@ internal sealed class WindowsMediaSessionAdapter : IExternalOperationAdapter
     /// one key sent is the alternating one, asked as such by «toggle»); otherwise the key was sent and the effect not checked, with the read after it as it
     /// came — no session («none»), the sessions seen, or «not_read». A player a key starts is not remembered as BAXY's
     /// own: a key did not choose it. Returns null too for any operation but media.control and an action with no key.
+    /// TEC5: with the aid on, the receipt also says what sounded on the default output right before the key and what
+    /// sounds after it (the mixer, read as MSES1 reads it, each read bounded: a list or «not_read»).
     /// The input lease the other keys wait for (the person's pause, the window holding the front) does not apply: a media
     /// key names no window and types nothing into the one in front; Windows routes it past the front (the shell, the
     /// player that registered for it), so it cannot land in what the person is writing nor split their keys.
@@ -604,6 +619,13 @@ internal sealed class WindowsMediaSessionAdapter : IExternalOperationAdapter
         {
             return null;
         }
+
+        // TEC5: what sounds on the default output right before the key (bounded; null = not read), with the aid on. It
+        // is read whatever follows (a player that starts leaves the receipt without the mixer): it cannot be read after
+        // the key, and costs up to MixerReadLimit (RVW15 7).
+        bool mixer = ModelAids.On(ModelAids.MediaSoundWithoutSession);
+        (IReadOnlyList<AudioSessionProgram>? soundBefore, bool mixerHung) =
+            mixer ? await SoundingBoundedAsync(cancellationToken).ConfigureAwait(false) : (null, false);
 
         uint accepted = _keyboard.PressChord([mediaKey.Vk], () => !cancellationToken.IsCancellationRequested);
         if (accepted == 0)
@@ -643,6 +665,12 @@ internal sealed class WindowsMediaSessionAdapter : IExternalOperationAdapter
             }));
         }
 
+        // TEC5: what sounds on the default output after the key, read after the session poll above (not at all when the
+        // read before the key did not come back: a mixer that hangs is not asked three more times).
+        IReadOnlyList<AudioSessionProgram>? soundAfter = mixer && !mixerHung
+            ? await SoundAfterKeyAsync(soundBefore, cancellationToken).ConfigureAwait(false)
+            : null;
+
         // The observed effect is the key's delivery to Windows (PressChord accepted its events), not a playback the
         // receipt does not claim: effectObserved is true so the Core's RequiresObservedEffect gate (media.control,
         // LowReversible) reads this as the honest completed fallback it is, not «no pude»; the Kernel's verification
@@ -680,6 +708,15 @@ internal sealed class WindowsMediaSessionAdapter : IExternalOperationAdapter
                 }
             }
 
+            if (mixer)
+            {
+                // TEC5 (LIMITES fila 2; TEC4N: with only the read before the key, «no sonaba nada» was told as «así que
+                // no hubo cambio»): before AND after the key, each as read. The key's effect stays unchecked: what
+                // sounds is the mixer's, not which player took the key.
+                WriteSound(writer, "defaultOutputSoundBeforeKey", soundBefore);
+                WriteSound(writer, "defaultOutputSoundAfterKey", soundAfter);
+            }
+
             writer.WriteString("effect", "not_checked");
             writer.WriteString("playerThatTookIt", "unknown");
             writer.WriteBoolean("effectReadBack", false);
@@ -698,6 +735,131 @@ internal sealed class WindowsMediaSessionAdapter : IExternalOperationAdapter
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// TEC5: what sounds on the default output now (MSES1's mixer read), or null when it was not read: no reader, a read
+    /// that threw, or one that did not come back within <see cref="MixerReadLimit"/> (left to end on its own, its failure
+    /// observed: TimedOut). The turn's cancellation is the caller's. Never an empty list for a read that was not made.
+    /// </summary>
+    private async ValueTask<(IReadOnlyList<AudioSessionProgram>? Sound, bool TimedOut)> SoundingBoundedAsync(
+        CancellationToken cancellationToken)
+    {
+        if (_sessions.Sounding is not { } sounding)
+        {
+            return (null, false);
+        }
+
+        Task<IReadOnlyList<AudioSessionProgram>> read = Task.Run(sounding, cancellationToken);
+        try
+        {
+            return (await read.WaitAsync(MixerReadLimit, cancellationToken).ConfigureAwait(false), false);
+        }
+        catch (TimeoutException)
+        {
+            return (null, true);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return (null, false);
+        }
+        finally
+        {
+            if (!read.IsCompleted)
+            {
+                _ = read.ContinueWith(
+                    static abandoned => _ = abandoned.Exception,
+                    CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+            }
+        }
+    }
+
+    /// <summary>
+    /// TEC5: what sounds after the media key: read up to <see cref="MediaKeyMixerAfterReads"/> times, <see
+    /// cref="MediaKeyMixerAfterInterval"/> apart, stopping at the first read that differs from <paramref name="before"/>
+    /// (when «before» was not read: at the first read where something sounds). The last read is what the receipt says:
+    /// null (not read) when it did not come back, even if an earlier one did — «nothing sounds after the key» only from
+    /// the read made at the end of the wait. A read that does not come back, that throws or that has no reader ends the reads (null). The key was sent:
+    /// the turn cancelled during these reads leaves the receipt with «not read», never without the key's receipt.
+    /// </summary>
+    private async ValueTask<IReadOnlyList<AudioSessionProgram>?> SoundAfterKeyAsync(
+        IReadOnlyList<AudioSessionProgram>? before, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<AudioSessionProgram>? after = null;
+        try
+        {
+            for (int read = 0; read < MediaKeyMixerAfterReads; read++)
+            {
+                if (read > 0)
+                {
+                    await _delay(MediaKeyMixerAfterInterval, cancellationToken).ConfigureAwait(false);
+                }
+
+                (after, _) = await SoundingBoundedAsync(cancellationToken).ConfigureAwait(false);
+                // RVW15 (7): a read that did not come back (SoundingBoundedAsync gives null then), that threw or that has no
+                // reader (null) ends the reads: asking again may not come back either; the reads end there (the doc above).
+                if (after is null
+                    || (before is null ? after.Count > 0 : !SameSound(before, after)))
+                {
+                    break;
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+
+        return after;
+    }
+
+    // TEC5: the same applications sound (by process name, as the mixer names them). RVW16 I1: compared as WriteSound reads
+    // them: all the ones with a process name (the receipt writes the first SoundingLimit), and «something with no name
+    // sounds» only when none has one (its «not_read»).
+    private static bool SameSound(IReadOnlyList<AudioSessionProgram> before, IReadOnlyList<AudioSessionProgram> after)
+    {
+        HashSet<string> named = Named(before);
+        return named.SetEquals(Named(after)) && (named.Count > 0 || (before.Count == 0) == (after.Count == 0));
+    }
+
+    private static HashSet<string> Named(IReadOnlyList<AudioSessionProgram> sound) => new(
+        sound.Select(static program => program.Process).Where(static process => !string.IsNullOrWhiteSpace(process)),
+        StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// TEC5: one of the key's mixer reads, as MSES1's failure names what sounds: the applications with a process name,
+    /// once each, at most <see cref="SoundingLimit"/>, their shown name when they have one; an empty list for a read with
+    /// nothing sounding; «not_read» for no read, and for a read where only something with no name to say sounded
+    /// («nothing» would be false of it).
+    /// </summary>
+    private static void WriteSound(Utf8JsonWriter writer, string field, IReadOnlyList<AudioSessionProgram>? sound)
+    {
+        AudioSessionProgram[] shown = sound is null
+            ? []
+            : sound
+                .Where(static program => !string.IsNullOrWhiteSpace(program.Process))
+                .DistinctBy(static program => program.Process, StringComparer.OrdinalIgnoreCase)
+                .Take(SoundingLimit)
+                .ToArray();
+        if (sound is null || (shown.Length == 0 && sound.Count > 0))
+        {
+            writer.WriteString(field, "not_read");
+            return;
+        }
+
+        writer.WriteStartArray(field);
+        foreach (AudioSessionProgram program in shown)
+        {
+            writer.WriteStartObject();
+            writer.WriteString("process", program.Process);
+            if (program.Name is { } name)
+                writer.WriteString("name", name);
+            writer.WriteEndObject();
+        }
+
+        writer.WriteEndArray();
     }
 
     private async ValueTask<ExternalCapabilityReceipt> PlayExactCurrentAsync(

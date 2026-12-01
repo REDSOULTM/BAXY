@@ -47,7 +47,7 @@ def test_the_case_of_vivopc10_an_app_out_of_the_list_nobody_named_goes_back_with
     # What it says is true: «Notepad» is no name of the list.
     assert told[0]["reason"] == "nothing was opened yet and nothing failed: «Notepad» is not among their words"
     # The same call again does not open by itself: it goes to the App marked, for the person's «sí» (CONS1).
-    assert step["kind"] == "action" and step["arguments"]["appId"] == "Notepad" and step["unnamed"] is True
+    assert step["kind"] == "action" and step["arguments"]["appId"] == "Notepad" and "unnamed" not in step  # CONF1: no longer marked
 
 
 @pytest.mark.parametrize(("said", "app"), [
@@ -77,7 +77,7 @@ def test_a_listed_name_said_still_runs_and_one_not_said_is_held_as_before(tmp_pa
     mind, _ = _with_list(tmp_path, [_call("app_open", {"appId": "Calculadora"}), _call("app_open", {"appId": "Calculadora"})])
     step = mind.decide(1, "abre algo para hacer cuentas")
     told = _not_run(mind)
-    assert len(told) == 1 and "«Calculadora»" in told[0]["reason"] and step["unnamed"] is True
+    assert len(told) == 1 and "«Calculadora»" in told[0]["reason"] and "unnamed" not in step  # CONF1: no longer marked
 
 
 def _call_saying(text: str, name: str, arguments: dict) -> dict:
@@ -99,7 +99,7 @@ def test_baxys_own_words_with_the_call_are_not_the_person_naming_it(tmp_path: Pa
                                     _call_saying(text, "app_open", {"appId": app})])
     mind.tools[0]["function"]["description"] = LIST.replace("Fotos;", "Fotos; Microsoft Word;")
     step = mind.decide(1, said)
-    assert len(_not_run(mind)) == 1 and step["unnamed"] is True
+    assert len(_not_run(mind)) == 1 and "unnamed" not in step  # CONF1: no longer marked
 
 
 def test_baxys_offer_the_person_answered_still_names_it(tmp_path: Path, monkeypatch) -> None:
@@ -138,7 +138,7 @@ def test_a_file_name_the_data_resolve_nobody_said_is_held(tmp_path: Path, monkey
     monkeypatch.delenv("BAXY_AYUDAS", raising=False)
     mind, _ = _with_list(tmp_path, [_call("app_open", {"appId": "notepad.exe"}), _call("app_open", {"appId": "notepad.exe"})])
     step = mind.decide(1, "ábreme un programa para escribir")
-    assert len(_not_run(mind)) == 1 and step["unnamed"] is True
+    assert len(_not_run(mind)) == 1 and "unnamed" not in step  # CONF1: no longer marked
 
 
 def test_closing_baxys_own_words_with_the_call_still_count_as_before(tmp_path: Path, monkeypatch) -> None:

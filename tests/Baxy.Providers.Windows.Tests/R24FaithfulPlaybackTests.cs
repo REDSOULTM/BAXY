@@ -48,7 +48,7 @@ public sealed class R24FaithfulPlaybackTests
     }
 
     // Auditoría de falsedades (F014, nb-t2-C-fals-s0): «pon música de Queen» pressed «Reproducir Bohemian Rhapsody»,
-    // another song played (now_playing_changed, queryMatched false) and BAXY told «ya estaba reproduciendo…, así que no
+    // another song played (now_playing_changed, SPOT3: queryWordsInNowPlaying none) and BAXY told «ya estaba reproduciendo…, así que no
     // cambié nada». The line before the press travels with the change: null when it showed nothing.
     [TestCase("", JsonValueKind.Null)]
     [TestCase("crazy little thing called love de queen", JsonValueKind.String)]
@@ -70,7 +70,7 @@ public sealed class R24FaithfulPlaybackTests
             Assert.That(result.GetProperty("beforeNowPlaying").ValueKind, Is.EqualTo(kind));
             if (kind == JsonValueKind.String)
                 Assert.That(result.GetProperty("beforeNowPlaying").GetString(), Is.EqualTo(before));
-            Assert.That(result.GetProperty("queryMatched").GetBoolean(), Is.False);
+            Assert.That(result.GetProperty("queryWordsInNowPlaying").GetString(), Is.EqualTo("none"));
         });
     }
 
@@ -259,7 +259,7 @@ public sealed class R24FaithfulPlaybackTests
 
     // The same unchanged line is still the search playing when it holds a word of it, accents and case aside (heldout
     // t17: a client restored paused on the very track the chosen result starts with); a changed line is verified as
-    // before, with queryMatched:false when it holds none.
+    // before, with queryWordsInNowPlaying:none when it holds none.
     [TestCase("bohemian rhapsody de queen", "bohemian rhapsody de queen", "QUEEN", true, false)]
     [TestCase("cancion del mariachi de los lobos", "cancion del mariachi de los lobos", "Canción del Mariachi", true, false)]
     [TestCase("la chica de humo de emmanuel", "la chica de humo de emmanuel", "Queen", false, false)]
@@ -282,7 +282,7 @@ public sealed class R24FaithfulPlaybackTests
             Assert.That(receipt.Verified, Is.EqualTo(verified));
             Assert.That(receipt.ErrorCode, Is.EqualTo(verified ? null : "spotify_query_result_not_confirmed"));
             if (verified)
-                Assert.That(receipt.Result!.Value.TryGetProperty("queryMatched", out _), Is.EqualTo(unmatched));
+                Assert.That(receipt.Result!.Value.TryGetProperty("queryWordsInNowPlaying", out _), Is.EqualTo(unmatched));
         });
     }
 

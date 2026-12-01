@@ -1,7 +1,8 @@
 namespace Baxy.App;
 
 /// <summary>
-/// The goal's notice (PROMPT_GOAL_RENEW.md, identity: «un aviso que no afirma resultado si el turno va a pasar de 3 s en
+/// The goal's notice (PROMPT_GOAL_RENEW.md, outside the repository; identity: «un aviso que no afirma resultado si el
+/// turno va a pasar de 3 s en
 /// silencio»): a turn the person opened that has published nothing <see cref="After"/> after the person's words (or
 /// press) arrived, and is still working, asks the mind for its notice (<c>turn.notice</c>) and says the phrase it gets,
 /// and asks again every <see cref="Again"/> while it stays silent. The words are the model's, written for what the turn

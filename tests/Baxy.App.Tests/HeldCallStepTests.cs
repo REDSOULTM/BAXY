@@ -239,9 +239,10 @@ public sealed class HeldCallStepTests
         {
             _fake.Script(Reply("turn.decide", _byKernel
                 ? Call("input.visible.click", new JsonObject { ["label"] = "Encender ahora" })
-                : Call("app.open", new JsonObject { ["appId"] = "Símbolo del sistema" }, unnamed: true),
+                // CONF1 1: an app.open marked «unnamed» is no longer held; an app.close so marked still is (CONS6).
+                : Call("app.close", new JsonObject { ["appId"] = "Símbolo del sistema" }, unnamed: true),
                 new JsonObject { ["type"] = "turn.result", ["kind"] = "clarify", ["question"] = "¿Sigo?" }));
-            await Loop.RunAsync(_byKernel ? "pulsa encender ahora" : "abre la aplicación administrator",
+            await Loop.RunAsync(_byKernel ? "pulsa encender ahora" : "cierra la aplicación administrator",
                 Stopwatch.GetTimestamp(), CancellationToken.None);
         }
 

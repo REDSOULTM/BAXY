@@ -25,14 +25,17 @@ internal static class WaitingCalls
     }
 
     /// <summary>The view model's loop holds a proposal and tells it was asked (the view's card, the toast).</summary>
-    internal static NativeTurnConfirmation Ask(MainWindowViewModel viewModel)
+    internal static NativeTurnConfirmation Ask(MainWindowViewModel viewModel) =>
+        Ask(viewModel, "web.search", new JsonObject { ["query"] = "clima de mañana" });
+
+    /// <summary>The same, with the card of <paramref name="operation"/> and its <paramref name="arguments"/>.</summary>
+    internal static NativeTurnConfirmation Ask(MainWindowViewModel viewModel, string operation, JsonObject arguments)
     {
         var loop = (NativeTurnLoop)typeof(MainWindowViewModel).GetField("_loop", Private)!.GetValue(viewModel)!;
         DateTimeOffset expires = DateTimeOffset.UtcNow + NativeTurnLoop.ProposalLifetime;
         HoldAskedProposal(loop, expires);
-        Assert(ProductCatalog.TryGet("web.search", out ProductOperationDescriptor? descriptor) && descriptor is not null);
-        var asked = new NativeTurnConfirmation("web.search", new JsonObject { ["query"] = "clima de mañana" },
-            descriptor!.Risk, expires, Proposal: true);
+        Assert(ProductCatalog.TryGet(operation, out ProductOperationDescriptor? descriptor) && descriptor is not null);
+        var asked = new NativeTurnConfirmation(operation, arguments, descriptor!.Risk, expires, Proposal: true);
         var host = (NativeTurnLoop.Host)typeof(NativeTurnLoop).GetField("_host", Private)!.GetValue(loop)!;
         host.ConfirmationAsked!(asked);
         return asked;
@@ -54,7 +57,7 @@ internal static class WaitingCalls
     {
         if (!condition)
         {
-            throw new InvalidOperationException("web.search is not in the catalog.");
+            throw new InvalidOperationException("the operation is not in the catalog.");
         }
     }
 }

@@ -256,7 +256,8 @@ def test_a_call_written_as_text_is_a_failed_call_never_an_answer(tmp_path: Path,
 @pytest.mark.parametrize("move", [0.025, 0.015])
 def test_the_decision_model_reads_the_options_it_was_trained_on(tmp_path: Path, monkeypatch, move: float) -> None:
     # B-MED-3 (notebook): served, the chosen token took one of the 4 places and a rival needed p ≥ 0.02; trained
-    # (scripts/renew/system_one/qwen_signals.py, rollouts), the chosen tool and up to 3 rivals of p ≥ 0.01.
+    # (scripts/renew/system_one/qwen_signals.py, outside the repository, rollouts), the chosen tool and up to 3 rivals
+    # of p ≥ 0.01.
     import math
     from test_mind_doubt_policy import _layer2, _token
     weakest = _token("_resolve", 0.54)

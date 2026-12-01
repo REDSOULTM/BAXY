@@ -50,7 +50,8 @@ PLAYED_KEEP_S = PLAYED_KEEP_BLOCKS * 0.1
 PLAYED_BACK_S = 4.0         # how much before a firing the reference is read: the detector needs the context
 PLAYED_NEAR_S = 1.5         # a word on the reference this close to the firing is the same word (they differed 0.04-0.6 s)
 # How long after the firing the reference is read: the package decides a candidate on the audio up to 0.5 s after it.
-# 0.1 s heard 6 of 13 played words, 0.5 s 11, 1 s 12 (scripts/voice/medir_disparos.py). A package can ask for less in
+# 0.1 s heard 6 of 13 played words, 0.5 s 11, 1 s 12 (scripts/voice/medir_disparos.py, outside the repository). A
+# package can ask for less in
 # its config.json (played_hold_s, voice.load_wake): a causal detector has no candidate to decide later.
 PLAYED_HOLD_S = 1.0
 
@@ -165,7 +166,8 @@ class EchoCanceller:
     arrives; what is heard is its linear output (the echo path's estimate subtracted), not its final one, whose
     suppressor also takes the person's voice when both sound: with a song under them, 40 Chilean requests were
     transcribed with 19.5 % of words wrong from the linear output, 34.8 % from the final one, 31.2 % without AEC
-    (scripts/voice/medir_eco.py, 2026-11-03). runtime_wheels' pywebrtc-audio exposes it (last_linear_frame), as BAXY
+    (scripts/voice/medir_eco.py, outside the repository, 2026-11-03). runtime_wheels' pywebrtc-audio exposes it
+    (last_linear_frame), as BAXY
     Definitivo chose it for recognition. Called from one thread at a time (the microphone's callback), as AEC3 asks."""
 
     def __init__(self, rate: int, reference: Callable[[int], np.ndarray]) -> None:

@@ -71,11 +71,11 @@ public sealed class WebAndMailTextCutTests
             Assert.That(subject, Is.EqualTo(new string('a', 74) + "…"));
             Assert.That(input.RootElement.GetProperty("text").GetString(), Is.EqualTo(text));
             // message.send.test's mail takes its subject the same way.
-            Assert.That(MicrosoftAccountAdapter.SubjectFromText(new string('a', 74) + Emoji + new string('b', 20)),
+            Assert.That(MailSubject.FromText(new string('a', 74) + Emoji + new string('b', 20)),
                 Is.EqualTo(new string('a', 74) + "…"));
-            Assert.That(MicrosoftAccountAdapter.SubjectFromText(new string('a', 73) + Emoji + new string('b', 20)),
+            Assert.That(MailSubject.FromText(new string('a', 73) + Emoji + new string('b', 20)),
                 Is.EqualTo(new string('a', 73) + Emoji + "…"));
-            Assert.That(MicrosoftAccountAdapter.SubjectFromText("hola " + Emoji), Is.EqualTo("hola " + Emoji));
+            Assert.That(MailSubject.FromText("hola " + Emoji), Is.EqualTo("hola " + Emoji));
         });
     }
 

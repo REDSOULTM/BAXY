@@ -1,4 +1,5 @@
-"""BAXY Renew al máximo, palancas 2 y 5 (artifacts/renew/maximo/INVESTIGACION_PALANCAS_2.md): latency only; what BAXY
+"""BAXY Renew al máximo, palancas 2 y 5 (artifacts/renew/maximo/INVESTIGACION_PALANCAS_2.md, outside the repository):
+latency only; what BAXY
 decides and says does not change.
 
 2. **Decisión anticipada.** A spoken request ends after END_SILENCE_S (1.0 s) of silence, and only then did the model
@@ -34,7 +35,8 @@ from .mind import Mind
 from .voice import END_SILENCE_S
 
 # Silence before the early transcript: 2 blocks of 100 ms, so a soft word ending under the voice threshold is in it.
-# Measured (scripts/voice/medir_anticipada.py, 683 clean synthetic utterances through voice.py, hotwords on, 2026-10-23):
+# Measured (scripts/voice/medir_anticipada.py, outside the repository, 683 clean synthetic utterances through voice.py,
+# hotwords on, 2026-10-23):
 # the early transcript is the request's own in 86.5 % at 0.2 s, 88.4 % at 0.3, 88.9 % at 0.5, 90.5 % at 0.7 (at 0.2 with
 # pink noise, which Silero lets the request close in: 83.3 % at 20 dB, 81.8 % at 10, 74.1 % at 5). A hit saves ~0.9 −
 # wait; a miss costs the rest of the decision (~1.1 s p50) past the request's arrival: 0.2 gives the most (≈0.55 s per

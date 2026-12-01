@@ -832,6 +832,128 @@ public sealed class BaxyUpdateHandlerTests
         });
     }
 
+    // UPDFIX (UPD1650 §3): the installer an installation keeps may not trust the key the release is signed with (one built
+    // for a test, or any installation the day the key changes): its --fetch refuses the release as «unsigned» before it
+    // changes anything. The release's own installer, downloaded and checked against the signed size and SHA-256, applies it.
+    [TestCase("unsigned")]
+    [TestCase("installer_too_old")]
+    public async Task AnInstalledInstallerThatRefusesTheReleaseIsReplacedByTheReleasesOwnCheckedOne(string reason)
+    {
+        Mark(GitHubMarker);
+        string own = InstalledWith("1.3.2");
+        List<ProcessStartInfo> started = [];
+        List<ProcessStartInfo> ran = [];
+        Func<ProcessStartInfo, CancellationToken, Task<int?>> refuses = Fetches(ran, phase: "failed", reason: reason);
+        Func<ProcessStartInfo, CancellationToken, Task<int?>> fetches = Fetches(ran);
+        Server server = new(Release("v1.4.0", signed: WithAgreement(oldest: GitHubLatestRelease.ParseVersion(own)!.ToString(3))), files: AgreementFiles());
+        string progress = Path.Combine(_data, "updates", BaxyUpdateHandler.UpdateProgressFile);
+        bool? refusedProgressWhileDownloading = null;
+        var handler = Handler(new Watched(server, url =>
+        {
+            if (url.EndsWith("/BAXY-Instalador.exe", StringComparison.Ordinal))
+            {
+                refusedProgressWhileDownloading = File.Exists(progress);
+            }
+        }), started, run: (start, token) =>
+            start.ArgumentList.Contains("--release") ? refuses(start, token) : fetches(start, token));
+
+        OperationOutcome outcome = await handler.ExecuteAsync(Invocation("install"), CancellationToken.None);
+
+        string release = "https://github.com/REDSOULTM/BAXY/releases/download/v1.4.0/";
+        string downloaded = Path.Combine(_data, "updates", "BAXY-Instalador-1.4.0.exe");
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.Succeeded, Is.True, outcome.ErrorCode);
+            Assert.That(server.Asked.Count(url => url.EndsWith("/BAXY-Instalador.exe", StringComparison.Ordinal)), Is.EqualTo(1));
+            Assert.That(ran.Select(start => start.ArgumentList.ToArray()).ToArray(), Is.EqualTo(new[]
+            {
+                new[] { "--update", "--dir", Path.GetFullPath(_root), "--release", release, "--fetch" },
+                new[] { "--update", "--dir", Path.GetFullPath(_root), "--fetch" },
+            }));
+            Assert.That(ran[1].FileName, Is.EqualTo(downloaded));
+            Assert.That(started.Single().FileName, Is.EqualTo(downloaded));
+            Assert.That(started.Single().ArgumentList, Is.EqualTo(new[] { "--update", "--dir", Path.GetFullPath(_root) }));
+            Assert.That(File.ReadAllBytes(downloaded), Is.EqualTo(InstallerBytes));
+            Assert.That(outcome.Result!.Value.GetProperty("installerDownloaded").GetBoolean(), Is.True);
+            Assert.That(outcome.Result!.Value.GetProperty("installedInstallerRefused").GetString(), Is.EqualTo(reason));
+            Assert.That(outcome.Result!.Value.TryGetProperty("reason", out _), Is.False);
+            // The App would show the refused installer's progress (its version, no count) while the new one downloads.
+            Assert.That(refusedProgressWhileDownloading, Is.False);
+        });
+    }
+
+    [Test]
+    public async Task AReleasesOwnInstallerThatIsNotTheSignedOneIsNeverRunAfterTheInstalledOneRefused()
+    {
+        // UPDFIX: the second installer goes through the same signed size and SHA-256 as any downloaded one.
+        Mark(GitHubMarker);
+        string own = InstalledWith("1.3.2");
+        List<ProcessStartInfo> started = [];
+        List<ProcessStartInfo> ran = [];
+        byte[] other = Encoding.UTF8.GetBytes("MZ not the signed installer");
+        Server server = new(Release("v1.4.0", signed: WithAgreement(oldest: GitHubLatestRelease.ParseVersion(own)!.ToString(3)), digestOf: other),
+            installer: other, files: AgreementFiles());
+        var handler = Handler(server, started, run: Fetches(ran, phase: "failed", reason: "unsigned"));
+
+        OperationOutcome outcome = await handler.ExecuteAsync(Invocation("install"), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.ErrorCode, Is.EqualTo("baxy_update_hash_mismatch"));
+            Assert.That(ran.Single().ArgumentList, Does.Contain("--release"));
+            Assert.That(started, Is.Empty);
+            Assert.That(File.Exists(Path.Combine(_data, "updates", "BAXY-Instalador-1.4.0.exe")), Is.False);
+        });
+    }
+
+    // UPDFIX: only a refusal of the release itself, before anything changed, is a reason to fetch the release's installer;
+    // a cut download, a full disk or an agreement not accepted are not, and the installed one's answer stands.
+    [TestCase("network", "baxy_update_download_failed")]
+    [TestCase("disk", "baxy_update_disk_full")]
+    [TestCase("agreement_not_accepted", "baxy_update_fetch_failed")]
+    [TestCase("damaged", "baxy_update_fetch_failed")]
+    public async Task AnInstalledInstallerThatFailsForAnotherReasonDownloadsNoOtherInstaller(string reason, string code)
+    {
+        Mark(GitHubMarker);
+        string own = InstalledWith("1.3.2");
+        List<ProcessStartInfo> started = [];
+        List<ProcessStartInfo> ran = [];
+        Server server = new(Release("v1.4.0", signed: WithAgreement(oldest: GitHubLatestRelease.ParseVersion(own)!.ToString(3))), files: AgreementFiles());
+        var handler = Handler(server, started, run: Fetches(ran, phase: "failed", reason: reason));
+
+        OperationOutcome outcome = await handler.ExecuteAsync(Invocation("install"), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.ErrorCode, Is.EqualTo(code));
+            Assert.That(outcome.Result!.Value.GetProperty("reason").GetString(), Is.EqualTo(reason));
+            Assert.That(server.Asked.Any(url => url.EndsWith("/BAXY-Instalador.exe", StringComparison.Ordinal)), Is.False);
+            Assert.That(ran.Single().ArgumentList, Does.Contain("--release"));
+            Assert.That(started, Is.Empty);
+        });
+    }
+
+    [Test]
+    public async Task TheReleasesOwnInstallerThatAlsoRefusesEndsTheUpdateWithNothingStarted()
+    {
+        Mark(GitHubMarker);
+        string own = InstalledWith("1.3.2");
+        List<ProcessStartInfo> started = [];
+        List<ProcessStartInfo> ran = [];
+        Server server = new(Release("v1.4.0", signed: WithAgreement(oldest: GitHubLatestRelease.ParseVersion(own)!.ToString(3))), files: AgreementFiles());
+        var handler = Handler(server, started, run: Fetches(ran, phase: "failed", reason: "unsigned"));
+
+        OperationOutcome outcome = await handler.ExecuteAsync(Invocation("install"), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.ErrorCode, Is.EqualTo("baxy_update_fetch_failed"));
+            Assert.That(outcome.Result!.Value.GetProperty("reason").GetString(), Is.EqualTo("unsigned"));
+            Assert.That(ran, Has.Count.EqualTo(2), "one try with each installer, never more");
+            Assert.That(started, Is.Empty);
+        });
+    }
+
     [Test]
     public async Task AReleaseWhoseFilesJsonWasNotUploadedIsAppliedByItsOwnInstaller()
     {
@@ -901,7 +1023,7 @@ public sealed class BaxyUpdateHandlerTests
     }
 
     private BaxyUpdateHandler Handler(
-        Server http,
+        HttpMessageHandler http,
         List<ProcessStartInfo>? started = null,
         string? exitName = null,
         TimeSpan? stall = null,
@@ -983,6 +1105,16 @@ public sealed class BaxyUpdateHandlerTests
 
         internal Signed Changed(string from, string to) =>
             this with { Manifest = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(Manifest).Replace(from, to, StringComparison.Ordinal)) };
+    }
+
+    /// <summary>The same server, telling each address as it is asked, before it answers.</summary>
+    private sealed class Watched(Server inner, Action<string> asked) : DelegatingHandler(inner)
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            asked(request.RequestUri?.AbsoluteUri ?? string.Empty);
+            return base.SendAsync(request, cancellationToken);
+        }
     }
 
     /// <summary>GitHub's API and its download, from memory.</summary>

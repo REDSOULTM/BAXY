@@ -1004,6 +1004,35 @@ public sealed class KnownFileToolsTests
         });
     }
 
+    // SAYV2 (SAYV1 uso 2, e2e final6c V6E048 «sobrescribe repertorio.txt … con la palabra pendiente»: a file.edit of one
+    // line, and the reply could not tell it from a whole-file write): the result says how many lines the file had, how
+    // many of them it still has, and how many it has now (lines with text: a blank one counts in none). The edit runs as
+    // the model wrote it.
+    [Test]
+    public async Task AnEditSaysTheLinesTheFileHadAndTheOnesItKept()
+    {
+        using TemporaryDirectory temporary = new();
+        (WindowsKnownFileAdapter adapter, string desktop, _, _) = Folders(temporary);
+        string path = Path.Combine(desktop, "repertorio.txt");
+        await File.WriteAllTextAsync(path, "Aleluya de Cohen\r\n\r\nGracias a la vida\r\nCanción de cuna\r\nTe recuerdo Amanda\r\n",
+            new UTF8Encoding(false));
+
+        ExternalCapabilityReceipt edited = await adapter.InvokeAsync("file.edit", Json(JsonSerializer.Serialize(new
+        {
+            path = "desktop/repertorio.txt",
+            oldText = "Canción de cuna",
+            newText = "pendiente",
+        })), CancellationToken.None);
+
+        Assert.That(edited.Verified, Is.True, edited.ErrorCode);
+        Assert.Multiple(() =>
+        {
+            Assert.That(edited.Result?.GetProperty("linesBefore").GetInt32(), Is.EqualTo(4));
+            Assert.That(edited.Result?.GetProperty("linesKept").GetInt32(), Is.EqualTo(3));
+            Assert.That(edited.Result?.GetProperty("lines").GetInt32(), Is.EqualTo(4));
+        });
+    }
+
     // Renew al máximo (w8): a log its program holds open for writing is read (and searched by content), not refused as
     // file_in_use or skipped as unreadable.
     [Test]

@@ -116,6 +116,7 @@
    "UNOPENED_REFUSED",
    "UNSEEN_REFUSED",
    "FILE_UNSAID_REFUSED",
+   "DESTINATION_UNSAID_REFUSED",
    "PLACE_UNSAID_REFUSED",
    "APP_UNSAID_REFUSED",
    "APP_LONGER_REFUSED",
@@ -124,6 +125,7 @@
    "APP_NAME_NOTE",
    "APP_UNCLOSED_REFUSED",
    "PROCESS_UNSAID_REFUSED",
+   "SETTING_UNSAID_REFUSED",
    "POWER_AGAIN_SYSTEM",
    "POWER_AGAIN_NOTE",
    "POWER_AGAIN_BEFORE",
@@ -689,6 +691,10 @@
   [
    "no se ejecutó: la ruta escribía un archivo que nadie nombró, y la persona nombró otro",
    "not run: the path would have written a file nobody named, and the person named another"
+  ],
+  [
+   "no se ejecutó: le ponía al archivo un nombre que nadie dijo",
+   "not run: it would have given the file a name nobody said"
   ],
   [
    "no se ejecutó: el clima pedía un lugar que nadie dijo",
@@ -1773,6 +1779,10 @@
   [
    "no se ejecutó: cerraba a la fuerza un programa que nadie nombró",
    "not run: it would have force-closed a program nobody named"
+  ],
+  [
+   "no se ejecutó: cambiaba un ajuste que nadie nombró",
+   "not run: it would have changed a setting nobody named"
   ],
   [
    "Lees lo que una persona le pidió a un asistente de voz de Windows sobre el equipo. Contesta con una palabra: apagar o reiniciar.",

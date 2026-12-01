@@ -85,7 +85,8 @@ END_SILENCE_S = 1.0
 # period after any fragment, and on 57 synthetic requests with a 0.7 s pause inside, 35-47 % were cut there against
 # ~10 % at 0.9 s, for 0.1-0.3 s less wait.
 END_SLOW_S = 2.0
-# Fin de turno (uso-74, scripts/voice/medir_fin_de_turno.py): with the turn model (voice_turn.py, Smart Turn v3.2),
+# Fin de turno (uso-74, scripts/voice/medir_fin_de_turno.py, outside the repository): with the turn model
+# (voice_turn.py, Smart Turn v3.2),
 # TURN_AT_S into a silence it hears the request so far, as Pipecat runs it after its VAD's 0.2 s stop. A turn it hears
 # complete (TURN_P, Pipecat's threshold) closes after END_DONE_S; one it is sure is unfinished (under TURN_OPEN_P) after
 # END_SLOW_S (Pipecat and LiveKit wait up to 3 s); in between, after END_UNSURE_S. It reads how the voice ends; words
@@ -714,7 +715,8 @@ class Vad:
     A block is voice when it is loud (VOICE_RMS) and Silero heard speech in it (voiced). Loudness alone never heard the
     silence under steady noise: with pink noise at 10 dB SNR the floor is above VOICE_RMS in 99.6 % of the synthetic set,
     so every request ran to MAX_S (12 s), transcribing the noise too. Measured on its 683 utterances in direct mode
-    (scripts/voice/medir_anticipada.py, early_s 0.2, 2026-10-23): in the clean set every request closes as before, the
+    (scripts/voice/medir_anticipada.py, outside the repository, early_s 0.2, 2026-10-23): in the clean set every request
+    closes as before, the
     same transcripts and early transcripts; at 10 and 5 dB all close, 1.2 s p50 and 1.3 s p90 after the voice (before:
     none, at 10.3 s), none inside it, with the early transcript the request's own in 81.8 and 74.1 %; at 20 dB 19 close
     sooner than before (stray loud noise blocks no longer count), none later. In wake mode («Baxi» + request, 50,

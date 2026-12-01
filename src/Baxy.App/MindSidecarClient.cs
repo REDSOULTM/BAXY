@@ -29,9 +29,14 @@ internal sealed record MindStartupFailure(
     /// <summary>N9 (L5): this machine reads the model's prefix too slowly for the mind's limit; reading it again takes as long.</summary>
     internal const string ReadTooSlow = "lectura_lenta";
 
+    /// <summary>FIXW12 (RVW12 I-2): the model was still loading at the mind's ceiling on a card that does not hold the
+    /// profile whole (llm_server.LOAD_STILL_WORKING): it did not stop advancing, as «tiempo» says.</summary>
+    internal const string LoadStillWorking = "carga_lenta";
+
     internal static readonly IReadOnlySet<string> Causes = new HashSet<string>(StringComparer.Ordinal)
     {
         ReadTooSlow,
+        LoadStillWorking,
         "vram_insuficiente",
         "ram_insuficiente",
         // Uso 95: the server's log says it could not reserve a buffer without saying on which memory.
@@ -118,13 +123,8 @@ internal sealed record MindLoss(string Cause, string? Request = null, int? ExitC
 /// <param name="Unnamed">CONS1 (VIVO33 caso 31): the app_open that the mind held because its appId was nobody's word, called
 /// again unchanged (Mind._app_unnamed_again): it waits for their «sí» (NativeTurnLoop.HeldForTheYes). CONS6: also an app_close
 /// by an application name their words do not name (Mind._close_unnamed).</param>
-/// <param name="SaidName">APPB12 (VIVO43: «abre el bloc de notas» opened «Notas rápidas»): with <paramref name="Unnamed"/>, the
-/// name the person said for the app_open, which the installed name lacks a word of (Mind._name_not_said).</param>
-/// <param name="UnsaidTitle">APPB14 (VIVOPC7 caso 43: a blank document created with a title nobody said, «Nuevo
-/// documento», and saved): with <paramref name="Unnamed"/>, the title of the office.document.create that is not the
-/// person's, made again after it went back once (Mind._title_unsaid).</param>
 internal sealed record MindStep(string Kind, string? Operation, JsonObject? Arguments, string Text, bool Unsure = false,
-    bool TheirYes = false, bool Recalled = false, bool Unnamed = false, string? SaidName = null, string? UnsaidTitle = null)
+    bool TheirYes = false, bool Recalled = false, bool Unnamed = false)
 {
     internal const string Error = "error";
 
@@ -222,9 +222,18 @@ internal sealed class MindSidecarClient : IAsyncDisposable
     internal static readonly TimeSpan VoiceStartTimeout = TimeSpan.FromSeconds(75);
     // Uso 84 (AMD RX 7600, 2026-11-04): a cold start read its prompt prefix in 167.5 s. A start is waited for while
     // the mind says its model advances (each «progress» line gives the request its whole window again); this is the
-    // safety ceiling of a whole start: the model's load (600 s, __main__.py) and the prefix's read (PREFIX_CEILING_S,
-    // 1,800 s in llm_server.py), with a margin.
+    // safety ceiling of a whole start: the model's load (up to 900 s, __main__.py: LOAD_CEILING_S, 780 s from its
+    // server's launch, and one window more) and the prefix's read (PREFIX_CEILING_S, 1,800 s in llm_server.py), with a margin.
     internal static readonly TimeSpan StartupCeiling = TimeSpan.FromMinutes(45);
+
+    /// <summary>
+    /// The window of a start (<see cref="TryStartAsync"/>'s handshake, and catalog.configure again from each progress).
+    /// FIXW12 (RVW12 I-3): the mind cuts a model load that never worked 600 s after its server's launch
+    /// (llm_server.LOAD_STALL_FROM_S), which came before the catalog.configure, and says why («tiempo»); with a window of
+    /// 600 s from the request the two fell together, and when the App's came first the person read no cause and a
+    /// retry instead. A minute more than the mind's cut lets its reply come first (tests/test_carga_fria_arr7.py).
+    /// </summary>
+    internal static readonly TimeSpan StartWindow = TimeSpan.FromSeconds(660);
     private const int MaximumLineBytes = 1024 * 1024;
 
     // A turn's window and ceiling (tests scale them down).
@@ -1076,9 +1085,7 @@ internal sealed class MindSidecarClient : IAsyncDisposable
                     reply["unsure"] is JsonValue unsure && unsure.TryGetValue(out bool flagged) && flagged,
                     reply["theirYes"] is JsonValue theirs && theirs.TryGetValue(out bool yes) && yes,
                     reply["recalled"] is JsonValue recalled && recalled.TryGetValue(out bool fromMemory) && fromMemory,
-                    reply["unnamed"] is JsonValue unnamed && unnamed.TryGetValue(out bool again) && again,
-                    Str(reply["saidName"]) is { Length: > 0 and <= 256 } saidName ? saidName.Trim() : null,
-                    Str(reply["unsaidTitle"]) is { Length: > 0 and <= 512 } unsaidTitle ? unsaidTitle.Trim() : null);
+                    reply["unnamed"] is JsonValue unnamed && unnamed.TryGetValue(out bool again) && again);
             case "clarify" when Str(reply["question"]) is { Length: > 0 } question:
                 return new MindStep("question", null, null, question.Trim());
             case "conversation" when Str(reply["reply"]) is { Length: > 0 } text:

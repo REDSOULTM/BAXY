@@ -114,6 +114,49 @@ public sealed class ToolProfileTests
         });
     }
 
+    // FIL6 (FIL6L 4c): the key of what runs keeps the switch the mind was configured with, not the one at «Listo»: a switch
+    // that moved while it loaded (minutes on a 4 GB card) relaunches it, in Esencial too.
+    [Test]
+    public void ASwitchMovedBetweenTheConfiguringAndReadyRelaunchesTheMindInEsencialAndInCompleto()
+    {
+        foreach (string preset in new[] { "esencial", ToolProfile.Completo })
+        {
+            var profile = new ToolProfile(Directory.CreateTempSubdirectory("baxy-tool-profile-fil6-").FullName);
+            Assert.That(profile.Apply(new JsonObject { ["profile"] = preset }), Is.Null, preset);
+            profile.MemoryOff = false;
+            (IReadOnlySet<string> configured, _) = profile.Weigh(Names, memoryOff: false);
+            profile.MemoryOff = true;
+            profile.Started(configured, memoryOff: false);
+            Assert.That(profile.NeedsSwitch, Is.True, preset + ": the mind knows the memory on, the switch is off now");
+            profile.MemoryOff = false;
+            Assert.That(profile.NeedsSwitch, Is.False, preset + ": the switch is as the mind was told");
+        }
+    }
+
+    // FIL6 (FIL6L 4a): the figure the mind is configured with reaches the rail when it is configured, with the mind's identity.
+    [Test]
+    public void TheFigureOfTheProfileTheMindTakesAtItsConfiguringIsTheRailsBeforeReady()
+    {
+        var profile = new ToolProfile(_root);
+        Assert.That(profile.Apply(new JsonObject { ["profile"] = ToolProfile.Completo }), Is.Null);
+        long mind = profile.BeginMind();
+        profile.FitCard(null, mind: mind);
+        int completo = Names.Length;
+        Assert.That(profile.RailCount, Is.EqualTo(completo));
+        Assert.That(profile.Apply(new JsonObject { ["profile"] = "esencial" }), Is.Null);
+        (_, int kept) = profile.Weigh(Names);
+        int told = 0;
+        profile.CardFitDone += () => told++;
+        profile.Configured(mind, kept);
+        Assert.Multiple(() =>
+        {
+            Assert.That(profile.RailCount, Is.EqualTo(kept).And.LessThan(completo));
+            Assert.That(told, Is.EqualTo(1), "the rail is told");
+        });
+        profile.Configured(mind + 1, completo);
+        Assert.That(profile.RailCount, Is.EqualTo(kept), "a figure of another mind paints nothing");
+    }
+
     // REM7 (union of mem3): mem3 reads memory.status before the core hands the mind its catalog, but the start read the
     // profile's withheld calls when the mind's client was made, beside the core's hello, so a Completo with the memory off
     // could start with nothing held. What goes to the mind is read when its catalog is configured.

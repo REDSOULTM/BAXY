@@ -115,8 +115,10 @@ def test_the_question_apart_sets_the_slots_state_aside_and_back(tmp_path, monkey
     # the App's vision question does; the file, which holds the conversation, is removed.
     from baxy_mind import llm_server
 
+    # ANSW2: on a server of one slot (-np 1: a remote one, Vulkan's); with two, test_mind_respuesta_sin_disco.
     server = llm_server.LlmServer.__new__(llm_server.LlmServer)
     server.slot, server.remote, server.slot_dir, server.resident = 0, None, tmp_path, "x"
+    server._apart_slots = 1
     server.wait_ready = lambda timeout: None
     server._within = lambda timeout: timeout
     server._advance = lambda: None
@@ -166,6 +168,7 @@ def test_each_step_of_the_question_apart_is_the_server_advancing(tmp_path, monke
     server = llm_server.LlmServer("model.gguf", "llama-server.exe")
     server._ready.set()
     server.slot_dir = tmp_path
+    server._apart_slots = 1  # ANSW2: a server of one slot (-np 1), where the conversation is still set aside
     window = 0.3
     monkeypatch.setattr(llm_server.LlmServer, "REQUEST_SECONDS", window)
     server.deadline = time.monotonic() + window

@@ -24,14 +24,24 @@ namespace Baxy.App;
 /// waits, whatever of the person's text or data it carries, and a site said by its name opens. Revisión de privacidad
 /// 2026-11-09 (PRIV-01): a bare site nobody gave went too («it carries nothing past its host») and a ping was not
 /// weighed; the host's own name carries (63 octets a label, 255 a name, RFC 1035 §2.3.4), so a host nobody gave waits
-/// whatever its address carries, and every label of it is one somebody gave. Which calls go out is the catalog's typed
-/// fact (al máximo 5.1: the network effect, with the call's exact arguments), and the address is the call's
+/// whatever its address carries, and every label of it is one somebody gave (NAVSI: but, for a page, the leftmost one or
+/// two labels of one or two ASCII characters under a site named by its name, a language's or a mobile one by form (any
+/// such pair), with a path of words only; ShortLabelsCarry). Which calls go out is the catalog's typed fact (al máximo
+/// 5.1: the network effect, with the call's exact arguments), and the address is the call's
 /// <c>url</c>, or a ping's <c>host</c>. A heartbeat holds every such call already (NativeTurnLoop.BeatProposes).
 /// Before any of that, a search or a message with an argument that is the person's to say and that they did not goes
 /// back to the model (<see cref="Unsaid"/>).
 /// </summary>
 internal sealed class NetworkEgress
 {
+    /// <summary>NAVSI3B: <paramref name="browserMark"/> is the file where the browser's mark outlives a restart
+    /// (<see cref="BrowserMark"/>); null, it lives in the run only.</summary>
+    internal NetworkEgress(string? browserMark = null)
+    {
+        _browserMark = new BrowserMark(browserMark);
+        _browserTainted = _browserMarkWritten = _browserMark.Marked();
+    }
+
     /// <summary>The most result hosts a held call's result lists (<see cref="ResultHosts"/>).</summary>
     internal const int MaximumResultHosts = 8;
 
@@ -40,13 +50,15 @@ internal sealed class NetworkEgress
     internal const string QueryNotSaid = "query_not_said";
 
     /// <summary>
-    /// APPB2 (VIVOPC1 fila 20, corrida 2: tras fallar «pon algo de piano», cuatro media.control next que nadie pidió): a change
-    /// of track (media.control next or previous) made after a media.play call of the person's turn ended failed waits for their
-    /// «sí» (<see cref="Holds"/>): the failed play leaves no track that was asked for to skip from. A form compared: this
-    /// turn's calls, not their words; a new request of theirs ends it, and so does a play that completes. (Their words that
-    /// answer a card do not open a turn: a skip made again after their «no» waits again.)
+    /// NAV159 (HELD7 F13, 3 of 3: the person spoke of «my bank account» and the model navigated to one bank's site): a
+    /// navigation whose site (its name, «www.» and ending apart) is not in the person's words, nor of a host this
+    /// session's results gave, nor shown in BAXY's own words of the turn just before, goes back once (<see cref="Unsaid"/>);
+    /// made again, it is weighed by <see cref="Holds"/> as before.
     /// </summary>
-    internal const string SkipAfterFailedPlay = "skip_after_failed_play";
+    internal const string SiteNotSaid = "site_not_said";
+
+    // The operations that open a page for the person at the address the model wrote (SiteNotSaid).
+    private static readonly string[] Navigations = ["browser.navigate", "browser.navigate.named"];
 
     /// <summary>
     /// APPB2 (VIVOPC1 fila 16, 6 de 6: «un juego que no nombraste» también para el que sí se nombró), APPB8: one or more
@@ -72,6 +84,13 @@ internal sealed class NetworkEgress
     private readonly List<string> _resultHosts = [];
     private readonly HashSet<string> _queriesRefused = new(StringComparer.Ordinal);
 
+    // NAV159: the sites a navigation went back for (site_not_said goes once a site), and what BAXY's own words said last
+    // (their words, folded, and the hosts written in them) with the person's turn they were said in.
+    private readonly HashSet<string> _sitesRefused = new(StringComparer.Ordinal);
+    private string[] _toldWords = [];
+    private readonly HashSet<string> _toldHosts = new(StringComparer.Ordinal);
+    private int _toldTurn = -1;
+
     // The tabs browser.tabs.list read (title, active) and the person's turn it read them in; a close refused for a tab not
     // named goes once in that turn (said_tab).
     private (string Title, bool Active)[] _tabs = [];
@@ -84,9 +103,6 @@ internal sealed class NetworkEgress
     // The person's turn in which a call other than a change of BAXY's own settings came back (OwnBrakes: a brake relaxed
     // after it is the model's means to something else, never what the person asked first).
     private int _calledTurn = -1;
-
-    // APPB2: the person's turn in which a media.play call ended failed (SkipAfterFailedPlay).
-    private int _playFailedTurn = -1;
 
     // The fewest letters of a part of a tab's title weighed with its words run together («chat gpt» names «ChatGPT»).
     private const int MinimumTabWord = 4;
@@ -141,11 +157,9 @@ internal sealed class NetworkEgress
             return GameCause(title);
         }
 
-        // APPB2 (VIVOPC1 fila 20): see SkipAfterFailedPlay. A skip made after this turn's own play call failed.
-        if (operation == "media.control" && Text(arguments["action"]) is "next" or "previous" && _playFailedTurn == _turns)
-        {
-            return SkipAfterFailedPlay;
-        }
+        // CONF1 (orden del propietario 30-11): a change of track after this turn's play failed (APPB2, VIVOPC1 fila 20:
+        // four media.control next nobody asked for) no longer waits for their «sí»: it is reversible, and the model's
+        // choice (LIMITES), not one of 00_IDENTIDAD's brakes.
 
         // VIVA2 (T23 de VIVO6, 19-11: «ponme un juego para entretenerme» → game.store.search abrió el cliente de la tienda con un
         // tema que nadie dijo, y el modelo volvió a abrirlo tres veces). La búsqueda de la tienda abre su cliente al frente: si
@@ -212,10 +226,104 @@ internal sealed class NetworkEgress
         // server that answers for the name above it, whether or not a page is there (RFC 1035 §2.3.4: 63 octets a
         // label, 255 a name; the DNS channel of MITRE ATT&CK T1048 and T1071.004), and a ping resolves it first.
         // An address whose host cannot be read is nobody's either.
+        // NAVSI (revisiones a ciegas): a host with a dot of another script waits, whoever gave it (OtherDots). The short
+        // labels a page of a site the person named may have (Grounded) are skipped for a page only, and ground no query,
+        // fragment or path of words not theirs (ShortLabelsCarry).
+        // FIX19 (RVW19 O1; identidad, «La red»): NAVSI 3 (decisión del supervisor 01-12 00:30, AUDITORIA_CONF1 fila 1)
+        // let a page of a site nobody gave open bare («name.ending») when nothing of the person's had been read in this
+        // run of BAXY. That mark lived in the run only: after a restart, a conversation reopened (or the one a mind
+        // started again is given) holds what the model read before without it passing through Observed, and a datum can
+        // be written into a host's name. A page of a site nobody gave waits for their «sí» again, bare or not
+        // (BarePageAfterRestartTests).
         return (Text(arguments["url"]) ?? Text(arguments["host"])) is { } given
-            && (HostOf(given) is not { Length: > 0 } host || !Grounded(host))
+            && (HostOf(given) is not { Length: > 0 } host || OtherDots(given, host)
+                || !Grounded(host, Page(operation))
+                || (Page(operation) && ShortLabelsCarry(given, host)))
                 ? "host_not_from_session"
                 : null;
+    }
+
+    // Whether the call opens a page in the person's browser (Navigations).
+    private static bool Page(string operation) => Array.IndexOf(Navigations, operation) >= 0;
+
+    // NAVSI (revisiones a ciegas, rondas 2 a 6): a page of a site the person named, grounded only because the leftmost
+    // short labels under its name are not weighed («es.», «m.»; on a site that gives each of its people a host, «ab.» may
+    // be somebody else's), carries anything but a path of words: a user, a port not its scheme's, a query, a fragment, a
+    // character of the path that is not a letter, a digit, «/», «-» or «_», a word repeated, more than
+    // MaximumShortLabelWords words, or one that is neither one of the person's words of this turn nor the start (four
+    // letters or more) of one of the site's own labels («wiki» of «wikipedia»). That address waits as one of a site
+    // nobody gave.
+    private bool ShortLabelsCarry(string given, string host)
+    {
+        if (Grounded(host, skipShort: false))
+        {
+            return false;
+        }
+
+        if (UriOf(given) is not { } uri || uri.UserInfo.Length > 0 || !uri.IsDefaultPort || uri.Query.Length > 0
+            || uri.Fragment.Length > 0)
+        {
+            return true;
+        }
+
+        // Rondas 8 y 9: the path as it goes out, word by word, as the person wrote or said it (their written words, or
+        // with the first letter upper case) or the start of one of the site's own labels as it is written: a case, an
+        // accent or a mark more would carry what a folded comparison hides («pùlpôs»).
+        // Ronda 10: an escape of an ASCII character, or in lower-case hex, as written, is a form more («/pulp%6Fs»).
+        if (Regex.IsMatch(given, "%(?:[0-7][0-9A-Fa-f]|[0-9A-F]?[a-f])"))
+        {
+            return true;
+        }
+
+        string written = Uri.UnescapeDataString(uri.AbsolutePath);
+        if (!Regex.IsMatch(written, @"\A(?:/[\p{L}\p{Nd}]+(?:[-_][\p{L}\p{Nd}]+)*)*/?\z"))
+        {
+            return true;
+        }
+
+        string[] words = [.. Regex.Split(written, @"[^\p{L}\p{Nd}]+").Where(static word => word.Length > 0)];
+        HashSet<string> said = new(Regex.Split(_latestWritten, @"[^\p{L}\p{Nd}]+").Where(static word => word.Length > 0)
+            .SelectMany(static word => new[] { word, word.ToLowerInvariant() }), StringComparer.Ordinal);
+        said.UnionWith(said.Where(static word => word.Length > 0).Select(static word =>
+            char.ToUpperInvariant(word[0]) + word[1..]).ToArray());
+        string[] labels = [.. host.Split('.').Where(static label => label.Length >= 4)];
+        return words.Length > MaximumShortLabelWords
+            || words.Select(static word => word.ToLowerInvariant()).Distinct(StringComparer.Ordinal).Count() != words.Length
+            || words.Any(word => !said.Contains(word) && !(word.Length >= 4 && labels.Any(label =>
+                label.StartsWith(word, StringComparison.Ordinal)
+                || label.StartsWith(char.ToLowerInvariant(word[0]) + word[1..], StringComparison.Ordinal)
+                    && char.ToUpperInvariant(word[0]) == word[0] && word[0] < 128)));
+    }
+
+    // NAVSI: the most words a page's path under a skipped short label may hold (a section and a topic: «/wiki/Cóndor_andino»).
+    private const int MaximumShortLabelWords = 8;
+
+    // NAVSI (revisiones a ciegas, rondas 2 y 5): a dot of another script («。», «．», «｡», «․», «﹒»: IDNA and the URL
+    // Standard turn them into «.») hides labels from a comparison that splits at «.»: «youtube.com。otro。com» was read as
+    // YouTube's. Such a host waits, whoever gave it; so does one whose compatibility form (NFKC: «⒈» is «1.») or ASCII form
+    // (Uri.IdnHost) has another count of labels, or whose address cannot be read (fails closed, but for an IP).
+    private static bool OtherDots(string given, string host)
+    {
+        if (host.IndexOfAny(['\u3002', '\uFF0E', '\uFF61', '\u2024', '\uFE52']) >= 0)
+        {
+            return true;
+        }
+
+        try
+        {
+            if (host.Normalize(NormalizationForm.FormKC).Count(static c => c == '.') != host.Count(static c => c == '.'))
+            {
+                return true;
+            }
+
+            return UriOf(given) is not { } uri ? !IPAddress.TryParse(host.Trim('[', ']'), out _)
+                : !IPAddress.TryParse(uri.Host.Trim('[', ']'), out _)
+                    && Normalized(uri.IdnHost).Split('.').Length != host.Split('.').Length;
+        }
+        catch (Exception exception) when (exception is UriFormatException or ArgumentException or InvalidOperationException)
+        {
+            return true;
+        }
     }
 
     /// <summary>
@@ -251,7 +359,18 @@ internal sealed class NetworkEgress
     /// goes (normal mode; Bypass asks nothing); without it, a channel only shown in the model's question is not said.
     /// </summary>
     internal (string Code, string Next)? Unsaid(string operation, JsonObject arguments, Func<JsonArray>? named = null,
-        Func<bool>? asksTheYes = null) => Unsaid(operation, arguments, named, asksTheYes, remember: true);
+        Func<bool>? asksTheYes = null)
+    {
+        (string Code, string Next)? back = Unsaid(operation, arguments, named, asksTheYes, remember: true);
+        // NAVSI (revisiones a ciegas, ronda 9): a page sent that opens only by the skipped short labels taints the browser
+        // as it is sent, whatever its receipt says (a failure after the effect, a cancellation, carry no address).
+        if (back is null && Page(operation) && Text(arguments["url"]) is { } address && SkipOnly(address))
+        {
+            Taint(true, written: true);
+        }
+
+        return back;
+    }
 
     // AVIS9 (supervisor 28-11 10:12, retoque 1): whether Unsaid sends this call back now, asked before it is sent so that
     // no notice is asked for a call that does not run (NativeTurnLoop.WaitsForTheYes). The same rule, remembering nothing:
@@ -413,6 +532,18 @@ internal sealed class NetworkEgress
                 + $"«{made}», and leave them as they are. If the person asked for a new file, call it again exactly as before");
         }
 
+        // NAV159 (HELD7 F13): a page opened at a site nobody named. A form compared, never what they meant: the site's name
+        // in their words, in a host a result gave, or in BAXY's own words just before (their «sí» to «¿Abro meteored.cl?»).
+        // Once a site: the same site again goes on as before (Holds: in normal mode a host nobody gave waits for their «sí»).
+        if (Array.IndexOf(Navigations, operation) >= 0 && ModelAids.On(ModelAids.SaidSite)
+            && Text(arguments["url"]) is { } address && HostOf(address) is { Length: > 0 } site
+            && SiteUnsaid(site) is { } siteKey && First(_sitesRefused, siteKey))
+        {
+            return (SiteNotSaid, $"nothing ran: the person's words do not name the site «{site}», and no result of this "
+                + "session gave it; a search with their words may go; if they named this site in other words, call it "
+                + "again exactly as before");
+        }
+
         // Once for those words: the same call again is weighed by Holds (PROC1), which waits for the person's «sí».
         if (UnsaidQuery(operation, arguments) is not { } unsaid || !First(_queriesRefused, unsaid.Key))
         {
@@ -433,6 +564,45 @@ internal sealed class NetworkEgress
         return (QueryNotSaid, "nothing ran: this search has none of the person's words nor of what this session's "
             + "results and memory gave; call it again with their words, names exactly as they said them, even ones you do "
             + "not know; if they asked it in these words, call it again exactly as before");
+    }
+
+    // NAV159: the key a navigation to this host goes back by (its site: the name and the ending, the labels under it
+    // apart), or null when the site is named: a host a result or the person gave (Grounded), a label of its name (three
+    // letters or more, the ending apart) that the person said as SaidLabel weighs it («spotify» for open.spotify.com,
+    // «outlook» for outlook.live.com), or one that BAXY's own words of the turn just before showed.
+    private string? SiteUnsaid(string host)
+    {
+        bool toldJustBefore = _toldTurn == _turns - 1;
+        if (IPAddress.TryParse(host.Trim('[', ']'), out _))
+        {
+            return Grounded(host) || (toldJustBefore && _toldHosts.Contains(host)) ? null : host;
+        }
+
+        if (Grounded(host))
+        {
+            return null;
+        }
+
+        string[] labels = host.Split('.');
+        int named = labels.Length switch
+        {
+            1 or 2 => 0,
+            _ => labels[^1].Length == 2 && labels[^2].Length <= 3 ? labels.Length - 3 : labels.Length - 2,
+        };
+        string[] name = [.. labels[..(named + 1)].Where(static label => label.Length >= 3)];
+        if (name.Any(SaidLabel))
+        {
+            return null;
+        }
+
+        if (toldJustBefore && (_toldHosts.Any(told => host == told || host.EndsWith("." + told, StringComparison.Ordinal))
+            || name.Any(label => label.Split('-', StringSplitOptions.RemoveEmptyEntries)
+                .All(part => _toldWords.Contains(part, StringComparer.Ordinal) || RunTogether(part, _toldWords)))))
+        {
+            return null;
+        }
+
+        return string.Join('.', labels[named..]);
     }
 
     // A call that goes out with a query (web.search only by the sources that search its text) whose words share none of
@@ -562,6 +732,7 @@ internal sealed class NetworkEgress
         if (answering)
         {
             _latest += " " + Folded(words);
+            _answeredTurn = _turns;
         }
         else
         {
@@ -585,14 +756,42 @@ internal sealed class NetworkEgress
         }
 
         // An address the person wrote as its IP («http://192.0.2.7/estado») is theirs too.
-        foreach (Match address in Regex.Matches(words, @"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![.]?\d)"))
+        _hosts.UnionWith(IpAddressesIn(words));
+    }
+
+    /// <summary>
+    /// NAV159: what BAXY said to the person in this turn, as published (an answer or a question): a site it showed there
+    /// by its name or its address is not one nobody named in the person's next turn (<see cref="SiteNotSaid"/>), whatever
+    /// they answer; only that, and only then (the holds weigh the call as before).
+    /// </summary>
+    internal void Told(string? text)
+    {
+        _toldTurn = _turns;
+        _toldHosts.Clear();
+        _toldWords = [];
+        if (string.IsNullOrWhiteSpace(text))
         {
-            if (IPAddress.TryParse(address.Value, out IPAddress? ip))
+            return;
+        }
+
+        _toldWords = [.. Regex.Split(Folded(text), @"[^\p{L}\p{Nd}]+").Where(static word => word.Length > 0)];
+        foreach (Match address in Regex.Matches(text, @"(?:https?://)?[\p{L}\p{Nd}-]+(?:\.[\p{L}\p{Nd}-]+)*\.\p{L}{2,}\b"))
+        {
+            if (HostOf(address.Value) is { Length: > 0 } host)
             {
-                _hosts.Add(ip.ToString());
+                _toldHosts.Add(host);
             }
         }
+
+        // RVW15 (1): a proposal that named the site by its IP («¿Abro 198.51.100.9?») showed it as a name does.
+        _toldHosts.UnionWith(IpAddressesIn(text));
     }
+
+    /// <summary>The IP addresses written in <paramref name="text"/>, as <see cref="IPAddress"/> writes them.</summary>
+    private static IEnumerable<string> IpAddressesIn(string text) =>
+        Regex.Matches(text, @"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![.]?\d)")
+            .Select(static address => IPAddress.TryParse(address.Value, out IPAddress? ip) ? ip.ToString() : null)
+            .OfType<string>();
 
     /// <summary>The model asked the person something (<paramref name="question"/>, as published), and the turn ends waiting
     /// for their answer.</summary>
@@ -660,17 +859,39 @@ internal sealed class NetworkEgress
             return;
         }
 
-        if (operation.StartsWith("media.play.", StringComparison.Ordinal))
+        // NAVSI (revisiones a ciegas, rondas 5 a 8): no result gives a host that only the skipped short labels let a page
+        // open (SkipOnly: it would ground «ab.» for the next call), but a search's, a fetch's or a read page's (of a site
+        // given whole), whose addresses are results; and once a page opened so in the session (_browserTainted: a page
+        // somebody else may own, which can redirect or be left by a click or a script), no result of the browser (its
+        // receipts, a read, the tabs, a click) gives any host for the rest of it: only searches and fetches do.
+        // Ronda 9: so does a page's receipt that carries no address, and any receipt whose own page is one only such a
+        // page reaches (a click's, a tab's, a read page's own address; not the links a read page of a site given whole
+        // shows, which are results).
+        string[] shown = [.. Addresses(facts)];
+        string[] own = operation == "browser.page.read"
+            ? (Text(facts?["observed"]?["url"]) is { } at ? [at] : [])
+            : shown;
+        // Ronda 10: and a page's receipt that shows a host not given whole (a redirect, a path the call was not sent by
+        // Unsaid), whatever rule let the page open. While marked, only what reads the browser (a page, its tabs, a click,
+        // a capture) gives no host; a search, a fetch, the memory or a file still do.
+        // A page the person answered a card for in this turn (their «sí» to a held page) is not marked so: what they
+        // approved is given from then on (PRIV-01); a page NAVSI let open was marked as it was sent (Unsaid).
+        // NAVSI3B: only a page that the skipped short labels reach is written down for the runs after this one (1.5.8 opened
+        // none unasked); a receipt with no address or a host not given marks this run, as before.
+        Taint(Page(operation) && (shown.Length == 0
+                || (_answeredTurn != _turns
+                    && shown.Any(address => HostOf(address) is not { Length: > 0 } host || !Grounded(host, skipShort: false)))),
+            written: false);
+        Taint(operation is not ("web.search" or "web.fetch") && own.Any(SkipOnly), written: true);
+        bool readsTheBrowser = Page(operation) || operation.StartsWith("browser.", StringComparison.Ordinal)
+            || operation.StartsWith("input.", StringComparison.Ordinal) || operation.StartsWith("capture.", StringComparison.Ordinal)
+            || operation.StartsWith("screen.", StringComparison.Ordinal);
+        if (!(_browserTainted && readsTheBrowser))
         {
-            _playFailedTurn = Text(facts?["status"]) switch
-            {
-                "failed" => _turns,
-                "completed" => -1,
-                _ => _playFailedTurn,
-            };
+            Walk(facts, operation is "memory.recall" or "memory.list",
+                browser: operation is not ("web.search" or "web.fetch" or "browser.page.read"));
         }
 
-        Walk(facts, operation is "memory.recall" or "memory.list");
         Gather(facts?["observed"]);
         if (operation == "browser.tabs.list" && facts?["observed"]?["tabs"] is JsonArray tabs)
         {
@@ -725,16 +946,63 @@ internal sealed class NetworkEgress
         _said.Clear();
         _resultHosts.Clear();
         _queriesRefused.Clear();
+        _sitesRefused.Clear();
+        _toldHosts.Clear();
+        _toldWords = [];
+        _toldTurn = -1;
         _channelsRefused.Clear();
         _given.Clear();
         _shownChannels.Clear();
         _pageLinks = [];
         _tabs = [];
-        _tabsTurn = _tabRefusedTurn = _exitRefusedTurn = _playFailedTurn = -1;
+        _tabsTurn = _tabRefusedTurn = _exitRefusedTurn = -1;
         _latest = _previous = _latestWritten = string.Empty;
     }
 
-    private void Walk(JsonNode? node, bool memoryRead)
+    // NAVSI (revisiones a ciegas, rondas 7, 8 y 11): a page opened by a rule of NAVSI (the skipped short labels) in this
+    // run of BAXY, or a page's receipt without an address or with a host not given (ronda 10). Not cleared with a new session (Reset): the page may still be open in the browser.
+    // NAVSI3B (FIX19, aparte): nor, when a page only the skipped short labels reach set it, by a restart of BAXY, which
+    // leaves the browser open: that mark is written when it is set and read when BAXY starts (BrowserMark), and nothing
+    // clears it.
+    private bool _browserTainted;
+    private readonly BrowserMark _browserMark;
+    private bool _browserMarkWritten;
+    private bool _browserMarkPending;
+
+    // Marks the browser (when now) for the rest of the run and, when written, for the runs after it (a write that failed
+    // is tried again at each result, whatever marks it then).
+    private void Taint(bool now, bool written)
+    {
+        if (now)
+        {
+            _browserTainted = true;
+            _browserMarkPending |= written;
+        }
+
+        if (_browserMarkPending && !_browserMarkWritten)
+        {
+            _browserMarkWritten = _browserMark.Write();
+        }
+    }
+
+    // NAVSI (ronda 10): the person's turn in which their words answered a card (Heard, answering).
+    private int _answeredTurn = -1;
+
+    // NAVSI: whether an address's host is grounded only by the short labels a page may skip.
+    private bool SkipOnly(string address) => HostOf(address) is { Length: > 0 } host
+        && Grounded(host, skipShort: true) && !Grounded(host, skipShort: false);
+
+    // The addresses a result writes (its fields «url» or «…Url»), as Walk reads them.
+    private static IEnumerable<string> Addresses(JsonNode? node) => node switch
+    {
+        JsonObject facts => facts.SelectMany(field => field.Value is JsonValue text && text.TryGetValue(out string? value)
+            ? (field.Key == "url" || field.Key.EndsWith("Url", StringComparison.Ordinal) ? [value] : [])
+            : Addresses(field.Value)),
+        JsonArray items => items.SelectMany(Addresses),
+        _ => [],
+    };
+
+    private void Walk(JsonNode? node, bool memoryRead, bool browser = false)
     {
         switch (node)
         {
@@ -747,6 +1015,11 @@ internal sealed class NetworkEgress
                             && Uri.TryCreate(field, UriKind.Absolute, out Uri? address) && address.Host.Length > 0)
                         {
                             string host = Normalized(address.Host);
+                            if (browser && SkipOnly(host))
+                            {
+                                continue;
+                            }
+
                             _hosts.Add(host);
                             if (!memoryRead && !_resultHosts.Contains(host))
                             {
@@ -760,7 +1033,7 @@ internal sealed class NetworkEgress
                     }
                     else
                     {
-                        Walk(value, memoryRead);
+                        Walk(value, memoryRead, browser);
                     }
                 }
 
@@ -768,7 +1041,7 @@ internal sealed class NetworkEgress
             case JsonArray items:
                 foreach (JsonNode? item in items)
                 {
-                    Walk(item, memoryRead);
+                    Walk(item, memoryRead, browser);
                 }
 
                 break;
@@ -810,7 +1083,7 @@ internal sealed class NetworkEgress
         }
     }
 
-    private bool Grounded(string host)
+    private bool Grounded(string host, bool skipShort = false)
     {
         if (IPAddress.TryParse(host.Trim('[', ']'), out IPAddress? ip))
         {
@@ -831,13 +1104,20 @@ internal sealed class NetworkEgress
         // An ending of two labels is a country's («co.uk», «com.ar», «gob.cl»: RFC 1591, the two-letter codes and the
         // categories registries keep under them); under any other ending the short label is somebody's own site
         // («ana.abc.example» is abc's, not a site called «ana»).
+        // NAVSI (orden del propietario 30-11: a page of an encyclopedia they named, under its language's label, waited
+        // as «un sitio que nadie dio»): for a page (skipShort), the leftmost one or two labels of one or two characters
+        // under the site's name («es.», «en.», «m.») are the site's own way of serving it, as SiteUnsaid weighs them, not
+        // a name of somebody's to say; any longer one, or more of them, still is (PRIV-01), and a fetch, a download or a
+        // ping weighs every label (revisiones a ciegas de NAVSI: «ya.nw.5h.» is a text two letters at a time, and a
+        // request of BAXY's own sends what a page's address carries to whoever answers for «ab.»).
         string[] labels = host.Split('.');
         int named = labels.Length switch
         {
             1 or 2 => 0,
             _ => labels[^1].Length == 2 && labels[^2].Length <= 3 ? labels.Length - 3 : labels.Length - 2,
         };
-        return labels[named].Length >= 3 && labels[..(named + 1)].All(SaidLabel);
+        int lead = labels[..named].TakeWhile(static label => label.Length is > 0 and < 3 && label.All(char.IsAsciiLetterOrDigit)).Count();
+        return labels[named].Length >= 3 && labels[(skipShort && lead <= 2 ? lead : 0)..(named + 1)].All(SaidLabel);
     }
 
     // A label of a host is the person's when they said every part of it («rfc editor» for rfc-editor.org). Uso real
@@ -857,26 +1137,26 @@ internal sealed class NetworkEgress
     // Whether the text is two or more words the person said one after another, in that order and in one thing they said,
     // written together. Revisión a ciegas de PRV1: any words of the session in any order counted, so «feria» of one turn
     // and «libre» of another made ferialibre a site they named.
-    private bool SaidRunTogether(string text)
-    {
-        foreach (string[] said in _said)
-        {
-            for (int first = 0; first < said.Length - 1; first++)
-            {
-                int at = 0;
-                for (int word = first; word < said.Length
-                    && text.AsSpan(at).StartsWith(said[word], StringComparison.Ordinal); word++)
-                {
-                    at += said[word].Length;
-                    if (at == text.Length)
-                    {
-                        if (word > first)
-                        {
-                            return true;
-                        }
+    private bool SaidRunTogether(string text) => _said.Any(said => RunTogether(text, said));
 
-                        break;
+    // Whether the text is two or more of these words, one after another and in their order, written together.
+    private static bool RunTogether(string text, string[] said)
+    {
+        for (int first = 0; first < said.Length - 1; first++)
+        {
+            int at = 0;
+            for (int word = first; word < said.Length
+                && text.AsSpan(at).StartsWith(said[word], StringComparison.Ordinal); word++)
+            {
+                at += said[word].Length;
+                if (at == text.Length)
+                {
+                    if (word > first)
+                    {
+                        return true;
                     }
+
+                    break;
                 }
             }
         }
@@ -1341,7 +1621,7 @@ internal sealed class NetworkEgress
         return named.Length == 1 ? named[0] : null;
     }
 
-    // The punctuation that ends a clause (as SaidVerbs reads it).
+    // The punctuation that ends a clause (answer_check's _clause_start: , ; : and the sentence's own end).
     private static readonly Regex ClauseEnds = new(@"[,;:.?!¿¡\r\n]+", RegexOptions.CultureInvariant);
 
     // A clause of this turn's words ends in one of the brake's names, its words together and in order («enciende la

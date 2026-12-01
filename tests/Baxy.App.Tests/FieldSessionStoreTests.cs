@@ -117,6 +117,85 @@ public sealed class FieldSessionStoreTests
         Assert.That(store.List(), Is.Empty);
     }
 
+    // FLAKY1 (5): after each turn the App saves the conversation in the background, and the next turn's save, the one of
+    // «nueva conversación» and the opening of a kept one met it on the same file. Traced (SessionTests, whole class): a save
+    // failed on the shared .tmp (IOException, swallowed: «unsaved») and /sessions/load found the file missing (File.Replace
+    // had it out of place) and answered 404. Two writers and a reader on one conversation, as there.
+    [Test]
+    public async Task AConversationBeingSavedIsNeitherReadAsMissingNorLeftUnsaved()
+    {
+        var store = new FieldSessionStore(_root);
+        Assert.That(store.Save(Session("busy1")), Is.True);
+        int missing = 0, unsaved = 0;
+        using var saved = new CancellationTokenSource();
+        Task[] writers =
+        [
+            .. Enumerable.Range(0, 2).Select(_ => Task.Run(() =>
+            {
+                for (int i = 0; i < 60; i++)
+                {
+                    if (!store.Save(Session("busy1")))
+                    {
+                        Interlocked.Increment(ref unsaved);
+                    }
+                }
+            })),
+        ];
+        Task reader = Task.Run(() =>
+        {
+            while (!saved.IsCancellationRequested)
+            {
+                if (store.Load("busy1") is null)
+                {
+                    Interlocked.Increment(ref missing);
+                }
+            }
+        });
+
+        await Task.WhenAll(writers);
+        await saved.CancelAsync();
+        await reader;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(missing, Is.Zero, "a kept conversation read as missing while it was saved (/sessions/load: 404)");
+            Assert.That(unsaved, Is.Zero, "a save that met another one was lost");
+        });
+    }
+
+    // FLAKY1 (5): the picture a save writes is taken when that save's turn comes. A save that starts while another is still
+    // taking its picture writes after it, with the later picture (FLAKYL: a reopened conversation without its last answer,
+    // an older picture written over a newer one). The first picture is held until the second save has started.
+    [Test]
+    public void ASaveThatStartsWhileAnotherTakesItsPictureWritesAfterIt()
+    {
+        var store = new FieldSessionStore(_root);
+        using var taking = new ManualResetEventSlim();
+        using var go = new ManualResetEventSlim();
+        var first = new Thread(() => store.Save(() =>
+        {
+            taking.Set();
+            go.Wait();
+            return Session("order1") with { Label = "first" };
+        }));
+        first.Start();
+        Assert.That(taking.Wait(TimeSpan.FromSeconds(10)), Is.True);
+        var second = new Thread(() => store.Save(() => Session("order1") with { Label = "second" }));
+        second.Start();
+        // the second save either waits its turn (blocked) or, if nothing made it wait, has already written
+        bool started = SpinWait.SpinUntil(
+            () => !second.IsAlive || second.ThreadState.HasFlag(ThreadState.WaitSleepJoin), TimeSpan.FromSeconds(10));
+        go.Set();
+        first.Join();
+        second.Join();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(started, Is.True);
+            Assert.That(store.Load("order1")?.Label, Is.EqualTo("second"), "an older picture was written over a newer one");
+        });
+    }
+
     private static FieldSessionStore.Session Session(string id) => new(
         id,
         "Contraseña",

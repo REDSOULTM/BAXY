@@ -563,7 +563,7 @@ internal sealed class DesktopMessagingAdapter : IExternalOperationAdapter, IDisp
         string text,
         CancellationToken cancellationToken)
     {
-        string subject = MicrosoftAccountAdapter.SubjectFromText(text);
+        string subject = MailSubject.FromText(text);
         string input = JsonObject(("to", forced), ("subject", subject), ("text", text)).GetRawText();
         ExternalProcessResult process = await _mailRunner.RunPowerShellAsync(
             MicrosoftAccountAdapter.SendMailScript,

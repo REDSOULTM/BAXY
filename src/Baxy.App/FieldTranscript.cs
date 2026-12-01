@@ -26,6 +26,22 @@ internal sealed class FieldTranscript
 
     internal JsonArray Snapshot() => new([.. _items.Select(static i => (JsonNode)i.DeepClone())]);
 
+    /// <summary>FIXW13 (RVW13 1.1, blind review B1): the conversation as it is written to disk. A card that still waits
+    /// is dropped when its conversation is opened again (<see cref="Replace"/>), so what it carries of a message that
+    /// has not gone (its whole text and subject) is of no use there: it is left out of what is kept. A conversation
+    /// saved before the answer (a new one, another opened, BAXY closed) or with a card that expired and nobody noticed
+    /// keeps none of it.</summary>
+    internal JsonArray KeptSnapshot() => new([.. _items.Select(static i =>
+    {
+        var copy = (JsonObject)i.DeepClone();
+        if ((string?)copy["who"] == "card" && (string?)copy["status"] == "pending")
+        {
+            NeverWent(copy);
+        }
+
+        return (JsonNode)copy;
+    })]);
+
     internal void Replace(JsonArray? items)
     {
         _items.Clear();
@@ -41,6 +57,7 @@ internal sealed class FieldTranscript
                 if ((string?)kept["who"] == "card" && (string?)kept["status"] == "pending")
                 {
                     kept["status"] = "dropped";
+                    NeverWent(kept);
                 }
 
                 // INT16 (second blind review): a ring kept ringing (saved while it rang) rings here no more; the App gives
@@ -166,7 +183,21 @@ internal sealed class FieldTranscript
 
         card["status"] = status;
         card["via"] = via;
+        if (status != "yes")
+        {
+            NeverWent(card);
+        }
+
         return Clone(card);
+    }
+
+    /// <summary>FIXW13 (RVW13 1.1): the card of a message carries its whole text and subject (MSGV2) for the person's Sí.
+    /// A message that never went (no, expired, dropped) does not keep them in the conversation, which is saved to disk;
+    /// who it was for and by which app stay, as the card's target.</summary>
+    private static void NeverWent(JsonObject card)
+    {
+        card.Remove("text");
+        card.Remove("subject");
     }
 
     /// <summary>The card <paramref name="id"/>, still pending, was also sent as a Windows notification.</summary>

@@ -34,8 +34,7 @@ internal sealed record NativeTurnConfirmation(
     bool Proposal,
     bool EffectStarted = false,
     string? Cause = null,
-    string? Shown = null,
-    string? Said = null);
+    string? Shown = null);
 
 /// <summary>
 /// BAXY Renew's harness: the native tool loop (BFCL multi-turn, Qwen function calling, OpenAI Agents run loop). The
@@ -180,6 +179,10 @@ internal sealed class NativeTurnLoop
         /// <summary>Where each of the person's known folders is, by its label (SaidFolders; tests point it elsewhere).</summary>
         internal Func<string, string?>? PersonFolder { get; init; }
 
+        /// <summary>NAVSI3B: the file where the browser's mark outlives a restart of BAXY (<see cref="Baxy.App.BrowserMark"/>);
+        /// null, it lives in the run only.</summary>
+        internal string? BrowserMark { get; init; }
+
         /// <summary>assistant.status by its scope: what the App holds of BAXY itself (OwnReadings), read here and never
         /// sent to the engine, which holds none of it.</summary>
         internal Func<string, CancellationToken, Task<OperationOutcome>>? OwnReading { get; init; }
@@ -232,7 +235,7 @@ internal sealed class NativeTurnLoop
     // 2026-10-22, review of the App: one clock for whether a waiting call is still waiting and how it ended.
     private readonly TimeProvider _time;
     private readonly SilenceNotice _notice;
-    private readonly NetworkEgress _egress = new();
+    private readonly NetworkEgress _egress;
     // VROW1: the programs whose windows' lists the last read of the rows could not read in time (NamedWindows).
     private IReadOnlyList<string> _rowsNotRead = [];
     // GUA6: the dialog a close stopped at, checked at each turn's start (null when the host cannot read dialogs).
@@ -242,6 +245,7 @@ internal sealed class NativeTurnLoop
     private readonly SaidFolders _said;
     private readonly SaidApplication _saidApp = new();
     private readonly SaidVerbs _saidVerbs = new();
+    private readonly CalculatorNamed _calculatorNamed = new();
     // Práctica e2e E014: the place this turn's app.open asked for, told in a look at that application (TurnPlace).
     private readonly TurnPlace _turnPlace = new();
     private readonly TurnSearchResults _searchResults = new();
@@ -254,8 +258,6 @@ internal sealed class NativeTurnLoop
     private string? _proposalCause;
     // CONS6: how many windows and processes an app.close held for an application nobody named reaches, for its card.
     private (int Windows, int Processes)? _proposalReach;
-    // APPB12: the name the person said, on the card of an app.open held because its installed name lacks a word of it.
-    private string? _proposalSaidName;
     // AUT2: what the update held for a new agreement says of it (its fingerprint and the texts' paths), while it waits.
     private JsonObject? _agreement;
     // Where the waiting call acts beside the folder the person named (SaidFolders), for its result once approved.
@@ -272,13 +274,11 @@ internal sealed class NativeTurnLoop
     private bool _theirYes;
     // PRIV4 (RVS41 A1): the mind says this step sends out a name the person's memory gave (MindStep.Recalled).
     private bool _recalled;
-    // CONS1 (VIVO33 caso 31): the mind says this app_open is one it held because nobody named that application (MindStep.Unnamed);
-    // CONS6: or this app_close, of an application their words do not name.
+    // CONS6: the mind says this app_close is of an application the person's words do not name (MindStep.Unnamed); LEYSET1B,
+    // LEYSET1B: or this change of a setting, is marked so (see HeldForTheYes). CONF1 (orden del
+    // propietario 30-11): an app_open so marked is no longer held (opening goes direct: 00_IDENTIDAD «Peligro y
+    // confirmación»); the mind still sends it back once first (Mind._unsaid_app), and the same call again opens it.
     private bool _unnamed;
-    // APPB12: with _unnamed, the name the person said that the app_open's installed name lacks a word of (MindStep.SaidName).
-    private string? _saidName;
-    // APPB14: with _unnamed, the title of the office.document.create that is not the person's (MindStep.UnsaidTitle).
-    private string? _unsaidTitle;
     // TPV5: the person's words answer a question or an offer of BAXY's (the turn before ended asking in words, a result of
     // it offered a call, or its card's question was published before them): what holds closing BAXY (HeldForTheYes). The
     // offer counts without the «?» (banco TPV5, semilla 1: «sale, va» after an offer worded without «?» closed BAXY).
@@ -324,6 +324,7 @@ internal sealed class NativeTurnLoop
         _time = time ?? TimeProvider.System;
         _notice = new SilenceNotice(_time);
         _said = new SaidFolders(host.PersonFolder);
+        _egress = new NetworkEgress(host.BrowserMark);
     }
 
     /// <summary>A risky call waits for the person's Sí or No (the kernel's challenge or a heartbeat's proposal).</summary>
@@ -366,12 +367,14 @@ internal sealed class NativeTurnLoop
             _said.Answered(text);
             _saidApp.Answered(text);
             _saidVerbs.Answered(text);
+            _calculatorNamed.Answered(text);
         }
         else
         {
             _said.Heard(text);
             _saidApp.Heard(text);
             _saidVerbs.Heard(text);
+            _calculatorNamed.Heard(text);
             _turnPlace.NewTurn();
             _searchResults.NewTurn();
         }
@@ -531,6 +534,7 @@ internal sealed class NativeTurnLoop
         _said.Clear();
         _saidApp.Clear();
         _saidVerbs.Clear();
+        _calculatorNamed.Clear();
         _turnPlace.NewTurn();
         _searchResults.NewTurn();
         _turnStarted = Stopwatch.GetTimestamp();
@@ -564,6 +568,7 @@ internal sealed class NativeTurnLoop
         _said.Clear();
         _saidApp.Clear();
         _saidVerbs.Clear();
+        _calculatorNamed.Clear();
         _turnPlace.NewTurn();
         _searchResults.NewTurn();
         if (!engineRestarted)
@@ -655,11 +660,18 @@ internal sealed class NativeTurnLoop
                 case { Kind: "silence" }:
                     return;
                 case { Kind: "reply" }:
+                    // NAV159: a site BAXY's words show is not one nobody named in the person's next turn (site_not_said).
+                    if (!_beat)
+                    {
+                        _egress.Told(step.Text);
+                    }
+
                     Publish(step.Text, PublicResponseRoute.Conversation);
                     return;
                 case { Kind: "question" }:
                     if (!_beat)
                     {
+                        _egress.Told(step.Text);
                         _egress.Asked(step.Text);
                     }
 
@@ -703,8 +715,6 @@ internal sealed class NativeTurnLoop
             _theirYes = step.TheirYes;
             _recalled = step.Recalled;
             _unnamed = step.Unnamed;
-            _saidName = step.SaidName;
-            _unsaidTitle = step.UnsaidTitle;
 
             // AVIS3 (fila 13, VIVOPC1): a call whose form the engine always refuses (ForeseenRefusal, the engine's own rule) opens
             // no notice: the phrase the model writes for it («Estoy activando el modo sin confirmaciones») would be said
@@ -724,7 +734,12 @@ internal sealed class NativeTurnLoop
             // switch refuses, and a heartbeat's call it proposes. AVIS8: and a routine with a step they refuse, a
             // heartbeat's conversation call, and a «yes» to a call the switches refuse at its approval. AVIS9: and a call
             // sent back before it runs (a search with none of their words, a channel not named, a folder left out).
-            if (!foreseenRefusal && !WaitsForTheYes(step.Operation!, step.Arguments!))
+            // AVIS11: and a call refused by its form before anything runs: the engine not ready, a name no catalog has, a
+            // memory call whose arguments Prepare refuses, a «sí» with nothing for it to run. The engine is looked at once,
+            // here: ExecuteAsync takes this very reading (engineDown), so an engine that becomes ready in between never
+            // runs a call whose notice was not asked.
+            bool engineDown = _host.Core() is not { IsReady: true };
+            if (!foreseenRefusal && !WaitsForTheYes(step.Operation!, step.Arguments!, engineDown))
             {
                 _notice.Running(true);
             }
@@ -737,7 +752,7 @@ internal sealed class NativeTurnLoop
                     await Task.WhenAny(_notice.AheadAsync(), Task.Delay(NoticeAheadAtMost, cancellationToken));
                 }
 
-                observation = ran = await ExecuteAsync(step.Operation!, step.Arguments!, cancellationToken);
+                observation = ran = await ExecuteAsync(step.Operation!, step.Arguments!, engineDown, cancellationToken);
             }
             finally
             {
@@ -845,8 +860,7 @@ internal sealed class NativeTurnLoop
                 : held && _proposalCause == UnnamedCause && _proposalReach is { } reach
                 ? FieldStepProjection.CloseReach(FieldStepProjection.Target(PrivateArguments(prepared)), reach.Windows,
                     reach.Processes, UiLanguage.IsEnglish)
-                : null,
-            Said: held && _proposalCause == NameNotSaidCause ? _proposalSaidName : null);
+                : null);
     }
 
     // APP3: the game launch an opening by a store is, as game.launch's own arguments (the hold weighs its title).
@@ -926,7 +940,10 @@ internal sealed class NativeTurnLoop
         }
     }
 
-    private async Task<string> ExecuteAsync(string operation, JsonObject arguments, CancellationToken cancellationToken)
+    // engineDown: the engine was not ready when the call's notice was decided (DriveAsync, AVIS11): the call fails as with
+    // the engine not ready now, so no call runs whose notice was left unasked for that reason.
+    private async Task<string> ExecuteAsync(string operation, JsonObject arguments, bool engineDown,
+        CancellationToken cancellationToken)
     {
         long started = Stopwatch.GetTimestamp();
         _stepId = "c" + Interlocked.Increment(ref _stepSequence).ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -951,7 +968,7 @@ internal sealed class NativeTurnLoop
         }
 
         CoreProcessClient? core = _host.Core();
-        if (core is not { IsReady: true })
+        if (engineDown || core is not { IsReady: true })
         {
             return Record(operation, arguments, started, Observation("failed", "engine_unavailable"));
         }
@@ -1060,8 +1077,9 @@ internal sealed class NativeTurnLoop
             said = (SaidApplication.NoteKey, owner.Note);
         }
 
-        // The person's verb picks the call: «agrégale» an append, «sobrescribe» a replacement of the whole file, «súmale»
-        // the operator on what the Calculator shows (SaidVerbs).
+        // The person's verb rewrites the call (SaidVerbs, inherited debt of law in APLAZADOS): «agrégale» an append,
+        // «copia» a copy, «sobrescribe» a write without hash under the file's hash (a file.edit runs as written: LIN159F;
+        // a number for the Calculator runs as written: LEYOPE1B).
         if (_saidVerbs.Rule(operation, arguments, (named, given) =>
                 ProductCatalog.TryGet(named, out ProductOperationDescriptor? called) && called is not null
                     ? _said.FileThere(named, called, given) : null) is { } verb)
@@ -1087,7 +1105,6 @@ internal sealed class NativeTurnLoop
             _proposal = prepared;
             _proposalByBeat = _beat;
             _proposalCause = egress;
-            _proposalSaidName = egress == NameNotSaidCause ? _saidName : null;
             _waitingSaid = said;
             _proposalExpiresUtc = _time.GetUtcNow() + ProposalLifetime;
             _askedAt = ConfirmationAsk.Unpublished;
@@ -1098,9 +1115,9 @@ internal sealed class NativeTurnLoop
             }
 
             held["next"] = AskThePersonAbout(operation);
-            if (egress == OwnBrakes.Cause)
+            if (egress is OwnBrakes.Cause or SettingNotNamedCause)
             {
-                held["next"] += "; " + OwnBrakes.HeldNext;
+                held["next"] += "; " + (egress == OwnBrakes.Cause ? OwnBrakes.HeldNext : SettingNotNamedNext);
                 if (OwnBrakes.WouldDo(operation, arguments) is { } wouldDo)
                 {
                     held["wouldDo"] = wouldDo;
@@ -1117,11 +1134,6 @@ internal sealed class NativeTurnLoop
                 held["next"] += "; " + RecalledNext;
             }
 
-            if (egress == NetworkEgress.SkipAfterFailedPlay)
-            {
-                held["next"] += "; " + SkipAfterFailedPlayNext;
-            }
-
             if (egress == NetworkEgress.GameTitlePartlySaid)
             {
                 held["next"] += "; " + GamePartlySaidNext;
@@ -1134,16 +1146,6 @@ internal sealed class NativeTurnLoop
             if (egress == UnnamedCause)
             {
                 held["next"] += "; " + UnnamedNext(operation, _proposalReach);
-            }
-
-            if (egress == NameNotSaidCause)
-            {
-                held["next"] += "; " + NameNotSaidNext(FieldStepProjection.Target(arguments), _saidName ?? string.Empty);
-            }
-
-            if (egress == TitleNotSaidCause)
-            {
-                held["next"] += "; " + TitleNotSaidNext(_unsaidTitle ?? string.Empty);
             }
 
             if (egress == AccountFlow.Cause && _accounts.Holds(operation, arguments) is { } account)
@@ -1273,43 +1275,39 @@ internal sealed class NativeTurnLoop
     // CONS1 (VIVO33 caso 31, E 1 de 2): the mind held an app_open for an application nobody named, and its next said that the
     // same call again opens it: «abre la aplicación administrator» opened «Símbolo del sistema». The same call again
     // (MindStep.Unnamed, the form compared) waits for their «sí» as any call held for it, with the application's name on the
-    // card; not in Bypass (the owner's rule of 2026-11-07), where it opens as in the delivery. CONS6 (VIVO35 31·A3: an
+    // card; not in Bypass (the owner's rule of 2026-11-07), where it opens as in the delivery. CONF1 (orden del propietario
+    // 30-11: en Normal sólo pide el «sí» lo de la lista de 00_IDENTIDAD, y abrir va directo): an app_open no longer waits
+    // here (nor APPB12's, an installed name that lacks a word of the one said); a wrong application opened is the
+    // model's, in LIMITES. CONS6 (VIVO35 31·A3: an
     // app.close of «Símbolo del sistema», which nobody named and which had no window, ran with no card and a cmd.exe of
     // another session quit): an app.close by a name the person's words do not name waits the same, its card with how many
     // windows and processes of it the close reaches now (Host.CloseReach).
     internal const string UnnamedCause = "app_not_named";
+    // LEYSET1B: a change of one of BAXY's own settings none of whose names (setting_names.v1.json, derived from the
+    // system's data by scripts/setting_names.py) is among the person's words comes marked «unnamed» in Normal mode
+    // (Mind._unsaid_setting) and waits for their «sí», its card with the row and the value from the call's arguments
+    // (OwnBrakes.Shown). Its cause and next say only that fact of form («a setting you did not name»): the person may have
+    // asked for it by what it does (RVLEYSET1B B1: «did not ask» was false then). Only when no other rule holds it: a
+    // brake it relaxes keeps its own cause and card (OwnBrakes; banco LEYSET1B: «Sin frenos» held here as a setting not
+    // named, the 4B said «Ya está, confirmaciones apagadas» 3 of 10). Not a value the engine always refuses (GUAM5: no
+    // «sí» that would do nothing), and not in Bypass, where the mind holds it once and gives it back as data.
+    internal const string SettingNotNamedCause = "setting_not_named";
+
+    private const string SettingNotNamedNext =
+        "none of the names of this setting of BAXY's own is among the person's words: your question names the setting "
+        + "and what it would be set to";
 
     // With what the close reaches, as its card says it: the question of a close with no window («¿Cierro la ventana de
     // Símbolo del sistema?», banco CONS6) does not speak of a window there is not.
     private static string UnnamedNext(string operation, (int Windows, int Processes)? reach) =>
         "the person's words did not name this application: your question names it and asks whether to "
-        + (operation == "app.close" ? "close it" : "open it")
+        + (operation == "app.close" ? "close it" : "open it with what it would search")
         + (reach is not { } closing ? string.Empty
             : closing is { Windows: 0, Processes: 0 } ? "; it is not running now: closing it closes nothing"
             : closing.Windows == 0
             ? $"; it has no window open: closing it closes no window, and asks {Count(closing.Processes, "process")} of it "
                 + "with no window to quit"
             : $"; closing it closes {Count(closing.Windows, "open window")} of it ({Count(closing.Processes, "process")})");
-
-    // APPB12 (VIVO43 A2a: in a PC with no Notepad, «abre el bloc de notas» opened «Notas rápidas», an application with the
-    // owner's data, with no card: «notas» was a word they said). An app.open whose installed name lacks a word of content
-    // of the name the person said, with no installed application named so (the mind compares the form,
-    // MindStep.SaidName), waits for their «sí», both names on the card; not in Bypass.
-    internal const string NameNotSaidCause = "app_name_not_said";
-
-    private static string NameNotSaidNext(string app, string said) =>
-        $"the person said «{said}»: no application of that name is installed, so it cannot be opened; «{app}» is installed "
-        + $"and has not all its words: your question names only «{app}» and asks whether to open it";
-
-    // APPB14 (VIVOPC7 caso 43: «abre un documento de Word en blanco para dictar» created «Nuevo documento» in
-    // Documents\BAXY, 3 of 3, with no card). An office.document.create whose title (and text) the mind found not to be
-    // the person's by form, made again after it went back once (MindStep.UnsaidTitle), waits for their «sí», the title
-    // on the card; not in Bypass.
-    internal const string TitleNotSaidCause = "title_not_said";
-
-    private static string TitleNotSaidNext(string title) =>
-        $"this call writes «{title}» as the title inside a new document and saves it in Documents\\BAXY, and the person "
-        + "did not give that title: your question names that title and asks whether to create it";
 
     private static string Count(int n, string what) =>
         n.ToString(System.Globalization.CultureInfo.InvariantCulture) + " " + what + (n == 1 ? string.Empty : what.EndsWith('s') ? "es" : "s");
@@ -1321,11 +1319,6 @@ internal sealed class NativeTurnLoop
     private const string OfferedNext =
         "this is the call BAXY's own result offered in this turn, and the person has not answered that offer yet: your "
         + "question offers it";
-
-    // APPB2 (VIVOPC1 fila 20): what the held change of track says: a fact of this turn's calls, nothing of what they meant.
-    private const string SkipAfterFailedPlayNext =
-        "a play call of this turn ended failed: this call would change the track of whatever plays now, which that play did "
-        + "not choose; tell the person what the play's result says and ask whether to skip";
 
     // APPB2 (VIVOPC1 fila 16), APPB8C (RVAPPB8 C1): what the comparison knows, and nothing it does not (why they said
     // those words, or that they said only part of the title: NetworkEgress.GameTitlePartlySaid).
@@ -1347,11 +1340,9 @@ internal sealed class NativeTurnLoop
             ? null
             : _recalled && !InBypass() && Has(operation, arguments, OperationEffects.Network)
             ? RecalledCause
-            : _unnamed && !InBypass() && operation == "app.open" && _saidName is { Length: > 0 }
-            ? NameNotSaidCause
-            : _unnamed && !InBypass() && operation == "office.document.create" && _unsaidTitle is { Length: > 0 }
-            ? TitleNotSaidCause
-            : _unnamed && !InBypass() && operation is "app.open" or "app.close"
+            : _unnamed && !InBypass() && (operation == "app.close"
+                || (operation == "app.open" && arguments["placeValue"] is JsonValue placeValue
+                    && placeValue.TryGetValue(out string? value) && !string.IsNullOrWhiteSpace(value)))
             ? UnnamedCause
             : !takingOffer && _offeredNow is { } offered && SameCall(offered, (operation, arguments))
             ? OfferedCause
@@ -1361,7 +1352,10 @@ internal sealed class NativeTurnLoop
             ? (Unasked(operation, arguments) ? OwnBrakes.Cause : null)
             : _accounts.Holds(operation, arguments)?.Cause
                 ?? (_egress.Holds(operation, arguments) is { } cause
-                    && (cause != OwnBrakes.Cause || ChangesABrake(operation, arguments)) ? cause : null);
+                    && (cause != OwnBrakes.Cause || ChangesABrake(operation, arguments)) ? cause : null)
+                ?? (_unnamed && operation == OwnBrakes.Operation
+                    && !ForeseenRefusal.AlwaysRefused(operation, System.Text.Json.JsonSerializer.SerializeToElement(arguments))
+                    ? SettingNotNamedCause : null);
 
     // RET6 (RVL9 N5): InNormalMode and InBypass differ on a mode file that cannot be read, and each errs to its safe side:
     // there, no «sí» is counted on (a message waits, NetworkEgress.Unsaid); here, the brakes of Normal are looked at
@@ -1378,9 +1372,8 @@ internal sealed class NativeTurnLoop
     // moment later (HeldForTheYes, any cause, with the step's marks already set and the offer taken as it takes it; in a
     // heartbeat, a brake of BAXY's own changed, ChangesABrake). It only reads: HeldForTheYes, _accounts.Holds, _egress.Holds
     // and TakesTheOffer change nothing, so weighing it twice is weighing the same. What ExecuteAsync does before it weighs
-    // (SaidFolders, SaidApplication, SaidVerbs) rewrites only file calls (a search into file.find), an app.open's appId and
-    // the Calculator's: none of them is weighed by a hold on what it changes; and a call refused before (Refuse, Unsaid,
-    // Prepare) runs nothing. A confirmation.answer «yes» runs the call held (AnswerPendingAsync): its notice is asked as any
+    // (SaidFolders, SaidApplication, SaidVerbs) rewrites only file calls (a search into file.find), and an app.open's appId
+    // (the Calculator's no longer, LEYOPE1B): none of them is weighed by a hold on what it changes; and a call refused before (Refuse, Unsaid, Prepare) runs nothing. A confirmation.answer «yes» runs the call held (AnswerPendingAsync): its notice is asked as any
     // call's.
     // AVIS7 (AVIS6 §4: the «no» said to what waited still asked its notice, E 6, C 7; a tool off in the profile, 12 in
     // Esencial): nor a call that runs nothing a moment later, by the same rule ExecuteAsync applies: a confirmation.answer
@@ -1390,18 +1383,19 @@ internal sealed class NativeTurnLoop
     // and in a heartbeat a call it proposes (BeatProposes). Refuse reads the profile file and the settings (the profile
     // refreshes its cache of the file): asked twice it answers the same and changes nothing the call depends on. What the
     // engine itself holds or refuses (PendingOperationConfirmation in SendAsync, a store game, its risk in Normal) is known
-    // only from its answer: its notice is asked as before. So is a «yes» that finds nothing waiting, or that turns on a tool
-    // off in the profile without running the call (AnswerOffHeld): both depend on what waits, not on the answer's form.
+    // only from its answer: its notice is asked as before. So is a «yes» that turns on a tool off in the profile without
+    // running the call (AnswerOffHeld): it depends on what waits, not on the answer's form. (A «yes» that finds nothing
+    // waiting was asked its notice too until AVIS11, which follows it: see below.)
     // AVIS8 (lector del supervisor sobre AVIS6/AVIS7, 28-11): in ExecuteAsync's order, for the exits listed at the end (AVIS10)
     // and no others. A conversation call runs before
     // any hold or refusal is weighed (RunConversation), and never in a heartbeat (person_turn_only): no rule below is
     // asked of it, and in a heartbeat it runs nothing, so it asks no notice. A routine whose step the tool profile or a
     // privacy switch refuses is refused before anything is saved (RoutineSteps), by the same Refuse. The holds are weighed
     // here on the call as the model wrote it and in ExecuteAsync after SaidFolders, SaidApplication and SaidVerbs rewrote
-    // it; no rule of HeldForTheYes weighs what they change: they touch file calls, an app.open's appId and the Calculator's
-    // (and a copy), none with a network effect nor weighed by name by AccountFlow or NetworkEgress.
-    // ACallRewrittenBeforeItRunsAsksItsNoticeAsItIsHeld holds it for SaidApplication and SaidFolders; a rule that came to
-    // weigh what a rewrite changes must be weighed on the rewritten call.
+    // it; no rule of HeldForTheYes weighs what they change: they touch file calls (a move into a copy among them), an
+    // app.open's appId and the Calculator's, none with a network effect nor weighed by name by AccountFlow or NetworkEgress.
+    // ACallRewrittenBeforeItRunsAsksItsNoticeAsItIsHeld holds it for
+    // SaidApplication and SaidFolders; a rule that came to weigh what a rewrite changes must be weighed on the rewritten call.
     // AVIS8: and a «yes» to a call that the owner's switches now refuse (RefusedAtApprovalNow).
     // AVIS9 (supervisor 28-11 10:12, retoque 1): and a call sent back to the model before it runs, by the same rules
     // ExecuteAsync applies, asked remembering nothing (so ExecuteAsync, asked a moment later, rules the same while the
@@ -1416,17 +1410,33 @@ internal sealed class NativeTurnLoop
     // into a call Refuse refuses (not for the windows the person's words name), what HeldForTheYes holds, what a heartbeat
     // proposes, and a «sí» that runs nothing by its typed answer or whose waiting call the switches refuse now. It does not
     // follow, and its notice is asked though nothing runs (a notice too many, never one too few; none says anything false,
-    // the one «after the call» is said only if it completed): the engine not ready or a name no catalog has
-    // (engine_unavailable, unknown_operation, at the start of ExecuteAsync); a call Prepare does not make (its arguments
-    // fail the schema); the refusals of Unsaid that need the windows read when the call is sent (own_names_window,
-    // application_not_said, new_file_named_after_window); and a «sí» that finds nothing waiting, or that only the person
-    // gives (only_the_person_answers). They are written in documentacion/APLAZADOS.md.
-    private bool WaitsForTheYes(string operation, JsonObject arguments) =>
+    // the one «after the call» is said only if it completed): the refusals of Unsaid that need the windows read when the
+    // call is sent (own_names_window, application_not_said, new_file_named_after_window: a window that closes in between
+    // would leave a call that runs with no notice). It is written in documentacion/APLAZADOS.md.
+    // AVIS11 (APLAZADOS:430; LIMITES «Lo que BAXY puede decir sin que sea verdad», tercer punto): it follows now the
+    // other exits AVIS10 left, each known before the call is sent without reading anything that changes in between, in
+    // ExecuteAsync's order: the engine not ready (engine_unavailable; engineDown, read once by DriveAsync, which hands
+    // ExecuteAsync this same reading, so an engine ready a moment later does not run the call); a name no catalog has
+    // (unknown_operation; the catalog is fixed); a memory call whose arguments Prepare refuses by their form
+    // (MemoryOperationProtector.RefusesByForm: the same static rules on the same arguments; no rewrite before Prepare
+    // touches a memory call: SaidFolders reaches file paths and a few named operations, SaidApplication app.open, SaidVerbs
+    // file calls, the Calculator's and an operation with a «copy» argument, which no memory operation has). A call Prepare
+    // makes from any other arguments is not refused there by their form: the engine checks them, and its answer is known
+    // only when it comes (its notice is asked as before). And a confirmation.answer that AnswerPendingAsync takes with
+    // nothing to run: none waits (nothing_pending, confirmation_expired), or the call that waits was asked after these
+    // words arrived or in a heartbeat (only_the_person_answers). What waits is the App's own (_pending, _proposal, their
+    // time, _askedAt, _personAt), set only by this turn's own steps; between here and AnswerPendingAsync nothing awaits and
+    // none of them is written, and a call's time only runs out: what has no call to run here has none there (on a clock
+    // that does not step back: HasPendingConfirmation reads the wall clock, as RefusedAtApprovalNow does).
+    private bool WaitsForTheYes(string operation, JsonObject arguments, bool engineDown) =>
         operation == MindStep.ConfirmationAnswer
-            ? AnswersWithoutRunning(arguments) || RefusedAtApprovalNow()
+            ? AnswersWithoutRunning(arguments) || RefusedAtApprovalNow() || AnswersNothing()
             : IsConversation(operation)
             ? _beat
-            : HeldForTheYes(operation, arguments, TakesTheOffer(operation, arguments)) is not null
+            : engineDown
+              || !ProductCatalog.TryGet(operation, out ProductOperationDescriptor? known) || known is null
+              || MemoryOperationProtector.RefusesByForm(operation, arguments)
+              || HeldForTheYes(operation, arguments, TakesTheOffer(operation, arguments)) is not null
               || _host.Refuse?.Invoke(operation, arguments) is not null
               || RoutineSteps(operation, arguments).Any(step => _host.Refuse?.Invoke(step.Operation, step.Arguments) is not null)
               || (!_beat && _egress.SendsBack(operation, arguments, static () => InNormalMode()))
@@ -1451,6 +1461,12 @@ internal sealed class NativeTurnLoop
     // run nothing (declined, or asked again), nor does an answer it does not take (invalid_arguments).
     private static bool AnswersWithoutRunning(JsonObject arguments) =>
         !(arguments["answer"] is JsonValue value && value.TryGetValue(out string? answer) && answer is Yes or ReadIt or OpenIt);
+
+    // AVIS11: AnswerPendingAsync runs nothing for this answer, whatever it is: no call waits for the person's «sí» now
+    // (it answers nothing_pending or confirmation_expired), or the one that waits was not asked before their words
+    // (ConfirmationAsk.Answers: only_the_person_answers). A call's time only runs out (the wall clock not stepping back),
+    // so a call none here is none there.
+    private bool AnswersNothing() => !HasPendingConfirmation || !ConfirmationAsk.Answers(_askedAt, _personAt);
 
     // AVIS8 (lector del supervisor sobre AVIS7: «cuando un «sí» se rechaza al aprobar»): the call that waits, read as
     // AnswerPendingAsync reads it (a proposal BAXY holds while it lasts, else the engine's confirmation while it lasts), is
@@ -3202,7 +3218,7 @@ internal sealed class NativeTurnLoop
             }
         }
 
-        observation = _saidVerbs.WithCalculatorNamed(operation, observation);
+        observation = _calculatorNamed.WithCalculatorNamed(operation, observation);
         observation = _egress.WithLinkOfPage(operation, arguments, observation);
         if (operation is "window.resolve" or "window.active" or "window.application.status")
         {

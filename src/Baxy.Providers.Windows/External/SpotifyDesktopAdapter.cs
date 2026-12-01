@@ -279,7 +279,7 @@ internal sealed class SpotifyDesktopAdapter : IExternalOperationAdapter, IDispos
                     // BAXY Renew audit 2026-10-15 (S2, S5, S7): only what the script observed, as it read it: the
                     // client's window title, the control it pressed, the now-playing line and, for a search, the
                     // observation that told the playback started. A field the script did not observe is left out,
-                    // never filled with the requested title, and nothing says whether it is what was asked for.
+                    // never filled with the requested title; for a search, only that what plays holds none of its words is said (queryWordsInNowPlaying).
                     bool changedPlaying = StringField(answer, "playbackEvidence") is NowPlayingChanged or MediaSessionChanged;
                     foreach (string field in ObservedFields)
                     {
@@ -303,9 +303,15 @@ internal sealed class SpotifyDesktopAdapter : IExternalOperationAdapter, IDispos
                     // Santos played, told as done. What plays is said when it holds none of the words searched, and
                     // neither does what was pressed: a song of the list «Lofi Tarde Clara» pressed for «lofi» names no
                     // «lofi» and is what was asked for (uso-110, N1: told as «not the lofi track you asked for»).
-                    if (!exactSelection && !QueryHeard(title, StringField(answer, "observedNowPlaying"),
+                    // SPOT3: only what the script read and compared, as a typed fact («none» of the search's words are in
+                    // what plays) and only when it read what plays: no word that says what that means (another result, not
+                    // found, not what was asked: the adapter does not know it). A search whose now-playing holds none of
+                    // its words is not «Verificado» on the App's card (the kernel and the App tell it from this field); the
+                    // mind reads it as it always read a search (SPOT4: «completado y verificado», this fact in the body).
+                    if (!exactSelection && !string.IsNullOrWhiteSpace(StringField(answer, "observedNowPlaying"))
+                        && !QueryHeard(title, StringField(answer, "observedNowPlaying"),
                             StringField(answer, "title") + " " + PressedName(answer)))
-                        writer.WriteBoolean("queryMatched", false);
+                        writer.WriteString(QueryWordsInNowPlayingKey, QueryWordsNone);
                     writer.WriteString("playbackStatus", "playing");
                     writer.WriteNumber("processId", processId);
                     writer.WriteString("authority", "spotify_windows_uia_postread"); writer.WriteEndObject();
@@ -392,6 +398,10 @@ internal sealed class SpotifyDesktopAdapter : IExternalOperationAdapter, IDispos
 
     // The script's playbackEvidence when what plays is another than what showed before the press.
     private const string NowPlayingChanged = "now_playing_changed";
+    // SPOT3: the receipt's typed fact for a search whose now-playing holds none of its words; the kernel's table
+    // (OperationVisibleFacts.QueryWordsInNowPlayingKey) reads it by this name.
+    private const string QueryWordsInNowPlayingKey = "queryWordsInNowPlaying";
+    private const string QueryWordsNone = "none";
 
     // The playbackEvidence of a search Windows' media session showed playing another track (WithClientSessionAsync).
     private const string MediaSessionChanged = "media_session_changed";

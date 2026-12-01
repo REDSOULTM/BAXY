@@ -36,7 +36,8 @@ def _started(monkeypatch, tmp_path: pathlib.Path, free: int | None, total: int |
 
 
 def _cells(command: list[str]) -> str:
-    return command[command.index("-c") + 1]
+    # ANSW2: with the slot of the questions apart, each slot's cells are --kv-unified-per-slot (-c is the pool).
+    return command[command.index("--kv-unified-per-slot" if "--kv-unified-per-slot" in command else "-c") + 1]
 
 
 @pytest.mark.parametrize(("total", "short"), [(4096, True), (4095, True), (6144, False), (8192, False), (16380, False),

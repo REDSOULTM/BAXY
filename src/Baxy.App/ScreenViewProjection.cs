@@ -265,7 +265,8 @@ internal static class ScreenViewProjection
         // Renew al máximo (w9-dudas, falsedades F019): «no hay más botones en esa ventana» and «la ventana no muestra sus
         // botones» were told of Steam's library under «Controles:» / «(ninguno)», with the note that the list was not
         // whole only after it. Where the reader says its list is not whole, the heading says it, before any control.
-        // Replayed on the notebook's int10 turns (scripts/renew/ayudas/dudas.py, 3 runs × 3 seeds): «no buttons» in the
+        // Replayed on the notebook's int10 turns (scripts/renew/ayudas/dudas.py, outside the repository, 3 runs × 3
+        // seeds): «no buttons» in the
         // first answer 4/9 → 1/9; in the follow-up, whose history already said it, 5/9 → 5/9.
         bool notWhole = Baxy.Providers.Windows.Infrastructure.ModelAids.On(
                 Baxy.Providers.Windows.Infrastructure.ModelAids.ControlsNotComplete)

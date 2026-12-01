@@ -426,6 +426,15 @@ VERIFICATION = {
     "output_only": "completado: su resultado está arriba",
     "none": "terminó sin verificar su efecto",
 }
+# SPOT4 (SPOT3 INFORME §6.2): a search whose now-playing holds none of its words (the adapter's typed fact
+# queryWordsInNowPlaying «none», the kernel's «query_words_none») is read by the model as TODAY's line, «completado y
+# verificado», with the typed fact in the result's body where «queryMatched»:false was. Three redactions of that fact were
+# measured (SPOT2: «otro resultado», SPOT3: «sin coincidencia…», «completado y leído…») and each made the 4B say something
+# new (that it was not found, that what was asked plays, a repeated play): the model sees what it sees today and only the
+# App's card (FieldStepProjection) says the data. Measured (SPOT4, Completo, 8 invented searches × 20 seeds, 2 blind judges): the
+# body's new field is not the same text for the 4B (every invented cell differs) but the falsehoods fell, 129 → 54 of 160
+# (the base's are all «no encontré»); no unasked effect, no skip; the controls and Esencial read the same cell by cell.
+VERIFICATION["query_words_none"] = VERIFICATION["readback"]
 # An output_only call of a read risk (read_only, privacy_sensitive: the catalog's own risk, as the App sent it) only
 # looked; shell_command_run and client_channel_locate are output_only too and may change things, so they keep the line
 # above.
@@ -942,7 +951,7 @@ def _aid_on(aid: str) -> bool:
 
 
 # Aid «query_left_name» (cosecha 04-11 F27, «Si busca BAXY en internet» → web_search «trabajos universitarios», the topic of
-# the turn before): the search dropped the one name the person said. Only the form is compared (as SaidVerbs compares an
+# the turn before): the search dropped the one name the person said. Only the form is compared (as SaidFolders compares an
 # argument nobody said): names written in the person's words with a capital past the start of a sentence, none of them in the
 # query, and no word of four letters or more of those words in it either, so a query in other words of what was said
 # («capital de Francia» for «the capital of France») is no finding. Told beside the result the model went on with the results
@@ -1231,10 +1240,11 @@ def _one_letter_off(word: str, name: str) -> bool:
 
 
 # Aid «person_folder_sentence» (lever 8): one sentence of fact at the end of a tool's description
-# (artifacts/renew/ayudas/DISENO_PALANCAS.md), from what filesystem_list already says (td:63). E027 0/3 → 3/3 in the
+# (artifacts/renew/ayudas/DISENO_PALANCAS.md, outside the repository), from what filesystem_list already says (td:63).
+# E027 0/3 → 3/3 in the
 # e2e of both machines. Lever 7 (the modes, in system.settings.set) was measured and left out: scenes −2,25.
 # Renew al máximo (w9-dudas, practice falsehoods and e2e of int9-int10), each its own switch; measured offline on the
-# notebook's int10 catalog, 3 seeds, layer 0 at 0.4 (scripts/renew/ayudas/dudas.py):
+# notebook's int10 catalog, 3 seeds, layer 0 at 0.4 (scripts/renew/ayudas/dudas.py, outside the repository):
 # «named_folder_theirs» (F009: «no puedo abrir un archivo de BAXY-bench, es tu carpeta de trabajo» with no call; E020:
 # file_find against the work folder's tools at 0.46-0.51 for «el más grande dentro de BAXY-bench»): where BAXY's work
 # folder is, in the tools that read or open the person's files and in the work folder's own. E020 file_find 0.47 → 0.57;
@@ -1571,7 +1581,7 @@ def field_note(observation: str, args: str | None) -> str:
 # Renew al máximo (w9-dudas, falsedades F013: «abre el bloc de notas, escribe 'prueba 123' y guárdalo en … como
 # prueba.txt»): the text typed into Notepad, then file_write wrote the file, and «guardé prueba.txt» was told while
 # Notepad's tab stayed «Sin título». The file is what was saved; the window's text is not, and file_write never touches it.
-# Replayed (dudas.py, 3 seeds): the answer told the window apart 0/3 → 3/3.
+# Replayed (dudas.py, outside the repository, 3 seeds): the answer told the window apart 0/3 → 3/3.
 WRITTEN_NOTE = ("\n[Ayuda: file_write escribió {path} directo en el disco, sin pasar por ninguna ventana: lo escrito antes "
                 "en «{title}» ({process}) no se guardó con esta llamada.]")
 
@@ -2129,7 +2139,7 @@ EFFECT_DONE_REFUSED = ("no se ejecutó: BAXY no repite en el mismo turno la mism
                        "anterior acabó «{ended}» y lo que hay es lo que hizo ella (veces en este turno: {n})")
 # What acted, for «effect_done» and «effects_counted» alike (RVR1 A8): a result that says it changed something (read
 # back, sent, or ended without a check); an output alone, or «already so», changed nothing.
-ACTED = ("readback", "delivered_only", "none")
+ACTED = ("readback", "delivered_only", "none", "query_words_none")
 # The calls the model wrote after a refused one in the same message, when the turn's tools stay open: not made either.
 NOT_RUN_BEHIND = json.dumps({"status": "not_run", "reason": "a call before this one in the same message was not made, "
                                                             "so this one was not made either; the turn goes on: make it "
@@ -2352,6 +2362,66 @@ def file_unsaid_not_run(said: list[str], written: str) -> str:
                        "said": said, "written": written}, ensure_ascii=False)
 
 
+# Aid «said_destination», FILEN159 (HELD7 E07, pre-w10: «cámbiale el nombre a borrador_carta.txt» became
+# filesystem.sandbox.move.named {sourceFileName: borrador_carta.txt, destinationRelativePath: carta.txt} 2 of 3 and 2 of
+# 10, a name nobody said, with no question; «said_file_name» watches only file_write). Only the form is compared, as
+# «said_file_name» compares the file a write names and «said_setting» a setting: the destination's file name (the last
+# part of destinationRelativePath), when it is not the source's own, is in the person's words of the conversation or in
+# BAXY's own they heard (a name it offered and they took): whole, as its root without the extension, or as each word of
+# three letters or more of that root being a word of theirs (a limit: shorter ones are left out, so «version 7»
+# goes on for «version two»). A last part with no extension is taken as a folder (RVP17A D1) and
+# goes on: the core keeps the file's name only with «path» and a folder that exists (InFolder); otherwise it renames
+# the file to that name without extension or, with no «path» and a folder that exists, refuses (RVW17A N1, a limit
+# written in LIMITES). A word inside another name they said is not theirs alone
+# («carta» of «borrador_carta.txt»); a result's words do not count (a search lists names nobody chose). Nothing is moved
+# and the model reads it as data; the move written again in that turn goes on as written (they may have said the name in
+# a form this cannot match). A copy (copy: true) leaves the source as it was and is not this aid's.
+DESTINATION_UNSAID_REFUSED = "no se ejecutó: le ponía al archivo un nombre que nadie dijo"
+_NAME_ROOT = re.compile(r"\.[^\W_]{1,5}$")
+
+
+def _name_words(name: str) -> list[str]:
+    return re.findall(r"[^\W_]+", _fold(name))
+
+
+def says_file_name(name: str, text: str) -> bool:
+    """Aid «said_destination»: whether ``text`` says the file name ``name``: as one of its words (spaces, underscores or
+    hyphens alike), as its root without the extension, or each word of three letters or more of that root (every word,
+    if none has three) as a word of the text by itself; a word inside a longer name of the text does not count."""
+    units: set[str] = set()
+    for unit in re.split(r"[\s\\/]+", _fold(text)):
+        unit = re.sub(r"^\W+|\W+$", "", unit)
+        if unit:
+            units.update({" ".join(_name_words(unit)), " ".join(_name_words(_NAME_ROOT.sub("", unit)))})
+    units.discard("")
+    leaf = _fold(name).strip()
+    root = _NAME_ROOT.sub("", leaf)
+    if {" ".join(_name_words(leaf)), " ".join(_name_words(root))} & units:
+        return True
+    words = _name_words(root)
+    words = [word for word in words if len(word) >= 3] or words
+    return bool(words) and all(word in units for word in words)
+
+
+def destination_unsaid_not_run(source: str, destination: str, name: str, words: str) -> str:
+    """The result of a move held by «said_destination»: the name nobody said and the person's words, as said. The fact
+    of form only, as setting_unsaid_not_run's: it says nothing of what they meant."""
+    # FILEN159B (banco, E07 on w10 + this aid, seeds 0-1, 9285): with «call it again exactly as before and it moves» in
+    # «next», as said_setting's, the 4B called the same move again 4 of 4 and it went on; asked to ask, it asked «¿Cómo
+    # quieres que se llame el archivo?» 2 of 2 and renamed to the name the person gave next. The move written again
+    # still goes on (once a turn). FILEN159C (E07 on w10, same queue, seeds 0-4): a «next» that also asked to write the
+    # move again when their words gave the name in another form brought a new unasked effect (s1: the letter rewritten
+    # and an empty carta_final.txt) and nothing to gain (on 8 new cases of a folder alone or a name said in another
+    # form the 4B never reached this move held, 0 of 60); it stays as it is.
+    return json.dumps({"status": "not_run", "error": "name_not_said", "sourceFileName": source,
+                       "destinationRelativePath": destination, "name": name,
+                       "reason": f"nothing was moved yet and nothing failed: the name «{name}» is not among their "
+                                 "words",
+                       "theirWords": words,
+                       "next": "ask them what name it gets, and move or rename nothing until they say it. Do not tell "
+                               "them about this call"}, ensure_ascii=False)
+
+
 # Aid «said_place», CLI1 (LEG3 on c2a4c76ac, 10-11: 17 of 48 weather requests with no place said became weather_current
 # {location: "Santiago"}, the one city of the description's examples, and the reply gave Santiago's weather as the
 # person's own). Only the form is compared, as «said_file_name» compares a file name: the location's name (before its
@@ -2389,20 +2459,102 @@ def place_unsaid_not_run(wire: str, location: str) -> str:
 APP_UNSAID_REFUSED = "no se ejecutó: abría una aplicación que nadie nombró"
 
 
-def app_unsaid_not_run(wire: str, app: str, words: str) -> str:
+def app_unsaid_not_run(wire: str, app: str, words: str, asks: bool = False) -> str:
     """The result of an app_open held by «said_app»: the name nobody said and the person's words, as said. APPB18 (banco,
     the same tanda: with ««X» is a name of the installed list that is not in the person's words…» the model told them a
     reason nobody gave, «No abrí nada porque «Correo» no es el nombre exacto de la aplicación en el catálogo», 2 of 45
     where the base had 0; with «their words do not name «X»», 0). The fact of form only (2.ª revisión: «do not name» is
-    false when they named it by another name this cannot match, «abre notepad» for «Bloc de notas»)."""
+    false when they named it by another name this cannot match, «abre notepad» for «Bloc de notas»). FIX19C (RVW19C):
+    «asks», a call with what it would search in the application (placeValue) in Normal: made again it is held by the App
+    for the person's «sí» (app_not_named), so the next does not say it opens with no card."""
+    again = (f"call {wire} again exactly as before: with what it would search in it, BAXY asks them first" if asks
+             else f"call {wire} again exactly as before and «{app}» opens (CONF1: there is no card)")
     return json.dumps({"status": "not_run", "error": "application_not_named", "appId": app,
                        "reason": f"nothing was opened yet and nothing failed: «{app}» is not among their words",
                        "theirWords": words,
                        "next": f"if «{app}» is the application their words name, in their language or by another "
-                               f"name of it, call {wire} again exactly as before: BAXY then asks them whether to open "
-                               f"«{app}» and only their yes opens it. If their words name a different application, "
+                               f"name of it, {again}. If their words name a different application, "
                                f"call {wire} with the name they said as appId: its result says whether it is installed. "
                                "Do not tell them about this call"}, ensure_ascii=False)
+
+
+# Aid «said_setting», SET159 (HELD6 familia C, 1.5.7 = d3 ×3: «pon el tema oscuro en tu ventana», a setting BAXY does not
+# have, became baxy_settings_set accessible_mode on and «lo puse para que sea menos cansado», 3 of 3; the core takes any
+# pair of its domain, OwnSettingDomain): as «said_app» compares an application, the form is compared: none of the
+# setting's names (setting_names.v1.json, derived by scripts/setting_names.py from the system's data, LEYSET1B: its rows
+# in Ajustes as OwnBrakes.cs gives them, its id, the tool's description's examples whose setting they name, whole, and
+# the words of four letters or more that description says it by in its parentheses and for no other setting, rare in
+# the catalog (at most one in fifty other descriptions); no everyday word written by hand;
+# in Bypass only, SET159's list, setting_names_sin_frenos.v1.json; for the language, the tool profile and the
+# proposals, a name of the value too) is in the person's words of the
+# conversation nor in BAXY's own they heard, not even alike in spelling
+# (_alike). In Normal mode the call goes on marked «unnamed» and the App holds it for the person's «sí» (LEYSET1B); in
+# Bypass nothing is changed and the model reads it as data; the same setting called again in that turn goes on as
+# written (where it relaxes a brake, the App then asks the person's «sí», OwnBrakes). Limits of the form: a question or a
+# complaint that names the setting is not this aid's to tell from a request (the model reads that); a name matched only
+# alike (four first letters) or shared by sibling settings lets a call by; each setting is held once per turn.
+SETTING_UNSAID_REFUSED = "no se ejecutó: cambiaba un ajuste que nadie nombró"
+
+
+def _setting_names_data(file: str = "setting_names.v1.json") -> dict[str, Any]:
+    try:
+        data = json.loads((_DATA / file).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+SETTING_NAMES = _setting_names_data()
+# LEYSET1B: in Bypass only, SET159's list as it was (everyday words written by hand): with no «sí» there, a setting held
+# with the data's names alone and given back made the 4B say false things (banco LEYSET1B, B1). A debt of the law, declared
+# in INFORME_LEYSET1B for APLAZADOS.
+SETTING_NAMES_BYPASS = _setting_names_data("setting_names_sin_frenos.v1.json")
+
+
+def setting_names(setting: str, value: str = "", bypass: bool = False) -> list[str]:
+    """Aid «said_setting»: the names a setting of BAXY's own goes by, in Spanish and in English, and those of its value
+    when the value is a name of its own (a language, a tool profile, a span of silence); empty for one it does not know.
+    In Bypass, those of SET159's list (SETTING_NAMES_BYPASS)."""
+    data = SETTING_NAMES_BYPASS if bypass else SETTING_NAMES
+    entry = (data.get("settings") or {}).get(setting) or {}
+    names = [str(name) for side in ("es", "en") for name in entry.get(side) or []]
+    if names and setting in ("language", "tool_profile", "proposals"):
+        names += [str(name) for name in (data.get("values") or {}).get(value) or []]
+    return names
+
+
+def says_a_setting(names: Sequence[str], text: str) -> bool:
+    """Aid «said_setting»: whether ``text`` holds one of ``names`` whole: each of its words of three letters or more alike
+    one of the text's words in spelling («wether» is «weather»)."""
+    seen = set(_words(text).split())
+    for name in names:
+        words = [word for word in _words(name).split() if len(word) >= 3]
+        if words and all(any(_alike(word, other) for other in seen) for word in words):
+            return True
+    return False
+
+
+def setting_unsaid_not_run(wire: str, setting: str, value: str, words: str, bypass: bool = False) -> str:
+    """The result of a baxy_settings_set held by «said_setting»: the setting and its names nobody said, and the person's
+    words, as said. The fact of form only, as app_unsaid_not_run's: it says nothing of what they meant."""
+    # SET159 (banco, 5 semillas): held, a setting the person had asked for by what it is was left as it was, whatever
+    # the result said: «the setting «Overlay» is not among their words» → «No, ese no es el overlay» (H02 0 of 5, the
+    # base 5 of 5); «their words do not name …» with what the setting does beside it → H02 0 of 5 with «te lo quito»
+    # unsaid, and «letras más grandes y más contraste» 1 of 5 (the first wording 5 of 5). So the names hold the words
+    # the tool's description says each setting by and such a request is not held; the first wording stays (C07 «tema
+    # oscuro» 1 of 5 changed against 5 of 5). LEYSET1B: this result is Bypass's only (in Normal the App asks the person),
+    # with the names of SETTING_NAMES_BYPASS, SET159's list.
+    entry = ((SETTING_NAMES_BYPASS if bypass else SETTING_NAMES).get("settings") or {}).get(setting) or {}
+    shown = [str(name) for side in ("es", "en") for name in (entry.get(side) or [])[:1]] or [setting]
+    called = " / ".join(f"«{name}»" for name in dict.fromkeys(shown))
+    return json.dumps({"status": "not_run", "error": "setting_not_named", "setting": setting, "value": value,
+                       "reason": f"nothing was changed yet and nothing failed: the setting {called} is not among "
+                                 "their words",
+                       "theirWords": words,
+                       "next": f"if their words ask to change this setting, by another name of it or by what it does, "
+                               f"call {wire} again exactly as before and it changes. If what they asked for is not "
+                               "this setting, change nothing else in its place and answer them. Do not tell them "
+                               "about this call"}, ensure_ascii=False)
 
 
 # Aid «said_app_whole», APP8 (VIVO12 fila 16: «abre Paint 3D» → app_open Paint without asking 4 of 4 live, «abre Super Lupa» →
@@ -2553,7 +2705,7 @@ def title_unsaid_not_run(wire: str, open_wire: str, title: str, unsaid: list[str
                        "next": (f"{open_wire} {blank} is the call that opens a new blank document in {app}, with no "
                                 "title and nothing saved: call it if that is what they asked; " if app else "")
                                + f"if they gave a title or a text, call {wire} with their words; if they asked for "
-                               f"«{title}», call {wire} again exactly as before: BAXY then asks them"},
+                               f"«{title}», call {wire} again exactly as before and it is created (CONF1: there is no card)"},
                       ensure_ascii=False)
 
 
@@ -2564,7 +2716,7 @@ def document_unsaid_not_run(wire: str, title: str) -> str:
                        "reason": f"nothing was created: neither the title «{title}» nor the text of this new document "
                                  "holds any of the person's words",
                        "next": f"write the title and the text with what they asked; if they asked for this, call {wire} "
-                               "again exactly as before: BAXY then asks them"}, ensure_ascii=False)
+                               "again exactly as before and it is created (CONF1: there is no card)"}, ensure_ascii=False)
 
 
 # The same aid for app_close, INT36F (BAN2 b2p-41: «cierra la calculadora y el bloc de notas» became app_close {appId:
@@ -3570,7 +3722,7 @@ MEMORY_READ_NOTE = ("[Nota interna, no la escribió la persona: tu respuesta tod
 # 1,968 replies of the c3-*-e2e and ho6-*-e2e-e2e runs (265 of turns with no call): 34 flagged, all false denials by hand
 # (V5E046 17, E027 6, V5E040 3, V6E015 3, V6E052 2, and V6E065 3: «¿ya la creaste?» after a call refused for its
 # arguments), and none of the 16 other no-call replies that deny something (a coffee, the lights, a pizza, a window of
-# Code) (scripts/renew/ayudas/niego_auditoria.py).
+# Code) (scripts/renew/ayudas/niego_auditoria.py, outside the repository).
 DENIAL_NOTE = ("[Nota interna, no la escribió la persona: tu respuesta todavía no se dijo y dice que no puedes hacer algo "
                "que una de tus herramientas hace. {facts} Responde de nuevo a la persona según lo que pidió.]")
 # Aid «check_denial» and «check_empty_lookup» (cosecha 04-11 F18, «Indícame cómo publicar en Steam» → «No tengo herramientas
@@ -3863,6 +4015,8 @@ NOT_RUN = json.dumps({"status": "not_run", "reason": "the turn ended before this
 # guide waits for an answer before it is dropped with nothing saved (seconds).
 GUIDE_OPENED = json.dumps({"status": "completed", "observed": {"guide": "opened", "saved": False}})
 GUIDE_SILENCE_S = 300.0
+GUIDE_ASKS_AGAIN = "ask_again"   # RUTP1: _guide_read for doubtful words that would fill the routine
+GUIDE_YES_AGAIN = "ask_again_yes"   # RUTP3: the same for a doubtful «sí» that fills nothing (it answered nothing)
 # Review 2026-10-22: a call queued behind one that did not complete was chosen on what that one would have done (app_open
 # failed and input_text_type then typed into the person's own window): it is not run, and the model decides again.
 NOT_RUN_AFTER = json.dumps({"status": "not_run", "reason": "the call before it in this turn did not complete"})
@@ -4632,12 +4786,14 @@ class Mind:
             self._log("configure.aid", time.perf_counter(), None, aids=aids)
         return len(capabilities)
 
-    def warm(self, on_progress: Callable[[int, int], None] | None = None) -> None:
+    def warm(self, on_progress: Callable[[int, int], None] | None = None,
+             on_working: Callable[[], None] | None = None) -> None:
         """Process the tools and the system prompt once, so every turn starts from a cached prefix. Al máximo V1
         (2026-10-22): that state is kept on disk (LlmServer.save_prefix) with the prefix's tokens, and a start whose
         tools, system prompt, model and server are the same restores it instead (18.3 s → under 1 s). A prefix read
         again is waited for while the server advances through it (LlmServer.read_prefix), each advance told to
-        ``on_progress`` (the sidecar tells the App, which waits as long as it comes)."""
+        ``on_progress`` (the sidecar tells the App, which waits as long as it comes). ARR6: a window of that read with no
+        progress in which the server still worked is told to ``on_working`` (the App's window starts again)."""
         started = time.perf_counter()
         self._read_call_format()
         warm = {"messages": [{"role": "system", "content": self._system()}, {"role": "user", "content": "hola"}],
@@ -4648,12 +4804,37 @@ class Mind:
             self.prefix_tokens = self.server.kept = held["prefix_tokens"]
             self._log("warm.prefix", started, None, restored=True)
             return
-        reply = self.server.read_prefix(warm, on_progress)
+        try:
+            reply = self.server.read_prefix(warm, on_progress, on_working=on_working)
+        except Exception as error:
+            # ARR6 (RVARR6 2): a read that ended says what its windows with no progress saw, as one that finished does.
+            self._log("warm.prefix", started, None, restored=False, failed=type(error).__name__, **self._windows_seen())
+            raise
         self.prefix_tokens = self.server.kept = int((reply.get("usage") or {}).get("prompt_tokens") or 0)
         # The file holds the slot: only the prefix (the tools and the system prompt) may be in it, never a person's
         # conversation, so it is saved only before any turn of this process reached the model.
         saved = not self._turned and self.server.save_prefix(key, {"prefix_tokens": self.prefix_tokens})
-        self._log("warm.prefix", started, None, restored=False, saved=saved)
+        self._log("warm.prefix", started, None, restored=False, saved=saved, **self._windows_seen())
+
+    _load_traced = False
+
+    def loaded(self, failed: str | None) -> None:
+        """ARR7: the model's load in the trace, once a process (``warm.load``): the seconds from the server's launch to
+        its /health 200 or to the load's end (LlmServer.load_s, also the row's ms), each window of the load (its end in
+        seconds, pages touched, bytes read, whether the server worked in it) and, when it ended, what was raised
+        (``failed``)."""
+        if self._load_traced:
+            return
+        self._load_traced = True
+        load_s = getattr(self.server, "load_s", None)
+        self._log("warm.load", time.perf_counter() - (load_s or 0.0), None, load_s=load_s,
+                  windows=list(getattr(self.server, "load_windows", None) or []), **({"failed": failed} if failed else {}))
+
+    def _windows_seen(self) -> dict[str, Any]:
+        """ARR6: the prefix read's windows with no progress (LlmServer.prefix_windows) and how many were taken as the
+        server working, for the trace; nothing when there were none."""
+        windows = list(getattr(self.server, "prefix_windows", None) or [])
+        return {"worked": getattr(self.server, "prefix_worked", 0), "windows": windows} if windows else {}
 
     def _read_call_format(self) -> None:
         """MOD3 (MOD2, mind.py:3236: «<tool_call>» had to be one token, and only Qwen's vocabularies have it, so no other
@@ -5333,13 +5514,29 @@ class Mind:
             if left:
                 self._fold_guide(closing=dropped)
             self._guide_mark = None
-        elif self._guide is not None and not unsure:
+        elif self._guide is not None:
             # RUT14: what is no closed form of the step is read by the model (typed, apart from the conversation);
             # unreadable, the reader decides as before. RUT14B: with something ringing, the reader decides as in the
             # 1.5.2 (the guide stays and ring_answer answers what rings): read as «other», the guide was left after
             # BAXY's question and nothing answered the ring.
-            taken = None if ringing else self._guide_read(self._guide, text)
-            if taken[4] if taken is not None else self._guide.leaves(text, self.routines, self._today()):
+            # RUTP1 (VOZ10): words the ear was unsure of are read too, but only to leave the guide or end it unsaved
+            # (_guide_read): they never fill the routine or save it. Words the reading says would fill it
+            # (GUIDE_ASKS_AGAIN), or any «sí» (RVRUT2 I1: no longer counted as an answer that adds nothing, at any step;
+            # GUIDE_YES_AGAIN when it fills nothing), or that
+            # came with something ringing, are asked again; any other reading is taken as in a sure turn (RUTP2, blind
+            # review B1). With no reading the guide's form decides whether they leave; words it keeps are asked again
+            # (Guide.answer with unsure), counted toward leaving at the second when, heard sure, they would answer
+            # nothing (RVRUT2 I3). Without it the guide asked «No te oí bien» to every turn after a doubtful word and
+            # swallowed the question and the order that followed.
+            taken = None if ringing else self._guide_read(self._guide, text, bool(unsure))
+            again = taken in (GUIDE_ASKS_AGAIN, GUIDE_YES_AGAIN)
+            asks_again = bool(unsure) and (bool(ringing) or again)
+            # blind review of RUTP3 D/E (B1, I1): the model's reading said these words fill the routine or are its
+            # «sí»: the guide's own form (Guide.answer's trial) never passes over it; which of the two, for its counts
+            # (blind review of RUTP3 G)
+            read_asks = ("yes" if taken == GUIDE_YES_AGAIN else "fills") if again else ""
+            taken = None if again else taken
+            if taken[4] if taken is not None else (not asks_again and self._guide.leaves(text, self.routines, self._today())):
                 self._log("turn.routine_guide", time.perf_counter(), None, step=self._guide.step, next=None, saved=False,
                           lang=self._guide.lang, left=True)
                 # DIAX13: «cancela» and another request in the same words (_asks_more): the request is this turn.
@@ -5466,7 +5663,7 @@ class Mind:
             if answer is not None:
                 return self._ring_answered(request_id, self._turn, answer, ringing or [])
             if guide is not None:
-                return self._guide_answered(request_id, self._turn, guide, text, bool(unsure), taken)
+                return self._guide_answered(request_id, self._turn, guide, text, bool(unsure), taken, read_asks)
             if ordered is not None:
                 return self._routine_ordered(request_id, self._turn, ordered)
             # RUT1 (RUTINAS.md §5 b, the person's own shortcut): with nothing of BAXY waiting for these words and nothing
@@ -5954,11 +6151,20 @@ class Mind:
                   unsaid=None if turn.get("private") else unsaid)
         return call
 
-    def _guide_read(self, guide: routine_guide.Guide, text: str) -> tuple[Any, ...] | None:
+    def _guide_read(self, guide: routine_guide.Guide, text: str, unsure: bool = False) -> tuple[Any, ...] | str | None:
         """RUT14: the person's words to a question of the guide that makes a routine, when they are no closed form of
         its step (Guide.closed), as the model reads them: (the guide after them, what BAXY says, the create to propose,
         whether it ended, whether they leave it). The yes to «¿La guardo?» is SIS3's closed question's, on that
-        exchange alone (_answer_read). None: the reader decides (a closed form, or the model could not be read)."""
+        exchange alone (_answer_read). None: the reader decides (a closed form, or the model could not be read).
+        RUTP1: ``unsure``, the ear doubted a word of them: they never fill the routine or save it (take gets no yes).
+        A reading that ends the guide with nothing saved («no» to «¿La guardo?», «cancela») or leaves it (another
+        request) is taken. One that would fill the routine is GUIDE_ASKS_AGAIN, and a «sí» that fills nothing
+        GUIDE_YES_AGAIN: the guide asks again («No te oí bien»). A «sí» is the model's reading «yes» at any step, or at «¿La guardo?» an answer carrying
+        nothing (Read.bare) that SIS3's closed question, asked as in a sure turn only to tell, calls «yes» (RVRUT2 I1).
+        RUTP2 (blind review B1): any other, an answer that changes nothing (a «no» outside «¿La guardo?» too, RVRUT2
+        I2), is taken as in a sure turn (asked again once with what there is, then RUT14B's «No la guardé.» at «¿La
+        guardo?» or the model's turn elsewhere); judged by Guide.leaves's form only when heard with doubt, the model's
+        reading was passed over for the words' form."""
         if guide.closed(text, self.routines):
             return None
         asked = guide.question()
@@ -5966,9 +6172,33 @@ class Mind:
         if read is None:
             return None
         after = dataclasses.replace(guide)
+        heard: list[str] = []
+
+        def told() -> str:
+            # RVRUT2 I1 a: heard with doubt, SIS3's closed question on an answer that carries nothing (Read.bare) is
+            # asked where a sure turn asks it, only to tell whether it was the «sí»; it never saves (no "yes" to take)
+            heard.append(self._answer_read(asked, text, "baxy.routines", False, time.perf_counter()))
+            return "unsure"
+
         said, arguments, ended, left = after.take(
             read, self.routines, self._today(),
-            lambda: self._answer_read(asked, text, "baxy.routines", False, time.perf_counter()))
+            (told if read.does == "answer" else None) if unsure
+            else lambda: self._answer_read(asked, text, "baxy.routines", False, time.perf_counter()))
+        if unsure and (read.does == "yes" or heard == ["yes"]):
+            # a «sí» from doubtful words, the model's reading or the closed question's, never saves and is asked again,
+            # looked at before take's «left» (RVRUT2 I1 b: the second answer in a row outside «¿La guardo?» left the
+            # guide with it) and before the count of answers that add nothing (RUT14B; RVRUT1 I1; RVRUT2 I1 a: «pues
+            # dale, como quieras», read as an answer carrying nothing, ended the guide «No la guardé.»)
+            return GUIDE_ASKS_AGAIN if after._state() != guide._state() else GUIDE_YES_AGAIN
+        if unsure and not left:
+            # An answer that carries nothing (Read.bare) and the closed question does not call a «sí» is not asked
+            # again for ever: orders read so were the ones swallowed in VOZ10; as in a sure turn it is asked once and
+            # the second ends it unsaved. A «no» is an answer too: at «¿La guardo?» take ends the guide with it, and
+            # elsewhere it is counted as in a sure turn (RVRUT2 I2: asked again, it kept the guide asking «No te oí bien»
+            # while the ear doubted). A «cancel» always ends the guide (take).
+            about = after._state() != guide._state()
+            if about and not (ended and arguments is None):
+                return GUIDE_ASKS_AGAIN
         more = read.does == "cancel" and ended and arguments is None and not left and self._asks_more(text)
         if more:
             said, left = "", True
@@ -6140,16 +6370,18 @@ class Mind:
         return self._routine_call(request_id, turn, {"action": act, "name": names[0]}, ("all", lang, act), started)
 
     def _guide_answered(self, request_id: Any, turn: dict[str, Any], guide: routine_guide.Guide, text: str,
-                        unsure: bool, taken: tuple[Any, ...] | None = None) -> dict[str, Any]:
+                        unsure: bool, taken: tuple[Any, ...] | None = None, read: str = "") -> dict[str, Any]:
         """RUT7: the person's words as the answer to the guide's question: its next question, said as it is, or (the
         last «sí») the baxy.routines create of what they answered. Nothing else is done with these words.
-        RUT14: ``taken``, when the model read them (_guide_read): the guide after them and what it says."""
+        RUT14: ``taken``, when the model read them (_guide_read): the guide after them and what it says.
+        RUTP3: ``read``, heard with doubt, what the model's reading that is asked again said: «fills» the routine or
+        «yes» (Guide.answer)."""
         started = time.perf_counter()
         was = guide.step
         if taken is not None:
             guide, said, arguments, ended = taken[:4]
         else:
-            said, arguments, ended = guide.answer(text, self.routines, unsure, self._today())
+            said, arguments, ended = guide.answer(text, self.routines, unsure, self._today(), read)
         # RUT9 (REV9 H4): an answer that answered nothing does not put the silence off.
         self._guide = None if ended else guide
         if ended:
@@ -8540,11 +8772,13 @@ class Mind:
         return False
 
     def _candidates(self, chosen: str, doubt: dict[str, Any], body: dict[str, Any]) -> dict[str, str]:
-        """The model's own candidates as the decision model's options (as in its training, build_kev_data.py): the tool it
+        """The model's own candidates as the decision model's options (as in its training, build_kev_data.py, outside
+        the repository): the tool it
         chose, the tools it nearly wrote at its weakest name token (the rest of each name written greedily on the same
         slot), asking, and answering in words."""
         described = {t["function"]["name"]: short(t["function"]["description"]) for t in self.tools}
-        # B-MED-3 (2026-10-22): the rule of its training (qwen_signals.py, rollouts): the chosen tool and the next three
+        # B-MED-3 (2026-10-22): the rule of its training (qwen_signals.py, outside the repository, rollouts): the chosen
+        # tool and the next three
         # tokens of the weakest one, each of p ≥ 0.01 (served, the chosen token took a place and a rival needed 0.02).
         names = [chosen]
         self._unread = []  # w8, P4: the rivals left out because their names could not be read, for the trace
@@ -8756,6 +8990,11 @@ class Mind:
                 turn["file_told"] = True
                 return self._held_back(request_id, turn, call, reply, stage, started, unsaid, FILE_UNSAID_REFUSED,
                                        "said_file_name")
+            unsaid = self._unsaid_destination(turn, name, call)
+            if unsaid:
+                turn["destination_told"] = True
+                return self._held_back(request_id, turn, call, reply, stage, started, unsaid,
+                                       DESTINATION_UNSAID_REFUSED, "said_destination")
             if self._ring_not_asked(turn, name, call):
                 return self._held_back(request_id, turn, call, reply, stage, started, RING_NOT_ASKED,
                                        RING_NOT_ASKED_REFUSED, "ring_not_asked")
@@ -8767,12 +9006,25 @@ class Mind:
             unsaid = self._unsaid_app(turn, name, call)
             # CONS1 (VIVO33 caso 31, E 1 de 2; banco: «abre administrator» opened «Windows PowerShell» after the guard had held
             # «Command Prompt»): an app_open the guard has already held once in this turn, and whose name nobody said either,
-            # is no longer held back to the model but goes on marked «unnamed»: the App holds it for the person's «sí».
+            # is no longer held back to the model but goes on. CONF1 (orden del propietario 30-11: abrir va directo en
+            # Normal, 00_IDENTIDAD): it goes unmarked, and the App opens it; a wrong application opened is the model's.
             app_unnamed = bool(unsaid) and bool(turn.get("app_told")) and name not in CLOSE_OPS
             if unsaid and not app_unnamed:
                 turn["app_told"] = True
                 return self._held_back(request_id, turn, call, reply, stage, started, unsaid,
                                        APP_UNCLOSED_REFUSED if name in CLOSE_OPS else APP_UNSAID_REFUSED, "said_app")
+            bypass = name in ("baxy.settings.set", "baxy_settings_set") and _bypass()
+            unsaid = self._unsaid_setting(turn, name, call, bypass)
+            # LEYSET1B (banco: held and given back, a setting asked for by what it is was not called again and the 4B
+            # said «cuando cierres BAXY, seguiré en la bandeja» unchanged): in Normal mode it does not go back to the
+            # model but on, marked «unnamed», and the App holds it for the person's «sí» with the row and the value on
+            # its card (NativeTurnLoop.HeldForTheYes, cause setting_not_named). In Bypass there is no «sí»: held once
+            # and given back as data, as before, with SET159's names (SETTING_NAMES_BYPASS).
+            setting_unnamed = bool(unsaid) and not bypass
+            if unsaid and not setting_unnamed:
+                turn.setdefault("setting_told", []).append(str(call["arguments"].get("setting") or "").strip())
+                return self._held_back(request_id, turn, call, reply, stage, started, unsaid, SETTING_UNSAID_REFUSED,
+                                       "said_setting")
             window_id = self._close_that_window(turn, name, call)
             if window_id:
                 call = {**call, "arguments": {"windowId": window_id}}
@@ -8796,7 +9048,7 @@ class Mind:
                                        "said_store")
             untitled, untitled_refused = self._title_unsaid(turn, name, call)
             # APPB14: once in a turn back to the model; made again in that turn (the same or another title not theirs),
-            # it goes on marked for the App to hold for their «sí» (NativeTurnLoop.TitleNotSaidCause), as CONS1 does.
+            # it goes on (CONF1: unmarked; it was held by the App for their «sí»), as CONS1 does.
             title_unsaid = bool(untitled) and bool(turn.get("title_told"))
             if untitled and not title_unsaid:
                 turn["title_told"] = True
@@ -8878,20 +9130,18 @@ class Mind:
             result.update(kind="action", operation=name, arguments=arguments)
             if turn.get("their_yes") == name:
                 result["theirYes"] = True  # SIS3: the person's yes, read by _their_answer, goes with this step
-            if app_unnamed or self._close_unnamed(turn, name, call):
-                # The App holds it for the person's «sí» (NativeTurnLoop.HeldForTheYes, cause app_not_named).
+            # CONF1 (revisión de privacidad a ciegas de CONF1): an app_open nobody named that carries a value to put in
+            # a place (placeValue: a store's or a player's search, which goes out to its server) is still marked for the
+            # App to hold, as before; one without it opens.
+            if self._close_unnamed(turn, name, call) or (app_unnamed and str(call["arguments"].get("placeValue") or "").strip()):
+                # CONS6: the App holds it for the person's «sí» (NativeTurnLoop.HeldForTheYes, cause app_not_named).
                 result["unnamed"] = True
-            said_name = turn.get("name_not_said")
-            if said_name and said_name[0] is call:
-                # APPB12: an installed application whose name lacks a word of the one the person said; the App holds it
-                # for their «sí» with both names on its card (NativeTurnLoop.HeldForTheYes, cause app_name_not_said).
+            if setting_unnamed:
+                # LEYSET1B: the App holds it for the person's «sí» (NativeTurnLoop.HeldForTheYes, cause setting_not_named).
                 result["unnamed"] = True
-                result["saidName"] = said_name[1]
-            if title_unsaid:
-                # APPB14: a new document whose title (or title and text) is not the person's, made again after it went
-                # back once: the App holds it for their «sí», its title on the card (NativeTurnLoop.TitleNotSaidCause).
-                result["unnamed"] = True
-                result["unsaidTitle"] = str(call["arguments"].get("title") or "").strip()
+            # APPB14: a new document whose title (or title and text) is not the person's, made again after it went back
+            # once, went marked for the App to hold for their «sí»; CONF1 (orden del propietario 30-11: crear en lo
+            # propio va directo, 00_IDENTIDAD): it goes on unmarked, and the App creates it.
             if sent:
                 # PRIV4 (RVS41 A1): the App holds it for the person's «Sí» (NativeTurnLoop.HeldForTheYes, cause
                 # memory_name), as any call it holds: the card or confirm_pending, typed, and the rules a spoken answer
@@ -9132,6 +9382,36 @@ class Mind:
             return ""
         return file_unsaid_not_run(said, written)
 
+    def _unsaid_destination(self, turn: dict[str, Any], name: str, call: dict[str, Any]) -> str:
+        """Aid «said_destination» (FILEN159): the result that holds a move whose destination gives the file a name, not
+        its own, that neither the person's words of the conversation nor BAXY's own they heard say (says_file_name);
+        empty, it runs. A copy, and a destination with no file name, run. Said once in a turn."""
+        if name not in ("filesystem.sandbox.move.named", "filesystem_sandbox_move_named") or turn.get("beat") \
+                or turn.get("destination_told") or not _aid_on("said_destination"):
+            return ""
+        arguments = call["arguments"]
+        if arguments.get("copy") is True:
+            return ""
+        destination = str(arguments.get("destinationRelativePath") or "")
+        leaf = re.split(r"[\\/]", destination)[-1].strip()
+        source = str(arguments.get("sourceFileName") or "")
+        words = str(turn.get("said") or turn.get("text") or "")
+        if not leaf or not words.strip() or _fold(leaf) == _fold(re.split(r"[\\/]", source)[-1].strip()):
+            return ""
+        if not _NAME_ROOT.search(leaf):
+            # RVP17A D1: the core takes a folder alone as the destination and the file keeps its own name
+            # (WindowsSandboxNamedFileAdapter.InFolder); a last part with no extension is not a file name, as for
+            # «said_file_name», and what it did is the core's to say.
+            return ""
+        heard = max((at for at, m in enumerate(turn["conv"]) if m.get("role") == "user"
+                     and not str(m.get("content") or "").startswith("[")), default=len(turn["conv"]))
+        shown = " ".join([str(m.get("content") or "") for at, m in enumerate(turn["conv"])
+                          if (m.get("role") == "user" or (m.get("role") == "assistant" and at < heard))
+                          and not str(m.get("content") or "").startswith("[")] + [words])
+        if says_file_name(leaf, shown):
+            return ""
+        return destination_unsaid_not_run(source, destination, leaf, words)
+
     def _unsaid_place(self, turn: dict[str, Any], name: str, call: dict[str, Any]) -> str:
         """Aid «said_place» (CLI1): the result that holds a weather call whose location neither the person's words of
         the conversation nor any of its results show, not even alike in spelling; empty, it runs. Said once in a
@@ -9152,6 +9432,29 @@ class Mind:
         if any(_alike(word, other) for word in _words(place).split() if len(word) >= 3 for other in seen):
             return ""
         return place_unsaid_not_run(call["wire"], location)
+
+    def _unsaid_setting(self, turn: dict[str, Any], name: str, call: dict[str, Any], bypass: bool = False) -> str:
+        """Aid «said_setting» (SET159): the result that holds a baxy_settings_set whose setting none of its names (nor,
+        for a language, a tool profile or a span of silence, a name of its value) shows in the person's words of the
+        conversation or in BAXY's own they heard, not even alike in spelling; empty, it runs. A result's words do not
+        count (a read of BAXY's state lists every setting). Said once per setting in a turn: the same setting called
+        again runs as written."""
+        if name not in ("baxy.settings.set", "baxy_settings_set") or turn.get("beat") or not _aid_on("said_setting"):
+            return ""
+        setting = str(call["arguments"].get("setting") or "").strip()
+        value = str(call["arguments"].get("value") or "").strip()
+        names = setting_names(setting, value, bypass)
+        words = str(turn.get("said") or turn.get("text") or "")
+        if not names or not words.strip() or setting in (turn.get("setting_told") or []):
+            return ""
+        heard = max((at for at, m in enumerate(turn["conv"]) if m.get("role") == "user"
+                     and not str(m.get("content") or "").startswith("[")), default=len(turn["conv"]))
+        shown = " ".join([str(m.get("content") or "") for at, m in enumerate(turn["conv"])
+                          if (m.get("role") == "user" or (m.get("role") == "assistant" and at < heard))
+                          and not str(m.get("content") or "").startswith("[")] + [words])
+        if says_a_setting(names, shown):
+            return ""
+        return setting_unsaid_not_run(call["wire"], setting, value, words, bypass)
 
     def _unsaid_app(self, turn: dict[str, Any], name: str, call: dict[str, Any]) -> str:
         """Aid «said_app» (INT36A; app_close INT36F): the result that holds an app_open or app_close whose appId is a
@@ -9217,8 +9520,10 @@ class Mind:
         if not listed and (_alias_said(app, _words(shown), seen)
                            or any(says_a_word_of(other, shown) for other in standing)):
             return ""
+        # FIX19C: with a placeValue, made again it is marked «unnamed» (decide) and the App holds it, but not in Bypass.
+        asks = name not in CLOSE_OPS and bool(str(call["arguments"].get("placeValue") or "").strip()) and not _bypass()
         if not listed:
-            return app_unsaid_not_run(call["wire"], app, words)
+            return app_unsaid_not_run(call["wire"], app, words, asks)
         # INT36F (b2p-41 on the first wording: «el bloc de notas» → app_close Notepad held, and the model, told so, left
         # it open 11 of 20, «no lo cerré porque no encontré la aplicación exacta»): closing, a name the person said for
         # the same application (app_aliases.v1.json) is that application said.
@@ -9226,7 +9531,9 @@ class Mind:
             return ""
         if name in CLOSE_OPS and self._same_app(turn, app, words):
             return ""
-        return (app_unclosed_not_run if name in CLOSE_OPS else app_unsaid_not_run)(call["wire"], app, words)
+        if name in CLOSE_OPS:
+            return app_unclosed_not_run(call["wire"], app, words)
+        return app_unsaid_not_run(call["wire"], app, words, asks)
 
     @staticmethod
     def _spoken(text: Any) -> str:
@@ -9369,8 +9676,8 @@ class Mind:
         title: held when a word of it of three letters or more (or with a digit) is not alike any word of theirs in the
         conversation nor of BAXY's words just before their last ones (the form a reminder's text is held to, every word
         theirs). With text, held when neither its title nor its text holds one of those words (says_a_word_of, as a
-        label). Words in another alphabet are not judged. Said once in a turn: the same after that goes on marked for
-        the App to hold for their «sí», the title on its card (Mind.decide: «unnamed», «unsaidTitle»)."""
+        label). Words in another alphabet are not judged. Said once in a turn: the same after that goes on (CONF1, orden
+        del propietario 30-11: unmarked; the App held it for their «sí» before)."""
         if name not in DOCUMENT_OPS or turn.get("beat") or not _aid_on("said_title"):
             return "", ""
         arguments = call["arguments"]
@@ -9506,9 +9813,8 @@ class Mind:
         (app_aliases.v1.json) and the gate (APP9, reaching past a small word) shows that part with something glued to it,
         the model writes apart the name said (APP_NAME_*), as for «Paint 3D». When that name has a word of content the
         installed one has not and the person said it, the call is not the one they named: another installed application
-        named that way goes back as data, to be called by its name; with none, the call goes on marked for the App to
-        hold for their «sí», with the name they said on its card (Mind.decide: «unnamed», «saidName»: only words of
-        theirs). A word of content is a form: four letters or more, a digit, or three letters that are a word of an
+        named that way goes back as data, to be called by its name; with none, the call goes on (CONF1, orden del
+        propietario 30-11: abrir va directo en Normal; it was marked for the App to hold for their «sí»). A word of content is a form: four letters or more, a digit, or three letters that are a word of an
         installed name written there in capitals («VLC», APPB12C) or that the person wrote in capitals («PDF»); «de»,
         «la», «del» or «app» are not, though «Editor del Registro» or «Xbox app» is installed (a limit: three lowercase
         letters of no installed name, «grabadora de voz», «lector de pdf», are not either). A name of which nothing was
@@ -9567,7 +9873,6 @@ class Mind:
         if listed_as:  # every time: the card would say that no installed application has that name
             turn["app_whole_told"] = True
             return app_longer_not_run(call["wire"], app, said, extra, listed_as), APP_LONGER_REFUSED
-        turn["name_not_said"] = (call, said)
         return "", ""
 
     def _listed_as(self, app: str) -> list[str]:

@@ -7,6 +7,9 @@ namespace Baxy.App;
 /// </summary>
 internal sealed class PresenceHost : IDisposable
 {
+    // MSGV2: how many characters of a message's words a Windows notification says (Windows shows a few lines of it).
+    private const int ToastSentShown = 60;
+
     private readonly WindowsAutostartRegistration _autostart;
     private PresenceTrayIcon? _tray;
     private Heartbeat? _heartbeat;
@@ -61,6 +64,13 @@ internal sealed class PresenceHost : IDisposable
         _viewModel.ProposalNotificationRequested += (question, why, asked) =>
         {
             // The toast answers the proposal it shows, never one asked after it (2026-10-22, review of the App).
+            // MSGV2: one that sends words to someone says to whom and as many of them as fit, and when they are cut that
+            // they are whole in BAXY's window (FieldStepProjection.Short).
+            if (FieldStepProjection.Outgoing(asked.Operation, asked.Arguments, UiLanguage.IsEnglish, ToastSentShown) is { } sent)
+            {
+                why = why + "\n" + sent;
+            }
+
             if (_toast?.Show(question, why, approve => window.Dispatcher.InvokeAsync(() => answering.AnswerConfirmationAsync(
                     approve, System.Diagnostics.Stopwatch.GetTimestamp(), CancellationToken.None, asked))) != true)
             {

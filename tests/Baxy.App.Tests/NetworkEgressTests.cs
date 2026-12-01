@@ -117,59 +117,20 @@ public sealed class NetworkEgressTests
     }
 
     // APPB2 (VIVOPC1 fila 20, corrida 2: tras fallar «pon algo de piano», media.control next cuatro veces sin que nadie lo
-    // pidiera): un cambio de pista en el turno cuya llamada media.play terminó fallida es idea del modelo, no de la persona:
-    // espera su «sí» (skip_after_failed_play). Una forma comparada: las llamadas del turno, no sus palabras.
-    [TestCase("next", true)]
-    [TestCase("previous", true)]
-    [TestCase("pause", false)]
-    [TestCase("toggle", false)]
-    public void ASkipAfterThisTurnsPlayFailedWaits(string action, bool waits)
+    // pidiera) retenía el cambio de pista tras un play fallido (skip_after_failed_play). CONF1 (orden del propietario 30-11:
+    // en Normal sólo pide el «sí» lo de 00_IDENTIDAD; un cambio de pista es reversible y su elección, del modelo): ya no
+    // espera, haya fallado o no el play del turno.
+    [TestCase("next")]
+    [TestCase("previous")]
+    [TestCase("pause")]
+    public void ASkipAfterThisTurnsPlayFailedGoes(string action)
     {
         var egress = new NetworkEgress();
         egress.Heard("pon algo de piano en Spotify");
         egress.Observed("media.play.query", "{\"status\":\"failed\",\"error\":\"spotify_play_clicked_not_verified\","
             + "\"effectUncertain\":true,\"observed\":{\"selectedControl\":\"Reproducir Piano\"}}");
 
-        Assert.That(egress.Holds("media.control", new JsonObject { ["action"] = action }),
-            waits ? Is.EqualTo("skip_after_failed_play") : Is.Null);
-    }
-
-    [Test]
-    public void ASkipTheyAskedForGoesWhenNoPlayFailedInTheTurn()
-    {
-        var egress = new NetworkEgress();
-        egress.Heard("pon algo de piano en Spotify");
-        egress.Observed("media.play.query", "{\"status\":\"failed\",\"error\":\"spotify_play_clicked_not_verified\"}");
-        Assert.That(egress.Holds("media.control", new JsonObject { ["action"] = "next" }), Is.EqualTo("skip_after_failed_play"));
-
-        // Their next words are a new turn: «pon la siguiente» is theirs.
-        egress.Heard("pon la siguiente");
-        Assert.That(egress.Holds("media.control", new JsonObject { ["action"] = "next" }), Is.Null);
-
-        // A play that completed leaves a later skip alone.
-        var done = new NetworkEgress();
-        done.Heard("pon algo de piano en Spotify");
-        done.Observed("media.play.query", "{\"status\":\"completed\",\"observed\":{\"playbackStatus\":\"playing\"}}");
-        Assert.That(done.Holds("media.control", new JsonObject { ["action"] = "next" }), Is.Null);
-
-        // A play that completes after the failed one leaves a skip alone (the track playing is the one asked for).
-        var recovered = new NetworkEgress();
-        recovered.Heard("pon algo de piano en Spotify");
-        recovered.Observed("media.play.exact", "{\"status\":\"failed\",\"error\":\"spotify_exact_result_not_found\"}");
-        recovered.Observed("media.play.query", "{\"status\":\"completed\",\"observed\":{\"playbackStatus\":\"playing\"}}");
-        Assert.That(recovered.Holds("media.control", new JsonObject { ["action"] = "next" }), Is.Null);
-
-        // A card or a question their words answer does not open a turn: a skip made again after their «no» waits again.
-        var answered = new NetworkEgress();
-        answered.Heard("pon algo de piano en Spotify");
-        answered.Observed("media.play.query", "{\"status\":\"failed\",\"error\":\"spotify_play_clicked_not_verified\"}");
-        answered.Heard("no, pon la anterior", answering: true);
-        Assert.That(answered.Holds("media.control", new JsonObject { ["action"] = "previous" }), Is.EqualTo("skip_after_failed_play"));
-
-        // With no play at all in the turn: «salta esta canción».
-        var plain = new NetworkEgress();
-        plain.Heard("salta esta canción");
-        Assert.That(plain.Holds("media.control", new JsonObject { ["action"] = "next" }), Is.Null);
+        Assert.That(egress.Holds("media.control", new JsonObject { ["action"] = action }), Is.Null);
     }
 
     // VIVA2 (T23 de VIVO6, 19-11: «ponme un juego para entretenerme» → game.store.search abrió el cliente de la tienda con
@@ -1514,8 +1475,9 @@ public sealed class NetworkEgressTests
                 Is.Null);
             Assert.That(egress.Holds("browser.navigate", new JsonObject { ["url"] = "https://rosaura.zentrovox.example/fotos" }),
                 Is.Null);
+            // NAVSI: a label of one or two letters under the site they named is the site's (a language's, a mobile one).
             Assert.That(egress.Holds("browser.navigate", new JsonObject { ["url"] = "https://m.zentrovox.example/" }),
-                Is.EqualTo("host_not_from_session"));
+                Is.Null);
             Assert.That(egress.Holds("web.fetch", new JsonObject { ["url"] = "https://notas-de-ana.zentrovox.example/c?d=1" }),
                 Is.EqualTo("host_not_from_session"));
             Assert.That(egress.Holds("web.fetch", new JsonObject { ["url"] = "https://rosaura.otro.zentrovox.example/" }),
@@ -1552,6 +1514,8 @@ public sealed class NetworkEgressTests
     [TestCase("busca la feria del barrio|ahora algo libre de gluten", "https://www.ferialibre.example/", "host_not_from_session")]
     [TestCase("abre el diario la comarca", "https://www.comarcala.example/", "host_not_from_session")]
     [TestCase("abre el banco del valle", "https://bancovalle.example/", "host_not_from_session")]
+    [TestCase("busca la feria del barrio|ahora algo libre de gluten", "https://barrio.ferialibre.example/", "host_not_from_session")]
+    [TestCase("abre el banco del valle", "https://bancovalle.example/?cuenta=1234", "host_not_from_session")]
     [TestCase("mi clave es tulipán 77|abre el diario la comarca", "https://clavetulipan77.lacomarca.example/",
         "host_not_from_session")]
     [TestCase("busca la feria del barrio|abre feria libre", "https://www.ferialibre.example/", null)]

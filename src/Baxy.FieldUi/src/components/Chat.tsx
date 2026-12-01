@@ -20,6 +20,7 @@ const ST: Record<StepStatus, { ic: string | null; label: Words }> = {
   fail: { ic: '✕', label: { es: 'falló', en: 'failed' } },
   skip: { ic: '–', label: { es: 'no se ejecutó', en: 'did not run' } },
   maybe: { ic: '?', label: { es: 'puede haber corrido', en: 'may have run' } },
+  doubt: { ic: '?', label: { es: 'dudoso', en: 'doubtful' } },
 };
 
 /* «Cómo lo comprobé» (V5 §5): one row per step with what the provider observed, or why it failed or did not run. An
@@ -48,7 +49,7 @@ function HowChecked({ steps, net, open: always }: { steps: Step[]; net: string |
         <ol className="bx-how-l">
           {steps.map((s) => {
             const st = ST[s.status] ?? ST.run;
-            const said = s.status === 'fail' || s.status === 'skip' || s.status === 'maybe' ? s.reason : s.obs && withoutSource(s.obs);
+            const said = s.status === 'fail' || s.status === 'skip' || s.status === 'maybe' || s.status === 'doubt' ? s.reason : s.obs && withoutSource(s.obs);
             const note = said && said.trim().toLowerCase() !== t.w(st.label).toLowerCase() ? said : null;
             return (
               <li key={s.id} className={'bx-how-s st-' + s.status}>
@@ -87,7 +88,7 @@ function Card({ c, onYes, onNo }: { c: Confirmation; onYes: () => void; onNo: ()
   const pend = status === 'pending';
   // OVL1: the Sí authorizes an effect: it is off, and looks it, until it has been drawn in its place for its wait
   const yesButton = useRef<HTMLButtonElement>(null);
-  const yes = useApproval(c.id, [c.kind, c.title, c.target, c.risk, c.context, c.effectStarted].join('\n'), pend, yesButton);
+  const yes = useApproval(c.id, [c.kind, c.title, c.target, c.subject, c.text, c.risk, c.context, c.effectStarted].join('\n'), pend, yesButton);
   // nothing was done by this card unless an earlier attempt of the same call may already have run (then it only did
   // not run again)
   const none = c.effectStarted ? t('no se repitió', 'not run again') : t('no se hizo nada', 'nothing was done');
@@ -101,6 +102,9 @@ function Card({ c, onYes, onNo }: { c: Confirmation; onYes: () => void; onNo: ()
       </div>
       <div className="ti">{c.title}</div>
       {c.target ? <div className="tg">{c.target}</div> : null}
+      {/* MSGV2: what a message sends, whole and with its lines, before its Sí (invariant 4: the exact invocation) */}
+      {c.subject ? <div className="sj">{c.subject}</div> : null}
+      {c.text ? <div className="tx">{c.text}</div> : null}
       {pend ? (
         <div className="ft">
           <span className="exp">{t('vence en', 'expires in')} {mmss(left)}</span>
@@ -150,7 +154,7 @@ function RingCard({ r, onRing }: { r: Ring; onRing: (id: string, action: 'stop' 
       <div className="ti">{r.title ?? r.words}</div>
       {live ? (
         <div className="ft">
-          <span className="exp">{t('sonando · di «BAXY, para» o «cinco minutos más»', 'ringing · say “BAXY, stop” or “five more minutes”')}</span>
+          <span className="exp">{t('sonando · di «BAXY, para» cuando no hable, o pulsa un botón', 'ringing · say “BAXY, stop” when it isn’t speaking, or press a button')}</span>
           <div className="btns">
             <button className="bx-btn" onClick={() => onRing(r.id, 'snooze')}>{alarm ? t('Posponer 10 min', 'Snooze 10 min') : t('Recordar en 10 min', 'Remind in 10 min')}</button>
             <button className="bx-btn yes" onClick={() => onRing(r.id, 'stop')}>{alarm ? t('Parar', 'Stop') : t('Listo', 'Done')}</button>

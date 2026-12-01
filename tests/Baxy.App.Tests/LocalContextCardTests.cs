@@ -129,6 +129,27 @@ public sealed class LocalContextCardTests
         Assert.That(LocalContext.CardFound.From(new JsonObject { ["freeMb"] = 3400 }), Is.Null);
     }
 
+    // FIXW12 (RVW12 I-2): a load still working at its ceiling on a card short of memory has a cause of its own
+    // (llm_server.startup_failure, «carga_lenta»): the App takes it with what the card found, and so tries it once and
+    // says the card's text (RetryMindOrGiveUp), instead of a «tiempo» («dejó de avanzar») that was false of it.
+    [Test]
+    public void ALoadStillWorkingAtItsCeilingOnACardShortKeepsItsCauseAndTheCard()
+    {
+        var reply = new JsonObject
+        {
+            ["type"] = "error",
+            ["startup"] = new JsonObject
+            {
+                ["cause"] = "carga_lenta",
+                ["cardShort"] = new JsonObject { ["freeMb"] = 2900, ["needMb"] = 3880, ["context"] = 77824 },
+            },
+        };
+        MindStartupFailure? failure = MindStartupFailure.FromReply(reply);
+        Assert.That(failure, Is.Not.Null, "the App dropped the cause, and the card with it");
+        Assert.That(failure!.Cause, Is.EqualTo(MindStartupFailure.LoadStillWorking));
+        Assert.That(failure.CardShort, Is.EqualTo(new LocalContext.CardFound(2900, 3880, 77824, null)));
+    }
+
     [Test]
     public void VRAM5_AContextThePersonGaveOffersNoProfileButTheCellsThatFit()
     {

@@ -32,7 +32,7 @@ class TemplateServer(FakeServer):
     def restore_prefix(self, key: str) -> None:
         return None
 
-    def read_prefix(self, body: dict, on_progress=None) -> dict:
+    def read_prefix(self, body: dict, on_progress=None, on_working=None) -> dict:
         return {"usage": {"prompt_tokens": 100}}
 
     def save_prefix(self, key: str, facts: dict) -> bool:

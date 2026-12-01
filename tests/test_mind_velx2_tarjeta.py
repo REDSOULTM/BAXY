@@ -61,7 +61,7 @@ def _in_ram(command: list[str]) -> bool:
 
 
 def _cells(command: list[str]) -> int:
-    return int(command[command.index("-c") + 1])
+    return int(command[command.index("--kv-unified-per-slot" if "--kv-unified-per-slot" in command else "-c") + 1])
 
 
 def test_on_the_gtx_1650_the_factory_model_writes_with_its_output_on_the_card(tmp_path: Path, monkeypatch) -> None:
@@ -72,8 +72,31 @@ def test_on_the_gtx_1650_the_factory_model_writes_with_its_output_on_the_card(tm
     server, command = _started(monkeypatch, tmp_path, GTX_1650_LISTED, GTX_1650_ROOM)
     assert _cells(command) == _cells(kept) == 32768 and _in_ram(kept) and not _in_ram(command)
     assert server.output_on_card and server.card_fit == before.card_fit and server.card_short is None
-    assert server._keyed_settings == before._settings
-    assert [a for a in kept if a not in ("-ot", OUTPUT)] == command
+    # ANSW2: the slot of the questions apart (llm_server.apart_mib, 62 MiB) fits beside them in the room (3,762 + 62 ≤
+    # 3,900), not in the listing's 3,292 alone: that start keeps one slot. Everything else is 1.5.5's.
+    assert server.apart and not before.apart
+    assert _one_slot(server._keyed_settings) == before._settings
+    assert [a for a in kept if a not in ("-ot", OUTPUT)] == _one_slot(command)
+
+
+def _one_slot(command: list[str]) -> list[str]:
+    """The command as with one slot: the pool's cells back to each slot's, no cap, -np 1, no -kvu (ANSW2)."""
+    out, skip = [], 0
+    for i, arg in enumerate(command):
+        if skip:
+            skip -= 1
+            continue
+        if arg == "-c" and "--kv-unified-per-slot" in command:
+            out += ["-c", command[command.index("--kv-unified-per-slot") + 1]]
+            skip = 1
+        elif arg == "--kv-unified-per-slot":
+            skip = 1
+        elif arg == "-np":
+            out += ["-np", "1"]
+            skip = 1
+        elif arg != "-kvu":
+            out.append(arg)
+    return out
 
 
 @pytest.mark.parametrize("room", [3500, 3600, 3761])

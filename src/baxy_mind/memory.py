@@ -186,3 +186,60 @@ def gpu_dedicated_mb(pid: int) -> int | None:
     values = _gpu_counter(r"\GPU Process Memory(*)\Dedicated Usage")
     held = [value for name, value in (values or {}).items() if name.startswith(f"pid_{pid}_")]
     return sum(held) // (1024 * 1024) if held else None
+
+
+class _ProcessMemoryCounters(ctypes.Structure):
+    _fields_ = [("cb", ctypes.c_ulong), ("PageFaultCount", ctypes.c_ulong), ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t), ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t), ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t), ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t)]
+
+
+def page_faults(handle: int) -> int | None:
+    """ARR6: the page faults of the process whose handle this is, so far (GetProcessMemoryInfo, PageFaultCount: «the
+    number of page faults», soft and hard; a DWORD, so it wraps at 2**32); None when unread. Every page a process touches
+    for the first time faults: what it reads from the disk into new memory, and the code it loads. An idle llama-server
+    faults none (0 in 30 s, the 8282's on the 1650, 2026-11-29)."""
+    global _memory_info
+    counters = _ProcessMemoryCounters()
+    counters.cb = ctypes.sizeof(_ProcessMemoryCounters)
+    try:
+        if _memory_info is None:
+            read = ctypes.WinDLL("kernel32").K32GetProcessMemoryInfo
+            read.argtypes = [ctypes.c_void_p, ctypes.POINTER(_ProcessMemoryCounters), ctypes.c_ulong]
+            read.restype = ctypes.c_int
+            _memory_info = read
+        return int(counters.PageFaultCount) if _memory_info(handle, ctypes.byref(counters), counters.cb) else None
+    except (AttributeError, OSError, ctypes.ArgumentError):
+        return None
+
+
+_memory_info = None  # K32GetProcessMemoryInfo, typed once on a kernel32 of its own (page_faults)
+
+
+class _IoCounters(ctypes.Structure):
+    _fields_ = [("ReadOperationCount", ctypes.c_ulonglong), ("WriteOperationCount", ctypes.c_ulonglong),
+                ("OtherOperationCount", ctypes.c_ulonglong), ("ReadTransferCount", ctypes.c_ulonglong),
+                ("WriteTransferCount", ctypes.c_ulonglong), ("OtherTransferCount", ctypes.c_ulonglong)]
+
+
+def read_bytes(handle: int) -> int | None:
+    """ARR7: the bytes the process whose handle this is has read so far (GetProcessIoCounters, ReadTransferCount: «the
+    number of bytes read», a 64-bit count that does not wrap); None when unread. A llama-server loads its model with
+    --load-mode none by reading it, so this grows while it loads (3.1 GB on the 1650, ARR6's p5l), from the disk or from
+    Windows' cache alike; another process's paging is not counted to it."""
+    global _io_counters
+    counters = _IoCounters()
+    try:
+        if _io_counters is None:
+            read = ctypes.WinDLL("kernel32").GetProcessIoCounters
+            read.argtypes = [ctypes.c_void_p, ctypes.POINTER(_IoCounters)]
+            read.restype = ctypes.c_int
+            _io_counters = read
+        return int(counters.ReadTransferCount) if _io_counters(handle, ctypes.byref(counters)) else None
+    except (AttributeError, OSError, ctypes.ArgumentError):
+        return None
+
+
+_io_counters = None  # GetProcessIoCounters, typed once on a kernel32 of its own (read_bytes)

@@ -1479,6 +1479,9 @@ internal sealed class WebBrowserAdapter : IExternalOperationAdapter, IDisposable
             writer.WriteString("requestedUrl", value.RequestedUrl);
             writer.WriteString("finalUrl", value.FinalUrl);
             writer.WriteString("targetId", value.TargetId);
+            // NAV159 (HELD7 F13: «I opened it in Edge» with a receipt that named no browser): the page went to the
+            // product's own browser, and the receipt says so, as Caso 19's video does.
+            writer.WriteString("browser", ProductBrowser);
             writer.WriteString("authority", authority);
             writer.WriteEndObject();
         });

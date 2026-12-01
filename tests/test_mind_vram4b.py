@@ -38,11 +38,16 @@ def _started(monkeypatch, tmp_path: pathlib.Path, free: int | None) -> tuple[llm
     return server, launched
 
 
+
+def _slot_cells(command: list[str]) -> str:
+    # ANSW2: with the slot of the questions apart, each slot's cells are --kv-unified-per-slot (-c is the pool).
+    return command[command.index("--kv-unified-per-slot" if "--kv-unified-per-slot" in command else "-c") + 1]
+
 def test_a_new_install_on_the_friends_card_starts_in_the_profile_that_fits(tmp_path: pathlib.Path, monkeypatch) -> None:
     monkeypatch.setenv("BAXY_RENEW_CTX_NEEDS", FACTORY)
     server, launched = _started(monkeypatch, tmp_path, 3400)
     command = launched[0]
-    assert command[command.index("-c") + 1] == "32768"
+    assert _slot_cells(command) == "32768"
     # what was free, what the factory's profile takes, and the need served: the App maps it back to its profile
     assert server.card_fit == {"freeMb": 3400, "needMb": llm_server.card_mib(61440) + llm_server.CARD_MARGIN_MIB,
                                "needs": ESENCIAL, "context": 32768}
@@ -53,7 +58,7 @@ def test_a_new_install_on_the_friends_card_starts_in_the_profile_that_fits(tmp_p
 def test_the_largest_profile_the_card_holds_whole_is_the_one_taken(tmp_path, monkeypatch, free, cells, served) -> None:
     monkeypatch.setenv("BAXY_RENEW_CTX_NEEDS", FACTORY)
     server, launched = _started(monkeypatch, tmp_path, free)
-    assert launched[0][launched[0].index("-c") + 1] == str(cells)
+    assert _slot_cells(launched[0]) == str(cells)
     assert server.card_fit is not None and server.card_fit["needs"] == served
 
 
@@ -92,7 +97,7 @@ def test_a_profile_that_fits_only_without_the_margin_still_starts_and_says_so(tm
     # Esencial's 32,768 cells take 3,064 MiB: with 3,100 free it fits, not with the margin. It starts, as VRAM4 left it.
     monkeypatch.setenv("BAXY_RENEW_CTX_NEEDS", FACTORY)
     server, launched = _started(monkeypatch, tmp_path, 3100)
-    assert launched[0][launched[0].index("-c") + 1] == "32768" and not server.card_refused
+    assert _slot_cells(launched[0]) == "32768" and not server.card_refused
     assert server.card_fit is not None and server.card_fit["needs"] == ESENCIAL
     assert server.card_short is not None and server.card_short["context"] == 32768
 

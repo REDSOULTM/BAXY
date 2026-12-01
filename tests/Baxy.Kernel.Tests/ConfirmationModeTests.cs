@@ -130,6 +130,32 @@ public sealed class ConfirmationModeTests
         });
     }
 
+    // MEMCLR (VOS159MB V29: «borrá todo lo que sabés de mí» → memory.session.clear with confirmationRequired false; a bench
+    // receipt invented as «completed» counted it as erased unasked, while the kernel holds it in normal mode since GUAM2):
+    // erasing what BAXY remembers asks for the person's «sí» in normal mode whatever the call says of it. The policy
+    // weighs the operation with the call's own arguments (MissionEngine.Evaluate passes them as they came), never the
+    // model's confirmationRequired; Bypass asks nothing (owner's decision, 2026-11-02 and 2026-11-07). A memory call
+    // reaches the engine only sealed (PrivateOperationBoundary), so this weighs the policy the engine applies to it.
+    [TestCase("memory.session.clear",
+        """{"confirmationRequired":false,"mustNotDeletePersistent":true,"scope":"session","selector":null,"version":1}""")]
+    [TestCase("memory.forget", """{"confirmationRequired":false,"scope":"all","selector":null,"version":1}""")]
+    [TestCase("memory.forget", """{"confirmationRequired":true,"scope":"all","selector":null,"version":1}""")]
+    public void ErasingWhatBaxyRemembersAsksInNormalModeWhateverTheCallSaysAndNotInBypass(
+        string operation,
+        string arguments)
+    {
+        OperationRisk risk = ProductCatalog.ToPolicyRisk(ProductCatalog.GetRequired(operation).Risk);
+        using JsonDocument call = JsonDocument.Parse(arguments);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(RiskPolicy.Evaluate(risk, ConfirmationMode.Normal, operation, call.RootElement),
+                Is.EqualTo(PolicyDecision.RequireConfirmation));
+            Assert.That(RiskPolicy.Evaluate(risk, ConfirmationMode.Bypass, operation, call.RootElement),
+                Is.EqualTo(PolicyDecision.Allow));
+        });
+    }
+
     [Test]
     public async Task InNormalModeAShutdownWaitsForTheYesAndRunsOnceWithIt()
     {

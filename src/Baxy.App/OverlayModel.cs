@@ -32,6 +32,9 @@ internal sealed class OverlayModel
     private const int Shown = 4;
     private const int FailureSeconds = 20;
 
+    // MSGV2: how many characters of a message's words the overlay says; the view's card shows them whole.
+    private const int SentShown = 400;
+
     private static readonly string[] StatusWords = ["leído", "read", "comprobado", "checked", "verificado", "verified"];
 
     private readonly List<(string Id, OverlayStep Step)> _steps = [];
@@ -44,7 +47,8 @@ internal sealed class OverlayModel
     private DateTimeOffset? _startedAt;
     private DateTimeOffset? _endedAt;
     private bool _aside;
-    private (string Id, string Said, string? Risk, string? Context, bool EffectStarted, DateTimeOffset Expires)? _card;
+    private (string Id, string Said, string? Risk, string? Context, bool EffectStarted, DateTimeOffset Expires,
+        (string Title, string? To, string? Subject, string Text)? Sends)? _card;
 
     internal void Apply(JsonObject eventData, DateTimeOffset now)
     {
@@ -128,7 +132,12 @@ internal sealed class OverlayModel
             // Card): its risk or why it was held, that an earlier attempt may have run, and its context.
             string[] first = [.. new[] { card.Risk, card.EffectStarted ? UiLanguage.Say(english, "un intento anterior pudo haber corrido", "an earlier attempt may have run") : null, card.Context }
                 .Where(static part => !string.IsNullOrWhiteSpace(part)).Select(static part => part!)];
-            string said = first.Length > 0 ? string.Join(" · ", first) + "\n" + card.Said : card.Said;
+            // MSGV2: a message's card says its words too, as many as fit, and when they are cut that they are and where
+            // they are whole (FieldStepProjection.Short).
+            string asked = card.Sends is { } sends
+                ? sends.Title + " · " + FieldStepProjection.Short(sends.To, sends.Subject, sends.Text, english, SentShown)
+                : card.Said;
+            string said = first.Length > 0 ? string.Join(" · ", first) + "\n" + asked : asked;
             if (_notTaken == card.Id)
             {
                 said += "\n" + UiLanguage.Say(english, "BAXY no tomó tu respuesta desde aquí: contesta en su ventana.",
@@ -214,7 +223,10 @@ internal sealed class OverlayModel
 
                     _card = (id, said, (string?)item["risk"], (string?)item["context"],
                         item["effectStarted"] is JsonValue started && started.TryGetValue(out bool again) && again,
-                        DateTimeOffset.FromUnixTimeMilliseconds(at));
+                        DateTimeOffset.FromUnixTimeMilliseconds(at),
+                        (string?)item["text"] is { } words
+                            ? ((string?)item["title"] ?? string.Empty, (string?)item["target"], (string?)item["subject"], words)
+                            : null);
                     _startedAt ??= now;
                 }
                 else if (_card is { } pending && pending.Id == id)
@@ -246,7 +258,7 @@ internal sealed class OverlayModel
     private static OverlayStep ToStep(JsonObject step)
     {
         string status = (string?)step["status"] ?? "run";
-        string? note = status is "fail" or "skip" or "maybe" ? (string?)step["reason"] : (string?)step["obs"];
+        string? note = status is "fail" or "skip" or "maybe" or "doubt" ? (string?)step["reason"] : (string?)step["obs"];
         // an observation that only repeats the status («Leído») is left out, as the view's card does
         bool repeats = note is not null && StatusWords.Contains(note.Trim(), StringComparer.OrdinalIgnoreCase);
         return new OverlayStep((string?)step["label"] ?? string.Empty, status, string.IsNullOrWhiteSpace(note) || repeats ? null : note);
@@ -267,8 +279,9 @@ internal sealed class OverlayModel
         bool Has(params string[] any) => statuses.Any(any.Contains);
         bool All(params string[] any) => statuses.All(any.Contains);
         string kind = statuses.Count == 0 ? "talk"
-            : Has("fail") ? (Has("ok", "same", "read", "sent", "maybe") ? "part" : "fail")
+            : Has("fail") ? (Has("ok", "same", "read", "sent", "maybe", "doubt") ? "part" : "fail")
             : Has("maybe") ? "maybe"
+            : Has("doubt") ? (Has("skip") ? "part" : "doubt")
             : Has("sent") ? "sent"
             : All("skip") ? "skip"
             : All("same") ? "same"
@@ -283,6 +296,7 @@ internal sealed class OverlayModel
             "read" => UiLanguage.Say(english, "✓ Leído", "✓ Read"),
             "sent" => UiLanguage.Say(english, "↗ Hecho, sin poder comprobarlo", "↗ Done, couldn’t check it"),
             "maybe" => UiLanguage.Say(english, "? Puede que se haya hecho", "? It may have happened"),
+            "doubt" => UiLanguage.Say(english, "? Hecho, pero puede no ser lo pedido", "? Done, but it may not be what you asked for"),
             "part" => UiLanguage.Say(english, "◐ Hecho en parte", "◐ Partly done"),
             "fail" => UiLanguage.Say(english, "✕ No pude", "✕ Couldn’t do it"),
             _ => UiLanguage.Say(english, "– No se hizo", "– Not done"),

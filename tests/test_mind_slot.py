@@ -125,7 +125,7 @@ def test_a_slot_that_is_not_a_slot_number_fails_with_its_cause(monkeypatch: pyte
 
 
 def test_another_slot_needs_a_shared_remote_server(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The mind's own server is started with one slot (-np 1).
+    # The mind's own server is not shared: slot 0 is the conversation's (and slot 1, where it fits, the questions apart).
     monkeypatch.delenv("BAXY_MIND_LLAMA_REMOTE", raising=False)
     monkeypatch.setenv("BAXY_MIND_SLOT", "2")
     with pytest.raises(RuntimeError, match="BAXY_MIND_LLAMA_REMOTE"):

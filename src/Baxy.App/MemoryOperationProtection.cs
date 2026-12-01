@@ -90,6 +90,34 @@ internal sealed class MemoryOperationProtector
         return new ProtectedMemoryOperation(prepared);
     }
 
+    /// <summary>
+    /// AVIS11: whether <see cref="Prepare"/> refuses this memory call by its arguments' form (a reserved property, an
+    /// argument missing or of the wrong kind, a value that looks like a secret outside memory_sensitive_save), checked as
+    /// Prepare checks it and sealing nothing: the same static rules on the same arguments, so they answer the same then.
+    /// Prepare with offerOnly checks only the reserved properties (it skips ValidateWireRiskBinding): that call (a stub
+    /// held for its offer, OffHeld) runs nothing either way,
+    /// and is weighed apart (NativeTurnLoop: the tool profile refuses it).
+    /// </summary>
+    internal static bool RefusesByForm(string operation, JsonObject arguments)
+    {
+        ArgumentNullException.ThrowIfNull(arguments);
+        if (!IsMemoryOperation(operation))
+        {
+            return false;
+        }
+
+        try
+        {
+            EnsureNoReservedPayloadProperties(arguments);
+            ValidateWireRiskBinding(operation, JsonSerializer.SerializeToElement(arguments));
+            return false;
+        }
+        catch (Exception refused) when (refused is MemoryRequestRefusedException or MemoryValueNeedsSensitiveChannelException)
+        {
+            return true;
+        }
+    }
+
     internal OpenedBoundProtectedJson OpenPrivateArguments(PreparedOperation prepared)
     {
         ArgumentNullException.ThrowIfNull(prepared);

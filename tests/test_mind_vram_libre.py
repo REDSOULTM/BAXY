@@ -36,6 +36,8 @@ def _started(monkeypatch, tmp_path: Path, free: int | None, **kwargs) -> tuple[l
 
 
 def _given(command: list[str], flag: str) -> str:
+    # ANSW2: with the slot of the questions apart, each slot's cells are --kv-unified-per-slot (-c is the pool).
+    flag = "--kv-unified-per-slot" if flag == "-c" and "--kv-unified-per-slot" in command else flag
     return command[command.index(flag) + 1]
 
 
@@ -60,7 +62,9 @@ def test_a_card_with_room_starts_as_before(tmp_path: Path, monkeypatch, free: in
     assert (_given(command, "-c"), _given(command, "-ngl")) == ("77824", "99")
     assert command == [
         "llama-server.exe", "-m", "model.gguf", "--host", "127.0.0.1", "--port", "9165", *server._settings]
-    assert server._settings[:4] == ["-ngl", "99", "-c", "77824"] and "-fitt" not in command
+    # ANSW2: with room, the slot of the questions apart too (_apart_fits), with its own cells beside the 77,824.
+    assert server.apart and server._settings[:6] == ["-ngl", "99", "-c", "78336", "--kv-unified-per-slot", "77824"]
+    assert "-fitt" not in command
     assert server.card_short is None and sidecar.ready_facts(server, 51450)["context"] == 77824
 
 

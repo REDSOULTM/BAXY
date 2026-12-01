@@ -60,9 +60,13 @@ public sealed class MediaKeyNoSessionTests
     {
         internal int Count { get; private set; }
 
+        // TEC5: the time the waits add up to (nothing really waits).
+        internal TimeSpan Total { get; private set; }
+
         internal ValueTask Wait(TimeSpan interval, CancellationToken cancellationToken)
         {
             Count++;
+            Total += interval;
             return ValueTask.CompletedTask;
         }
     }
@@ -97,18 +101,28 @@ public sealed class MediaKeyNoSessionTests
         Func<IReadOnlyList<(string Source, string Title, bool Playing)>?>? before = null,
         Func<IReadOnlyList<(string Source, string Title, bool Playing)>?>? after = null,
         Func<IReadOnlyList<AudioSessionProgram>>? sounding = null,
-        bool windowsDoesNotAnswer = false)
+        bool windowsDoesNotAnswer = false,
+        Func<int, IReadOnlyList<AudioSessionProgram>>? soundingAfterKey = null,
+        TimeSpan? mixerReadLimit = null,
+        Waits? waitsSeen = null)
     {
         var keyboard = new FakeDesktopKeyboard();
-        var waits = new Waits();
+        var waits = waitsSeen ?? new Waits();
+        // TEC5: with soundingAfterKey, the mixer gives «sounding» until the key is pressed and then, read by read after
+        // it (0, 1, …), what soundingAfterKey says.
+        int afterReads = 0;
+        Func<IReadOnlyList<AudioSessionProgram>>? mixer = soundingAfterKey is null
+            ? sounding
+            : () => keyboard.Chords.Count == 0 ? (sounding ?? (static () => []))() : soundingAfterKey(afterReads++);
         var sessions = new Sessions(keyboard, waits)
         {
             BeforeKey = before ?? (static () => Nothing),
             AfterKey = after ?? (static () => Nothing),
-            Sounding = sounding,
+            Sounding = mixer,
         };
         var media = new WindowsMediaSessionAdapter(waits.Wait, sessions.Access(), keyboard)
         {
+            MixerReadLimit = mixerReadLimit ?? TimeSpan.FromSeconds(10),
             RequestSessions = windowsDoesNotAnswer
                 ? static _ => throw new InvalidOperationException("the media session service does not answer")
                 : static _ => Task.FromResult<(GlobalSystemMediaTransportControlsSession?,
@@ -463,7 +477,7 @@ public sealed class MediaKeyNoSessionTests
     // Result, and IsNoPlayer asked for none, so the key — the last resort, the one «toggle» is asked with — was never
     // tried exactly where it helps most: a browser that sounds with no media session, «play/pause» asked as a toggle.
     // The key is sent (the whole sessions read first, as always) and ITS receipt replaces the failure: it does not
-    // inherit «pressed: false» nor what sounds in the mixer.
+    // inherit «pressed: false» nor the failure's list (TEC5: the key's receipt reads the mixer itself, before and after).
     [Test]
     public async Task ASoundWithoutAMediaSessionStillLetsAToggleSendTheKeyAndItsReceiptReplacesTheFailure()
     {
@@ -601,6 +615,332 @@ public sealed class MediaKeyNoSessionTests
                 Assert.That(calls, Is.EqualTo(asked));
                 Assert.That(receipt.ErrorCode, Is.EqualTo("media_session_not_found"));
                 Assert.That(receipt.Result is null, Is.EqualTo(asked == 0));
+            });
+        }
+    }
+
+    // TEC5 (LIMITES fila 2; TEC4N: the play/pause key with nothing sounding, and a receipt that read the mixer only
+    // before the key, was told «no sonaba nada, así que no hubo cambio» 10 of 10): the key's receipt says what sounded
+    // on the default output before the key and what sounds after it, each as read — a list, or «not_read».
+    private static readonly AudioSessionProgram Player = new("tonalplayer", "Tonal Player");
+
+    private static async Task<(JsonElement Result, FakeDesktopKeyboard Keyboard)> ToggleAsync(
+        Func<IReadOnlyList<AudioSessionProgram>>? before,
+        Func<int, IReadOnlyList<AudioSessionProgram>>? after,
+        string aid = "all",
+        TimeSpan? mixerReadLimit = null,
+        Waits? waits = null)
+    {
+        using IDisposable aids = ModelAids.Use(aid);
+        (WindowsExternalCapabilityProvider provider, FakeDesktopKeyboard keyboard, _) = Chain(
+            new Tab(), sounding: before, soundingAfterKey: after, mixerReadLimit: mixerReadLimit, waitsSeen: waits);
+        using (provider)
+        {
+            ExternalCapabilityReceipt receipt = await provider.InvokeAsync(
+                "media.control", Json("""{"action":"toggle"}"""), CancellationToken.None);
+            return (receipt.Result ?? throw new AssertionException("the key's receipt has no result"), keyboard);
+        }
+    }
+
+    private static string?[] Processes(JsonElement list) =>
+        [.. list.EnumerateArray().Select(static program => program.GetProperty("process").GetString())];
+
+    [Test]
+    public async Task NothingBeforeAndSomethingAfterTheKeyNamesWhatSoundsAfter()
+    {
+        (JsonElement result, FakeDesktopKeyboard keyboard) = await ToggleAsync(() => [], _ => [Player]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(keyboard.Chords.Single(), Is.EqualTo(new ushort[] { 0xB3 }));
+            Assert.That(result.GetProperty("defaultOutputSoundBeforeKey").GetArrayLength(), Is.Zero);
+            Assert.That(Processes(result.GetProperty("defaultOutputSoundAfterKey")), Is.EqualTo(new[] { "tonalplayer" }));
+            Assert.That(result.GetProperty("defaultOutputSoundAfterKey")[0].GetProperty("name").GetString(),
+                Is.EqualTo("Tonal Player"));
+            Assert.That(result.GetProperty("effect").GetString(), Is.EqualTo("not_checked"));
+            Assert.That(result.GetProperty("effectReadBack").GetBoolean(), Is.False);
+        });
+    }
+
+    [Test]
+    public async Task NothingBeforeAndNothingAfterTheKeySaysNothingSoundsAfterIt()
+    {
+        (JsonElement result, _) = await ToggleAsync(() => [], _ => []);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.GetProperty("defaultOutputSoundBeforeKey").ValueKind, Is.EqualTo(JsonValueKind.Array));
+            Assert.That(result.GetProperty("defaultOutputSoundBeforeKey").GetArrayLength(), Is.Zero);
+            Assert.That(result.GetProperty("defaultOutputSoundAfterKey").ValueKind, Is.EqualTo(JsonValueKind.Array));
+            Assert.That(result.GetProperty("defaultOutputSoundAfterKey").GetArrayLength(), Is.Zero);
+        });
+    }
+
+    [Test]
+    public async Task SomethingBeforeAndTheSameAfterTheKeySaysSo()
+    {
+        (JsonElement result, _) = await ToggleAsync(() => [Browser], _ => [Browser]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Processes(result.GetProperty("defaultOutputSoundBeforeKey")), Is.EqualTo(new[] { "lumenbrowser" }));
+            Assert.That(Processes(result.GetProperty("defaultOutputSoundAfterKey")), Is.EqualTo(new[] { "lumenbrowser" }));
+        });
+    }
+
+    // «Nothing sounds after the key» is said only after the whole wait: a player that sounds at the second read after
+    // the key is named, and the empty read that counts comes ≈ 2 s after the key (the session poll and the mixer's waits).
+    [Test]
+    public async Task APlayerThatSoundsLateWithinTheWaitIsNamedAndNothingIsSaidOnlyAfterTheWholeWait()
+    {
+        (JsonElement late, _) = await ToggleAsync(() => [], read => read >= 1 ? [Player] : []);
+        var waits = new Waits();
+        (JsonElement none, _) = await ToggleAsync(() => [], _ => [], waits: waits);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Processes(late.GetProperty("defaultOutputSoundAfterKey")), Is.EqualTo(new[] { "tonalplayer" }));
+            Assert.That(none.GetProperty("defaultOutputSoundAfterKey").GetArrayLength(), Is.Zero);
+            Assert.That(waits.Total, Is.GreaterThanOrEqualTo(TimeSpan.FromSeconds(1.8)));
+        });
+    }
+
+    // A read that does not come back (within MixerReadLimit), one that throws and one with no reader are «not_read»,
+    // never an empty list: before the key, after it, or both. The key is still sent.
+    [Test]
+    public async Task AMixerReadThatDoesNotComeBackIsNotReadNeverNothing()
+    {
+        using var never = new ManualResetEventSlim(false);
+        int beforeReads = 0;
+        try
+        {
+            // The chain's «no session» read the mixer first (MSES1, unbounded as before): only the key's own read hangs.
+            (JsonElement before, FakeDesktopKeyboard keyboard) = await ToggleAsync(
+                () =>
+                {
+                    if (beforeReads++ > 0)
+                        never.Wait(TimeSpan.FromSeconds(30));
+                    return [];
+                },
+                _ => [],
+                mixerReadLimit: TimeSpan.FromMilliseconds(200));
+            (JsonElement after, _) = await ToggleAsync(
+                () => [],
+                _ =>
+                {
+                    never.Wait(TimeSpan.FromSeconds(30));
+                    return [];
+                },
+                mixerReadLimit: TimeSpan.FromMilliseconds(200));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(keyboard.Chords.Single(), Is.EqualTo(new ushort[] { 0xB3 }));
+                Assert.That(before.GetProperty("defaultOutputSoundBeforeKey").GetString(), Is.EqualTo("not_read"));
+                // RVTEC5 (3): a mixer that hung before the key is not asked after it.
+                Assert.That(before.GetProperty("defaultOutputSoundAfterKey").GetString(), Is.EqualTo("not_read"));
+                Assert.That(after.GetProperty("defaultOutputSoundBeforeKey").GetArrayLength(), Is.Zero);
+                Assert.That(after.GetProperty("defaultOutputSoundAfterKey").GetString(), Is.EqualTo("not_read"));
+            });
+        }
+        finally
+        {
+            never.Set();
+        }
+    }
+
+    [Test]
+    public async Task AMixerThatThrowsOrIsNotThereIsNotReadAroundTheKey()
+    {
+        (JsonElement threw, _) = await ToggleAsync(
+            static () => throw new InvalidOperationException("the mixer did not answer"),
+            static _ => throw new InvalidOperationException("the mixer did not answer"));
+        (JsonElement absent, _) = await ToggleAsync(null, null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(threw.GetProperty("defaultOutputSoundBeforeKey").GetString(), Is.EqualTo("not_read"));
+            Assert.That(threw.GetProperty("defaultOutputSoundAfterKey").GetString(), Is.EqualTo("not_read"));
+            Assert.That(absent.GetProperty("defaultOutputSoundBeforeKey").GetString(), Is.EqualTo("not_read"));
+            Assert.That(absent.GetProperty("defaultOutputSoundAfterKey").GetString(), Is.EqualTo("not_read"));
+        });
+    }
+
+    // RVW15 (7): a reader that throws after the key ends the reads at once (as one that does not come back): one read, no
+    // wait of the mixer's three. (What WriteSound says for a read where only something with no name sounds is pinned by the next test.)
+    [Test]
+    public async Task AMixerThatThrowsAfterTheKeyIsNotAskedAgain()
+    {
+        int afterReads = 0;
+        var waits = new Waits();
+        (JsonElement result, _) = await ToggleAsync(() => [], _ =>
+        {
+            afterReads++;
+            throw new InvalidOperationException("the mixer did not answer");
+        }, waits: waits);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.GetProperty("defaultOutputSoundAfterKey").GetString(), Is.EqualTo("not_read"));
+            Assert.That(afterReads, Is.EqualTo(1));
+            Assert.That(waits.Count, Is.EqualTo(16), "only the session poll's waits: none of the mixer's");
+        });
+    }
+
+    [Test]
+    public async Task OnlySomethingWithNoNameThatSoundsAfterTheKeyIsReadAsNotReadNeverNothing()
+    {
+        (JsonElement result, _) = await ToggleAsync(() => [], _ => [new AudioSessionProgram("", null)]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.GetProperty("defaultOutputSoundBeforeKey").GetArrayLength(), Is.Zero);
+            Assert.That(result.GetProperty("defaultOutputSoundAfterKey").GetString(), Is.EqualTo("not_read"));
+        });
+    }
+
+    // RVW16 I1: the reads after the key compare what the receipt writes. Something with no name that starts sounding
+    // next to a player that sounded before is not «a different sound» (the receipt says that player alone, as before):
+    // the reads go on, and the one where the player stopped is what the receipt says.
+    [Test]
+    public async Task SomethingWithNoNameNextToTheSamePlayerDoesNotEndTheReadsAfterTheKey()
+    {
+        int afterReads = 0;
+        (JsonElement result, _) = await ToggleAsync(() => [Browser], read =>
+        {
+            afterReads++;
+            return read == 0 ? [Browser, new AudioSessionProgram("", null)] : [];
+        });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Processes(result.GetProperty("defaultOutputSoundBeforeKey")), Is.EqualTo(new[] { "lumenbrowser" }));
+            Assert.That(result.GetProperty("defaultOutputSoundAfterKey").ValueKind, Is.EqualTo(JsonValueKind.Array));
+            Assert.That(result.GetProperty("defaultOutputSoundAfterKey").GetArrayLength(), Is.Zero);
+            Assert.That(afterReads, Is.EqualTo(2), "the read with the same player and something with no name, then the empty one");
+        });
+    }
+
+    // RVW16 I1 (relectura): with no player named, «nothing sounds» and «only something with no name sounds» are two
+    // receipts ([] and «not_read»): going from one to the other ends the reads, as a player that starts does.
+    [TestCase(false, "not_read")]
+    [TestCase(true, "[]")]
+    public async Task NothingAndOnlySomethingWithNoNameAreDifferentSounds(bool nameless, string said)
+    {
+        int afterReads = 0;
+        AudioSessionProgram unnamed = new("", null);
+        (JsonElement result, _) = await ToggleAsync(() => nameless ? [unnamed] : [], read =>
+        {
+            afterReads++;
+            return nameless ? (read == 0 ? [] : [unnamed]) : [unnamed];
+        });
+
+        JsonElement after = result.GetProperty("defaultOutputSoundAfterKey");
+        Assert.Multiple(() =>
+        {
+            Assert.That(after.ValueKind == JsonValueKind.String ? after.GetString() : after.GetRawText(), Is.EqualTo(said));
+            Assert.That(afterReads, Is.EqualTo(1));
+        });
+    }
+
+    // With the aid off the key's receipt is the one before TEC5, field for field, the mixer is not asked after the key
+    // and the only waits are the session poll's 16 (guard).
+    [Test]
+    public async Task WithTheAidOffTheKeysReceiptCarriesNoMixer()
+    {
+        int afterReads = 0;
+        var waits = new Waits();
+        (JsonElement result, _) = await ToggleAsync(() => [Browser], _ =>
+        {
+            afterReads++;
+            return [Browser];
+        }, aid: "none", waits: waits);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.EnumerateObject().Select(static field => field.Name), Is.EqualTo(new[]
+            {
+                "version", "done", "key", "mediaSessionOfAnyPlayer", "effect", "playerThatTookIt", "effectReadBack",
+            }));
+            Assert.That(afterReads, Is.Zero);
+            Assert.That(waits.Count, Is.EqualTo(16));
+        });
+    }
+
+    // RVTEC5 (revisión a ciegas, 1): with the read before the key not made, an empty read after it does not end the wait:
+    // a player that sounds at the third read is named.
+    [Test]
+    public async Task WithNothingReadBeforeTheKeyAnEmptyReadAfterItDoesNotEndTheWait()
+    {
+        (JsonElement result, _) = await ToggleAsync(
+            static () => throw new InvalidOperationException("the mixer did not answer"), read => read >= 2 ? [Player] : []);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.GetProperty("defaultOutputSoundBeforeKey").GetString(), Is.EqualTo("not_read"));
+            Assert.That(Processes(result.GetProperty("defaultOutputSoundAfterKey")), Is.EqualTo(new[] { "tonalplayer" }));
+        });
+    }
+
+    // RVTEC5 (3): a mixer that does not come back before the key is not asked again after it (no more blocked reads).
+    [Test]
+    public async Task AMixerThatHungBeforeTheKeyIsNotAskedAfterIt()
+    {
+        using var never = new ManualResetEventSlim(false);
+        int beforeReads = 0, afterReads = 0;
+        try
+        {
+            (JsonElement result, _) = await ToggleAsync(
+                () =>
+                {
+                    if (beforeReads++ > 0)
+                        never.Wait(TimeSpan.FromSeconds(30));
+                    return [];
+                },
+                _ =>
+                {
+                    afterReads++;
+                    return [];
+                },
+                mixerReadLimit: TimeSpan.FromMilliseconds(200));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.GetProperty("defaultOutputSoundBeforeKey").GetString(), Is.EqualTo("not_read"));
+                Assert.That(result.GetProperty("defaultOutputSoundAfterKey").GetString(), Is.EqualTo("not_read"));
+                Assert.That(afterReads, Is.Zero);
+            });
+        }
+        finally
+        {
+            never.Set();
+        }
+    }
+
+    // RVTEC5 (2): the turn cancelled while the mixer is read after the key: the key was sent, so its receipt stays (done),
+    // with what sounds after it «not_read».
+    [Test]
+    public async Task ATurnCancelledAfterTheKeyKeepsTheKeysReceiptWithNothingReadAfterIt()
+    {
+        using IDisposable aids = ModelAids.Use("all");
+        using var cancel = new CancellationTokenSource();
+        (WindowsExternalCapabilityProvider provider, FakeDesktopKeyboard keyboard, _) = Chain(
+            new Tab(), sounding: () => [], soundingAfterKey: _ =>
+            {
+                cancel.Cancel();
+                return [Player];
+            });
+        using (provider)
+        {
+            ExternalCapabilityReceipt receipt = await provider.InvokeAsync(
+                "media.control", Json("""{"action":"toggle"}"""), cancel.Token);
+
+            JsonElement result = receipt.Result ?? throw new AssertionException("the key's receipt has no result");
+            Assert.Multiple(() =>
+            {
+                Assert.That(keyboard.Chords.Single(), Is.EqualTo(new ushort[] { 0xB3 }));
+                Assert.That(result.GetProperty("done").GetString(), Is.EqualTo("media key sent to Windows"));
+                Assert.That(result.GetProperty("defaultOutputSoundAfterKey").GetString(), Is.EqualTo("not_read"));
             });
         }
     }

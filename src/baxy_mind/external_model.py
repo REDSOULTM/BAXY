@@ -911,7 +911,7 @@ class Engine:
         limit = next(k for k in self.show["model_info"] if k.endswith(".context_length"))
         return [
             "-m", str(model_file(self.show)), "--host", "127.0.0.1", "--port", str(self.port), "--alias", self.model,
-            "-ngl", "99", "-c", str(self.context), *slots(backend), "-fa", flash_attention(backend, kv), "-ctk", kv[0], "-ctv", kv[1],
+            "-ngl", "99", "-c", str(self.context), *slots(backend, apart=False), "-fa", flash_attention(backend, kv), "-ctk", kv[0], "-ctv", kv[1],
             "--jinja", "--reasoning", "off", "--reasoning-budget", "0", "--load-mode", "none", "-cram", "0", "-ctxcp", "10",
             "--override-kv", f"{limit}=int:{self.context}",
         ]

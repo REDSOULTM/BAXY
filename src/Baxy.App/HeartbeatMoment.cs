@@ -123,6 +123,24 @@ internal static class HeartbeatMoment
         context["windows"] = windows;
         context["pc"] = Machine(gpuBusy, connectivity);
         context["events"] = new JsonArray(events.Select(static e => (JsonNode?)JsonValue.Create(e)).ToArray());
+        History(context, recent, now, english);
+        return context;
+    }
+
+    /// <summary>FIXW11 (blind review, C2): the moment's words of the conversation read again, as they are now, in a moment
+    /// that has them.</summary>
+    internal static void Reread(JsonObject moment, IReadOnlyList<ConversationMessage> recent)
+    {
+        if (moment.ContainsKey("history"))
+        {
+            moment.Remove("history_omitted");
+            History(moment, recent, DateTimeOffset.Now, UiLanguage.IsEnglish);
+        }
+    }
+
+    private static void History(JsonObject context, IReadOnlyList<ConversationMessage> recent, DateTimeOffset now,
+        bool english)
+    {
         var history = new JsonArray();
         foreach (ConversationMessage message in recent.TakeLast(6))
         {
@@ -137,7 +155,6 @@ internal static class HeartbeatMoment
         context["history"] = history;
         if (recent.Count > 6)
             context["history_omitted"] = recent.Count - 6;
-        return context;
     }
 
     // ING6 (owner's decision of 2026-11-13: choosing the language puts all the model reads in it): the moment's own

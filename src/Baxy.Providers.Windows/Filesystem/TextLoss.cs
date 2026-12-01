@@ -27,6 +27,24 @@ internal sealed record TextLoss(int? Lines, int Characters, int LinesKept)
         }
         if (total > 0 && kept * 2 > total) return null;
         string[] lines = LinesOf(before);
+        return new TextLoss(lines.Length, before.Length, Kept(lines, text));
+    }
+
+    /// <summary>
+    /// SAYV2 (file.edit's result): the lines with text a text had, how many of them another text still has (a loss's
+    /// count: spaces around ignored, in any order), and the lines with text that one has. Blank lines count in none of
+    /// the three, so an edit of one line of a file with blank lines says one line changed.
+    /// </summary>
+    internal static (int Before, int Kept, int Now) LinesOf(string before, string text)
+    {
+        string[] lines = LinesOf(before);
+        return (lines.Count(static line => line.Trim().Length > 0), Kept(lines, text),
+            LinesOf(text).Count(static line => line.Trim().Length > 0));
+    }
+
+    // How many of the lines (not blank) the text keeps, each line of the text counted once, spaces around ignored.
+    private static int Kept(string[] lines, string text)
+    {
         var newLines = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (string line in LinesOf(text))
         {
@@ -43,7 +61,7 @@ internal sealed record TextLoss(int? Lines, int Characters, int LinesKept)
                 linesKept++;
             }
         }
-        return new TextLoss(lines.Length, before.Length, linesKept);
+        return linesKept;
     }
 
     private static string Unified(string text) =>

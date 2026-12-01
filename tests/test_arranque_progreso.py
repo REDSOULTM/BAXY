@@ -150,7 +150,7 @@ def test_the_warm_up_reads_the_prefix_by_progress_and_tells_each_advance(tmp_pat
         def save_prefix(self, key: str, facts: dict) -> bool:
             return True
 
-        def read_prefix(self, body: dict, on_progress=None) -> dict:
+        def read_prefix(self, body: dict, on_progress=None, on_working=None) -> dict:
             self.read.append(body)
             on_progress(2048, TOTAL)
             return {"choices": [{"message": {"content": "H"}}], "usage": {"prompt_tokens": TOTAL}}

@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using Baxy.Contracts;
 using Baxy.Kernel.Operations;
 using Baxy.Kernel.Policy;
+using Baxy.Providers.Windows.External;
 
 namespace Baxy.App;
 
@@ -14,7 +15,8 @@ namespace Baxy.App;
 /// the status is the call's own outcome, never improved: <c>ok</c> only for a call completed whose effect was read back,
 /// <c>same</c> for one that found the asked state already there, <c>sent</c> for one delivered without reading its
 /// effect, <c>read</c> for a read whose output is its result, <c>maybe</c> for one that may have run or whose completion
-/// could not be verified, <c>fail</c> for a failure and <c>skip</c> for one that did not run.
+/// could not be verified, <c>doubt</c> for one whose effect was seen but whose result holds none of the words asked for
+/// (it did happen; that it is what was asked is what is doubtful), <c>fail</c> for a failure and <c>skip</c> for one that did not run.
 /// What the provider observed is shown as its facts, as they came.
 /// </summary>
 internal static class FieldStepProjection
@@ -114,6 +116,12 @@ internal static class FieldStepProjection
         [OperationVisibleFacts.VerificationUnchanged] = ("same", "Ya estaba así", "Already set"),
         [OperationVisibleFacts.VerificationDeliveredOnly] = ("sent", "Enviado, sin comprobar", "Sent, not verified"),
         [OperationVisibleFacts.VerificationOutputOnly] = ("read", "Leído", "Read"),
+        // SPOT3: a search whose now-playing holds none of its words: the doubtful chip, saying exactly that (a search
+        // misheard that Spotify corrected would hold none either: the chip states the fact, not that it is another song).
+        // SPOT4B: its own status, «doubt», and not «maybe»: the playback WAS seen (now_playing_changed), so the card must
+        // not say «Puede que se haya hecho» / «may have run»: what is doubtful is that it is what was asked for.
+        [OperationVisibleFacts.VerificationQueryWordsNone] = ("doubt", "Lo que suena no lleva las palabras de lo buscado",
+            "What is playing holds none of the words asked for"),
     };
 
     // BAXY's code for a call the person said «no» to on its card (NativeTurnLoop's answers to it).
@@ -137,8 +145,13 @@ internal static class FieldStepProjection
         ["memory_protection_unavailable"] = ("No se ejecutó: la memoria privada no estaba lista", "Not run: private memory was not ready"),
         ["memory_value_needs_sensitive_channel"] = ("No se guardó: parece un dato secreto", "Not saved: it looks like a secret"),
         ["query_not_said"] = ("No se ejecutó: la búsqueda no llevaba tus palabras", "Not run: the search didn't use your words"),
-        ["channel_not_said"] = ("No se ejecutó: no nombraste ese canal", "Not run: you did not name that channel"),
-        ["application_not_said"] = ("No se ejecutó: no nombraste esa aplicación", "Not run: you did not name that app"),
+        // RVW16 B1: NetworkEgress compares only the form of the channel's, the application's and the site's name with their
+        // words (an alias the alias data do not know, a name the ear wrote otherwise, «güiquipedia» for Wikipedia), so the
+        // card says what it did not find there, never that they did not name it; the channel and the application are
+        // looked for only in what they said now and just before (_previous, _latest), the site in the whole conversation.
+        ["channel_not_said"] = ("No se ejecutó: no encontré ese canal en lo que dijiste ahora ni justo antes", "Not run: I didn't find that channel in what you said now or just before"),
+        ["application_not_said"] = ("No se ejecutó: no encontré esa aplicación en lo que dijiste ahora ni justo antes", "Not run: I didn't find that app in what you said now or just before"),
+        ["site_not_said"] = ("No se ejecutó: no encontré ese sitio en lo que dijiste", "Not run: I didn't find that site in what you said"),
         // FIR1: written by baxy.update itself, before any download: the published version is not under the owner's signature.
         ["baxy_update_not_signed"] = ("No se instaló: no pude comprobar que la versión publicada venga firmada por BAXY",
             "Not installed: I couldn't confirm the published version is signed by BAXY"),
@@ -343,6 +356,8 @@ internal static class FieldStepProjection
             string observed = Facts(facts, english, step.Operation);
             string first = UiLanguage.Say(english, shown.Said, shown.SaidEn);
             view["obs"] = observed.Length == 0 ? first : first + " · " + observed;
+            // A doubtful chip shows its reason, not its observations (Chat.tsx): the verification's words.
+            if (shown.Status == "doubt") view["reason"] = first;
         }
         else if (raw == OperationStatuses.Completed || uncertain || raw == "unknown")
         {
@@ -399,24 +414,120 @@ internal static class FieldStepProjection
     /// caller's <paramref name="context"/>, are in the one language the caller read (<paramref name="english"/>).</summary>
     internal static JsonObject Card(string id, string kind, string operation, JsonObject arguments, string risk,
         DateTimeOffset expiresUtc, string? context, bool english, bool effectStarted = false, string? cause = null,
-        string? shown = null, string? said = null) => new()
+        string? shown = null)
     {
-        ["who"] = "card",
-        ["id"] = id,
-        ["ts"] = DateTimeOffset.Now.ToString("HH:mm", CultureInfo.InvariantCulture),
-        ["kind"] = kind,
-        // Uso real 02-11: a page held for a host nobody gave said «llega a otra persona» too, which a page does not; a
-        // held call says why it was held, and only an unheld one its risk.
-        ["risk"] = cause is not null ? HeldLabel(operation, arguments, cause, english, said) : RiskLabel(operation, risk, arguments, english),
-        ["title"] = Title(operation, arguments, english),
-        // COR1: a change of one of BAXY's own settings says which one and to what («Búsqueda web: activar»).
-        // REM7 (REV15 D-2): a held memory call's datum, opened for the person's card only (NativeTurnConfirmation.Shown).
-        ["target"] = shown ?? Subject(operation, arguments, english) ?? Target(arguments),
-        ["context"] = context,
-        ["expires"] = expiresUtc.ToUnixTimeMilliseconds(),
-        ["effectStarted"] = effectStarted,
-        ["status"] = "pending",
-    };
+        Sent? sent = shown is null ? Sends(operation, arguments, english) : null;
+        JsonObject card = new()
+        {
+            ["who"] = "card",
+            ["id"] = id,
+            ["ts"] = DateTimeOffset.Now.ToString("HH:mm", CultureInfo.InvariantCulture),
+            ["kind"] = kind,
+            // Uso real 02-11: a page held for a host nobody gave said «llega a otra persona» too, which a page does not; a
+            // held call says why it was held, and only an unheld one its risk.
+            ["risk"] = cause is not null ? HeldLabel(operation, arguments, cause, english) : RiskLabel(operation, risk, arguments, english),
+            ["title"] = Title(operation, arguments, english),
+            // COR1: a change of one of BAXY's own settings says which one and to what («Búsqueda web: activar»).
+            // REM7 (REV15 D-2): a held memory call's datum, opened for the person's card only (NativeTurnConfirmation.Shown).
+            // MSGV2: a call that sends words to someone says to whom and by which app, and its words whole apart.
+            ["target"] = shown ?? Subject(operation, arguments, english) ?? sent?.To ?? Target(arguments),
+            ["context"] = context,
+            ["expires"] = expiresUtc.ToUnixTimeMilliseconds(),
+            ["effectStarted"] = effectStarted,
+            ["status"] = "pending",
+        };
+        if (sent is not null)
+        {
+            card["text"] = sent.Text;
+            if (sent.Subject is { } subject)
+            {
+                card["subject"] = subject;
+            }
+        }
+
+        return card;
+    }
+
+    // MSGV2 (MSG159L V2, HELD7 D01): the card of a message showed its text as its target, cut at 47 characters and «…»,
+    // and neither who it goes to nor by which app, so the person said «sí» to words they had not seen (invariant 4). Of
+    // a call that sends words to someone (RiskPolicy asks for every one of them in normal mode), what goes: to whom, by
+    // which app, with which subject, and the text as it goes, never trimmed nor cut.
+    private sealed record Sent(string To, string Text, string? Subject);
+
+    private static Sent? Sends(string operation, JsonObject arguments, bool english)
+    {
+        string? Given(string key) => arguments[key] is JsonValue value && value.TryGetValue(out string? text)
+            && !string.IsNullOrWhiteSpace(text) ? text : null;
+        if (Given("text") is not { } text)
+        {
+            return null;
+        }
+
+        string? channel = Given("channel")?.Trim() switch
+        {
+            "whatsapp" => "WhatsApp",
+            "discord" => "Discord",
+            "email" => "email",
+            _ => null,
+        };
+        return operation switch
+        {
+            "message.send" when Given("recipient") is { } recipient && channel is not null => new(
+                UiLanguage.Say(english, "Para ", "To ") + recipient.Trim() + UiLanguage.Say(english, " · por ", " · on ") + channel,
+                text, null),
+            // ProductCatalog: the test message goes to the owner's test destination for that channel, never to the one named.
+            "message.send.test" when Given("requestedRecipient") is { } recipient && channel is not null => new(
+                channel == "email"
+                    ? UiLanguage.Say(english, "A tu correo de pruebas, no a «", "To your test mailbox, not to «") + recipient.Trim() + "»"
+                    : UiLanguage.Say(english, "A tu destino de prueba de " + channel + ", no a «",
+                        "To your " + channel + " test destination, not to «") + recipient.Trim() + "»",
+                text, channel == "email"
+                    ? UiLanguage.Say(english, "Asunto (el comienzo del texto): «", "Subject (the start of the text): «")
+                        + MailSubject.FromText(text) + "»"
+                    : null),
+            // RVMSGV2: the subject that goes, as the provider makes it (MailSubject): the one given, or its first line,
+            // cut past 78 characters.
+            "email.send" when Given("to") is { } to => new(
+                UiLanguage.Say(english, "Para ", "To ") + to.Trim() + UiLanguage.Say(english, " · por correo", " · by email"), text,
+                (Given("subject") is null
+                    ? UiLanguage.Say(english, "Asunto (su primera línea): «", "Subject (its first line): «")
+                    : UiLanguage.Say(english, "Asunto: «", "Subject: «"))
+                + MailSubject.Of(Given("subject"), text) + "»"),
+            // MicrosoftAccountAdapter: Outlook's reply, bound to that mail (expectedMessageId). FIXW13 (RVW13 §3): whether
+            // that mail goes quoted below is Outlook's setting (Reply().Body is empty when it is set not to), which the code
+            // does not know: the card does not promise it.
+            "email.latest.reply" => new(
+                UiLanguage.Say(english, "A quien envió el último correo, como respuesta a ese correo",
+                    "To whoever sent the latest email, as a reply to that email"), text, null),
+            _ => null,
+        };
+    }
+
+    /// <summary>MSGV2: what a call that sends words to someone sends, for where its card is not shown whole (the overlay,
+    /// the Windows notification): <see cref="Short"/> of its card; null for any other call.</summary>
+    internal static string? Outgoing(string operation, JsonObject arguments, bool english, int maximum) =>
+        Sends(operation, arguments, english) is { } sent ? Short(sent.To, sent.Subject, sent.Text, english, maximum) : null;
+
+    /// <summary>MSGV2: a message's card in short: to whom, its subject, and up to <paramref name="maximum"/> characters
+    /// of its words in up to <see cref="ShortLines"/> lines. When they are cut it says so first, before anything that
+    /// may not fit where it is shown (RVMSGV2: Windows shows a notification's first lines only), and that they are whole
+    /// in BAXY's window.</summary>
+    internal static string Short(string? to, string? subject, string text, bool english, int maximum)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        string head = string.Join(" · ", new[] { to, subject }.Where(static part => !string.IsNullOrWhiteSpace(part)));
+        string[] lines = text.Split('\n');
+        string shown = lines.Length > ShortLines ? string.Join('\n', lines[..ShortLines]) : text;
+        bool cut = shown.Length > maximum || shown.Length < text.Length;
+        string words = "«" + (shown.Length > maximum ? Clip(shown, maximum) : shown + (cut ? "…" : string.Empty)) + "»";
+        string said = head.Length > 0 ? head + ": " + words : words;
+        return cut
+            ? UiLanguage.Say(english, "Texto recortado (entero en la ventana de BAXY) · ", "Text cut (whole in BAXY's window) · ") + said
+            : said;
+    }
+
+    // MSGV2: how many lines of a message's words its short form says.
+    private const int ShortLines = 8;
 
     /// <summary>What leaves the PC with a call that reaches the internet (the catalog's OperationEffects.Network), in
     /// English or in Spanish: what assistant.status reads to the model too, in the language in use (OwnReadings.Internet).</summary>
@@ -547,26 +658,11 @@ internal static class FieldStepProjection
     // APPB7C (lista, fila 13; VIVO40 3 de 3, VIVOPC3 6 de 6, VIVOPC4 2 de 2): turning «Sin frenos» on waits for the «sí»
     // whether or not the person asked for it (OwnBrakes.AlwaysAsks), and its card said «cambia un ajuste que no pediste»
     // when they had. Its card says only that fact, true in every case; any other cause, as CauseLabel says it.
-    private static string? HeldLabel(string operation, JsonObject arguments, string cause, bool english, string? said) =>
+    private static string? HeldLabel(string operation, JsonObject arguments, string cause, bool english) =>
         cause == OwnBrakes.Cause && OwnBrakes.Relaxed(operation, arguments) is { } brake && OwnBrakes.AlwaysAsks(brake)
             ? UiLanguage.Say(english, "activar «Sin frenos» siempre espera tu «sí»",
                 "turning on «No brakes» always waits for your «yes»")
-            // APPB12: an app.open of an installed name that lacks a word of the one the person said (NativeTurnLoop.NameNotSaidCause).
-            : cause == NativeTurnLoop.NameNotSaidCause && said is { Length: > 0 }
-            ? UiLanguage.Say(english, $"abrir «{Target(arguments)}»; dijiste «{said}»",
-                $"opening «{Target(arguments)}»; you said «{said}»")
-            : cause == NativeTurnLoop.NameNotSaidCause
-            ? CauseLabel(NativeTurnLoop.UnnamedCause, english)
-            // APPB14: a new document whose title is not the person's (NativeTurnLoop.TitleNotSaidCause): the title it writes
-            // inside and where it saves it (the file's name takes the title and a suffix, MicrosoftAccountAdapter).
-            : cause == NativeTurnLoop.TitleNotSaidCause && arguments["title"] is JsonValue titled
-                && titled.TryGetValue(out string? title) && title is { Length: > 0 }
-            ? UiLanguage.Say(english, $"crear «{title}» (.{FormatOf(arguments)}) en Documentos\\BAXY, con un título que no dijiste",
-                $"creating «{title}» (.{FormatOf(arguments)}) in Documents\\BAXY, with a title you did not say")
             : CauseLabel(cause, english);
-
-    private static string FormatOf(JsonObject arguments) =>
-        arguments["format"] is JsonValue format && format.TryGetValue(out string? value) && value is "xlsx" ? "xlsx" : "docx";
 
     private static string? CauseLabel(string? cause, bool english) => cause switch
     {
@@ -576,15 +672,16 @@ internal static class FieldStepProjection
         // APPB2 (VIVOPC1 fila 16), APPB8C (RVAPPB8 C1): a word of its title is among the person's words; only that.
         NetworkEgress.GameTitlePartlySaid => UiLanguage.Say(english, "su nombre lleva alguna palabra que dijiste",
             "its name has a word you said"),
-        // APPB2 (VIVOPC1 fila 20): a change of track after this turn's play failed.
-        NetworkEgress.SkipAfterFailedPlay => UiLanguage.Say(english, "pasa de pista tras un fallo al poner algo",
-            "skips a track after a play failed"),
         // PROC1: a search with none of their words, made again after it went back once (NetworkEgress.Holds).
         NetworkEgress.QueryNotSaid => UiLanguage.Say(english, "busca algo que no dijiste", "searches for something you did not say"),
         OwnBrakes.Cause => UiLanguage.Say(english, "cambia un ajuste que no pediste", "changes a setting you did not ask for"),
+        // LEYSET1B: a setting of BAXY's own none of whose names is among the person's words (only that: RVLEYSET1B B1). FIXW17
+        // (RVW17B B4): the comparison is of form alone, so the card says what it did not find there, as site_not_said.
+        NativeTurnLoop.SettingNotNamedCause => UiLanguage.Say(english, "no encontré el nombre de ese ajuste en lo que dijiste",
+            "I didn't find that setting's name in what you said"),
         NativeTurnLoop.OfferedCause => UiLanguage.Say(english, "te lo ofrece BAXY; no lo pediste", "BAXY offers it; you did not ask"),
         NativeTurnLoop.ExitCause => UiLanguage.Say(english, "BAXY no puede volver a abrirse sola", "BAXY cannot open itself again"),
-        // CONS6: an app.open or app.close of an application the person's words did not name (MindStep.Unnamed).
+        // CONS6: an app.close of an application the person's words did not name (MindStep.Unnamed).
         NativeTurnLoop.UnnamedCause => UiLanguage.Say(english, "una app que no nombraste", "an app you did not name"),
         ToolProfile.OffCode => UiLanguage.Say(english, "está apagada en tu perfil; con tu sí se enciende sólo esta",
             "it is off in your tool profile; your yes turns on just this one"),
@@ -710,6 +807,21 @@ internal static class FieldStepProjection
         }
     }
 
-    private static string Clip(string text, int maximum) =>
-        text.Length <= maximum ? text : text[..(maximum - 1)].TrimEnd() + "…";
+    // FIXW13 (RVW13 §1): the cut never falls between the two halves of a character (an emoji), as MailSubject.FromText's
+    // does not: one half alone showed as «�» in the notification and the overlay.
+    private static string Clip(string text, int maximum)
+    {
+        if (text.Length <= maximum)
+        {
+            return text;
+        }
+
+        int end = maximum - 1;
+        if (end > 0 && char.IsHighSurrogate(text[end - 1]))
+        {
+            end--;
+        }
+
+        return text[..end].TrimEnd() + "…";
+    }
 }

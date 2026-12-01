@@ -1222,6 +1222,27 @@ public sealed class ExternalAdaptersTests
         });
     }
 
+    // NAV159 (HELD7 F13: «I opened it in Edge» with a receipt that named no browser): a page BAXY's own browser opened
+    // says so in its receipt, as the person's browser names itself.
+    [Test]
+    public async Task ANavigationInTheProductsBrowserSaysWhichBrowser()
+    {
+        using TemporaryDirectory temporary = new();
+        using var browser = new StubBrowserSession(
+            temporary.Path,
+            new(true, true, "https://example.com/", "https://example.com/final", "page-1", ""));
+        using var http = new HttpClient(new StubHttpHandler("<rss><channel></channel></rss>"));
+        using var adapter = new WebBrowserAdapter(browser, http);
+
+        ExternalCapabilityReceipt receipt = await adapter.InvokeAsync(
+            "browser.navigate",
+            Json("""{"url":"https://example.com/"}"""),
+            CancellationToken.None);
+
+        Assert.That(receipt.Result?.TryGetProperty("browser", out JsonElement named) == true ? named.GetString() : null,
+            Is.EqualTo("product"));
+    }
+
     [Test]
     public async Task BrowserControlReturnsOnlyObservedCdpPostread()
     {
@@ -7201,7 +7222,7 @@ public sealed class ExternalAdaptersTests
     }
 
     // Renew al máximo (auditoría de flujos): a search whose playback holds none of the words searched says so as a field
-    // of its own (queryMatched:false), never only in the titles; a playback that holds one carries no such field.
+    // of its own (SPOT3: queryWordsInNowPlaying:none), never only in the titles; a playback that holds one carries no such field.
     [TestCase("romeo santos propuesta indecente", "Propuesta Indecente - Spotify", false)]
     [TestCase("los bunkers bailando solo", "Los Bunkers - Spotify", true)]
     public async Task ASpotifySearchSaysWhenWhatPlaysHoldsNoneOfItsWords(
@@ -7224,9 +7245,10 @@ public sealed class ExternalAdaptersTests
         Assert.Multiple(() =>
         {
             Assert.That(receipt.Verified, Is.True);
-            Assert.That(receipt.Result!.Value.TryGetProperty("queryMatched", out JsonElement field), Is.EqualTo(!matched));
+            Assert.That(receipt.Result!.Value.TryGetProperty("queryWordsInNowPlaying", out JsonElement field), Is.EqualTo(!matched));
             if (!matched)
-                Assert.That(field.ValueKind, Is.EqualTo(JsonValueKind.False));
+                Assert.That(field.GetString(), Is.EqualTo("none"));
+            Assert.That(receipt.Result!.Value.TryGetProperty("queryMatched", out _), Is.False);
         });
     }
 

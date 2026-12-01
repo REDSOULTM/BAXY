@@ -51,7 +51,7 @@ class _Server:
     def restore_prefix(self, key: str) -> dict[str, Any] | None:
         return self.disk.get(key)
 
-    def read_prefix(self, body: dict[str, Any], on_progress: Any = None) -> dict[str, Any]:
+    def read_prefix(self, body: dict[str, Any], on_progress: Any = None, on_working: Any = None) -> dict[str, Any]:
         self.read.append(body)
         return {"usage": {"prompt_tokens": 45000}}
 

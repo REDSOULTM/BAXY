@@ -288,10 +288,23 @@ def main() -> int:
                     # (a first turn sent earlier waited behind the warm-up and timed out, 2026-10-15). Each advance of
                     # the server through the prefix is told to the App (uso 84): it waits while they come, never on a
                     # fixed budget a slow GPU would run out (LlmServer.read_prefix).
+                    # ARR6: a window with no progress in which the server still worked (its page faults) gives the
+                    # App's window for this request its whole length again, with no tokens to show; ARR7: a window of
+                    # the model's load in which it read its disk or touched pages, too (LlmServer._wait_health).
+                    working = lambda rid=request_id: protocol.write_message({"type": "progress", "id": rid})
                     try:
-                        server.wait_ready(600)
+                        try:
+                            # ARR7: the load ends itself (_wait_health, LOAD_CEILING_S from the server's launch at the
+                            # latest, which came before this request); a window more, for its last look (an /health of
+                            # up to 2 s, VELX2's wait for a server it closes), so this wait does not cut it first.
+                            server.wait_ready(LlmServer.LOAD_CEILING_S + LlmServer.LOAD_WINDOW_S, on_working=working)
+                        except Exception as error:
+                            mind.loaded(type(error).__name__)
+                            raise
+                        mind.loaded(None)
                         mind.warm(lambda done, total, rid=request_id: protocol.write_message(
-                            {"type": "progress", "id": rid, "done": done, "total": total, **progress_facts(server)}))
+                            {"type": "progress", "id": rid, "done": done, "total": total, **progress_facts(server)}),
+                            on_working=working)
                     except Exception as error:  # noqa: BLE001 - told to the App as a startup failure
                         reply = protocol.error_reply(request_id, "request_failed", "catalog_runtime_failure")
                         reply["startup"] = server.startup_failure(error)

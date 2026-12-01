@@ -454,6 +454,104 @@ public sealed class ExternalCapabilityHandlerTests
         });
     }
 
+    // LEYOPE1 (LEY159L §1c, SAYL159 §2): «súmale 53» with the Calculator showing 47. The person's words no longer put «+»
+    // before the model's «53» (SaidVerbs.Operate went); the refusal of a number alone, before anything is pressed, reads
+    // what the display shows when the Calculator is already open and names the four operators alike: the model reads
+    // their words and picks. No call is written out to be copied (LEYOPE1B, H3-4: the first one offered was pressed). The
+    // read opens nothing and presses nothing.
+    [Test]
+    public async Task ANumberAloneWithTheCalculatorOpenSaysWhatItShowsAndTheOperators()
+    {
+        var runner = new CapturingRunner("""{"ok":true,"value":"47","displayName":"Display is 47","calculator":"store"}""");
+        OperationOutcome outcome = await Calculator(runner, "53");
+        using JsonDocument facts = JsonDocument.Parse(
+            OperationVisibleFacts.FromOutcome("calculator.expression.evaluate", outcome));
+        JsonElement observed = facts.RootElement.GetProperty("observed");
+        string next = observed.TryGetProperty("next", out JsonElement said) ? said.GetString() ?? "" : "";
+        string script = runner.Arguments.Count > 3 ? runner.Arguments[3] : "";
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.Succeeded, Is.False);
+            Assert.That(outcome.EffectMayHaveOccurred, Is.False);
+            Assert.That(facts.RootElement.GetProperty("error").GetString(), Is.EqualTo("calculator_expression_invalid"));
+            Assert.That(observed.GetProperty("reasons").EnumerateArray().Select(reason => reason.GetString()),
+                Is.EqualTo(new[] { "no_operator" }));
+            Assert.That(observed.TryGetProperty("display", out JsonElement display) ? display.GetString() : null,
+                Is.EqualTo("47"));
+            Assert.That(next, Does.StartWith("53 alone has no operator: it computes nothing, and nothing was pressed"));
+            Assert.That(next, Is.EqualTo("53 alone has no operator: it computes nothing, and nothing was pressed: the "
+                + "Calculator still shows 47. An operator before 53 continues from 47 (+53, -53, *53 or /53, the one the "
+                + "person asked for)"));
+            Assert.That(next, Does.Not.Contain(WireNames.Of("calculator.expression.evaluate")));
+            Assert.That(script, Does.Contain("CalculatorResults"));
+            Assert.That(script, Does.Not.Contain("InvokePattern"));
+            Assert.That(script, Does.Not.Contain("Start-Process"));
+        });
+    }
+
+    // LEYOPE1: with no Calculator window (or a display that is not a number) nothing is read and nothing is opened for a
+    // refusal: no display, and the number alone says what it said before.
+    [TestCase("""{"ok":false,"error":"calculator_window_not_found"}""")]
+    [TestCase("""{"ok":true,"value":"","displayName":"No se puede dividir entre cero","calculator":"store"}""")]
+    public async Task ANumberAloneWithNothingReadSaysNoDisplay(string scriptOutput)
+    {
+        OperationOutcome outcome = await Calculator(scriptOutput, "53");
+        using JsonDocument facts = JsonDocument.Parse(
+            OperationVisibleFacts.FromOutcome("calculator.expression.evaluate", outcome));
+        JsonElement observed = facts.RootElement.GetProperty("observed");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.EffectMayHaveOccurred, Is.False);
+            Assert.That(observed.TryGetProperty("display", out _), Is.False);
+            Assert.That(observed.GetProperty("next").GetString(), Is.EqualTo("53 alone has no operator: it computes "
+                + "nothing, and nothing was pressed; +53 continues from the number the display shows now, without "
+                + "reading it first"));
+        });
+    }
+
+    // LEYOPE1B (revisor, B1): the read of the display is an extra, never the refusal's price. A read that times out or
+    // cannot start (a hung window holding UI Automation) leaves the refusal as it was, with no display, and is given a
+    // short budget, not the minute a press gets.
+    [TestCase(typeof(TimeoutException))]
+    [TestCase(typeof(IOException))]
+    public async Task ANumberAloneWhoseReadFailsIsStillRefusedWithoutTheDisplay(Type failure)
+    {
+        var runner = new FailingRunner((Exception)Activator.CreateInstance(failure)!);
+        OperationOutcome outcome = await Calculator(runner, "53");
+        using JsonDocument facts = JsonDocument.Parse(
+            OperationVisibleFacts.FromOutcome("calculator.expression.evaluate", outcome));
+        JsonElement observed = facts.RootElement.GetProperty("observed");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.ErrorCode, Is.EqualTo("calculator_expression_invalid"));
+            Assert.That(outcome.EffectMayHaveOccurred, Is.False);
+            Assert.That(observed.GetProperty("reasons").EnumerateArray().Select(reason => reason.GetString()),
+                Is.EqualTo(new[] { "no_operator" }));
+            Assert.That(observed.TryGetProperty("display", out _), Is.False);
+            Assert.That(observed.GetProperty("next").GetString(), Does.StartWith("53 alone has no operator"));
+            Assert.That(runner.Timeout, Is.LessThanOrEqualTo(TimeSpan.FromSeconds(10)));
+        });
+    }
+
+    // LEYOPE1: another refused shape reads nothing: no script runs for it.
+    [TestCase("2++3")]
+    [TestCase("5 3")]
+    [TestCase("√9")]
+    public async Task AnotherRefusedShapeRunsNoScript(string expression)
+    {
+        var runner = new CapturingRunner("""{"ok":true,"value":"47"}""");
+        OperationOutcome outcome = await Calculator(runner, expression);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.ErrorCode, Is.EqualTo("calculator_expression_invalid"));
+            Assert.That(runner.Arguments, Is.Empty);
+        });
+    }
+
     // BAXY Renew cu (C14): an empty code from a provider is no code: it becomes the generic one, never «» in the journal
     // (journaled as «», the engine did not start again on that profile).
     [Test]
@@ -600,6 +698,18 @@ public sealed class ExternalCapabilityHandlerTests
         {
             Arguments = arguments;
             return ValueTask.FromResult(new ExternalProcessResult(0, output, ""));
+        }
+    }
+
+    private sealed class FailingRunner(Exception failure) : IExternalProcessRunner
+    {
+        public TimeSpan Timeout { get; private set; }
+
+        public ValueTask<ExternalProcessResult> RunAsync(
+            string executable, IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken cancellationToken)
+        {
+            Timeout = timeout;
+            return ValueTask.FromException<ExternalProcessResult>(failure);
         }
     }
 

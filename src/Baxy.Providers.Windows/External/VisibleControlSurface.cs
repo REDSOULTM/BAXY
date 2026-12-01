@@ -1294,7 +1294,8 @@ internal static partial class VisibleControlSurface
     }
 
     /// <summary>
-    /// Uso real 2026-10-21 (artifacts/renew/uso/PLAN_GENERAL.md, A1): the toolkit a window is built with, read from its
+    /// Uso real 2026-10-21 (artifacts/renew/uso/PLAN_GENERAL.md, outside the repository, A1): the toolkit a window is
+    /// built with, read from its
     /// own class and its child windows' classes as each toolkit names them, which says what its accessibility can give.
     /// «chromium» (Chromium, Electron, WebView2: a tree built on demand), «cef» (Chromium embedded in another program,
     /// whose tree that program decides: Steam's three nodes), «unreal» (Slate, with any web view painted onto a texture:

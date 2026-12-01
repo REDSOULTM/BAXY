@@ -57,7 +57,7 @@ def _held(mind, step, app: str, said: str) -> None:
     assert len(told) == 1 and told[0]["appId"] == app and told[0]["error"] == "application_not_named"
     assert told[0]["theirWords"] == said
     # The same call again does not open by itself: it goes to the App for the person's «sí» (CONS1).
-    assert step["kind"] == "action" and step["arguments"]["appId"] == app and step["unnamed"] is True
+    assert step["kind"] == "action" and step["arguments"]["appId"] == app and "unnamed" not in step  # CONF1: no longer marked
 
 
 def _ran(mind, step, app: str) -> None:

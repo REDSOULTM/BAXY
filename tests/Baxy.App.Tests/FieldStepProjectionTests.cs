@@ -30,6 +30,54 @@ public sealed class FieldStepProjectionTests
         });
     }
 
+    // SPOT3: a search whose now-playing holds none of its words is no «Verificado»: the doubtful chip, saying that.
+    [Test]
+    public void ASearchWhoseNowPlayingHoldsNoWordOfItIsTheDoubtfulChip()
+    {
+        JsonObject view = Finished(OperationStatuses.Completed, verified: true, new JsonObject
+        {
+            ["status"] = "completed",
+            ["verification"] = OperationVisibleFacts.VerificationQueryWordsNone,
+            ["observed"] = new JsonObject { ["queryWordsInNowPlaying"] = "none", ["observedNowPlaying"] = "a" },
+        });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That((string?)view["status"], Is.EqualTo("doubt"));
+            Assert.That((string?)view["reason"], Is.EqualTo("Lo que suena no lleva las palabras de lo buscado"));
+            Assert.That((string?)view["obs"], Does.StartWith("Lo que suena no lleva las palabras de lo buscado"));
+            Assert.That((string?)view["obs"], Does.Not.Contain("Verificado"));
+        });
+    }
+
+    // SPOT4: the mind reads this call as «completado y verificado» (today's line, so the model sees what it sees today);
+    // the card is where the data is said, in both languages: never «Verificado» / «Verified» for it, and no field of the
+    // chip (status, first words, reason, observations) carries the word.
+    [TestCase(false, "Lo que suena no lleva las palabras de lo buscado")]
+    [TestCase(true, "What is playing holds none of the words asked for")]
+    public void ASearchWhoseNowPlayingHoldsNoWordOfItIsNeverVerifiedOnTheCard(bool english, string said)
+    {
+        JsonObject view = Finished(OperationStatuses.Completed, verified: true, new JsonObject
+        {
+            ["status"] = "completed",
+            ["verification"] = OperationVisibleFacts.VerificationQueryWordsNone,
+            ["observed"] = new JsonObject
+            {
+                ["query"] = "q", ["beforeNowPlaying"] = "b", ["observedNowPlaying"] = "a", ["queryWordsInNowPlaying"] = "none",
+                ["playbackStatus"] = "playing",
+            },
+        }, english: english, operation: "media.play.query");
+
+        string shown = view.ToJsonString();
+        Assert.Multiple(() =>
+        {
+            Assert.That((string?)view["status"], Is.EqualTo("doubt"), "the playback was seen: «may have run» would be less than is known");
+            Assert.That((string?)view["reason"], Is.EqualTo(said));
+            Assert.That((string?)view["obs"], Does.StartWith(said));
+            Assert.That(shown, Does.Not.Contain("Verificado").And.Not.Contain("Verified"));
+        });
+    }
+
     [Test]
     public void TheObservedFactsFollowTheVerificationAndNeverRepeatIt()
     {
@@ -234,7 +282,13 @@ public sealed class FieldStepProjectionTests
     }
 
     [TestCase(OperationStatuses.Rejected, "unknown_operation", "skip", "No se ejecutó: esa acción no existe")]
-    [TestCase(OperationStatuses.Rejected, "channel_not_said", "skip", "No se ejecutó: no nombraste ese canal")]
+    // RVW16 B1 (same mould): the channel and the application are compared by their form too (an alias the alias data do
+    // not know, a name the ear wrote otherwise), and only with what was said now and just before: neither says more.
+    [TestCase(OperationStatuses.Rejected, "channel_not_said", "skip", "No se ejecutó: no encontré ese canal en lo que dijiste ahora ni justo antes")]
+    [TestCase(OperationStatuses.Rejected, "application_not_said", "skip", "No se ejecutó: no encontré esa aplicación en lo que dijiste ahora ni justo antes")]
+    // RVW15 (6): NAV159's refusal says in words that the site was not found in what the person said, never its code.
+    // RVW16 B1: only the form of the site's name is compared, so it never says they did not name it («güiquipedia»).
+    [TestCase(OperationStatuses.Rejected, "site_not_said", "skip", "No se ejecutó: no encontré ese sitio en lo que dijiste")]
     [TestCase(OperationStatuses.Failed, "provider_failed", "fail", "Falló · provider_failed")]
     public void ACallThatDidNotCompleteSaysHowItEnded(string status, string error, string shown, string reason)
     {
@@ -245,6 +299,25 @@ public sealed class FieldStepProjectionTests
             Assert.That((string?)view["status"], Is.EqualTo(shown));
             Assert.That((string?)view["reason"], Is.EqualTo(reason));
         });
+    }
+
+    [TestCase("channel_not_said", "Not run: I didn't find that channel in what you said now or just before")]
+    [TestCase("application_not_said", "Not run: I didn't find that app in what you said now or just before")]
+    public void AChannelOrAnApplicationNotFoundInTheirWordsSaysSoInEnglish(string error, string reason)
+    {
+        JsonObject view = Finished(OperationStatuses.Rejected, verified: false,
+            new JsonObject { ["status"] = OperationStatuses.Rejected, ["error"] = error }, english: true);
+
+        Assert.That((string?)view["reason"], Is.EqualTo(reason));
+    }
+
+    [Test]
+    public void ANavigationToASiteNobodyNamedSaysSoInEnglishToo()
+    {
+        JsonObject view = Finished(OperationStatuses.Rejected, verified: false,
+            new JsonObject { ["status"] = OperationStatuses.Rejected, ["error"] = "site_not_said" }, english: true);
+
+        Assert.That((string?)view["reason"], Is.EqualTo("Not run: I didn't find that site in what you said"));
     }
 
     // VIS3 (VIVO6 fila 4): «Actualízate» on the latest version was «✕ No pude · Falló · baxy_update_already_latest». A call
@@ -361,6 +434,151 @@ public sealed class FieldStepProjectionTests
         });
     }
 
+    // MSGV2 (MSG159L V2, HELD7 D01): the card of a message showed its text cut at 47 characters and «…», and neither who
+    // it goes to nor by which app: the person said «sí» to a text they had not seen (invariant 4: the confirmation is
+    // bound to the exact invocation). The card of every call that sends words to someone shows those words whole, as
+    // they go, and where they go.
+    private const string LongText = "Llego a las ocho y cuarto, el metro va lentísimo hoy y no hay manera de que avance; "
+        + "guárdame sitio, que voy corriendo ya";
+
+    [TestCase("message.send", """{"channel":"whatsapp","recipient":"Lucía Prado"}""", false, "Para Lucía Prado · por WhatsApp")]
+    [TestCase("message.send", """{"channel":"discord","recipient":"Lucía Prado"}""", true, "To Lucía Prado · on Discord")]
+    // message.send.test goes to the owner's test destination, never to the one named (ProductCatalog): the card says so.
+    [TestCase("message.send.test", """{"channel":"whatsapp","requestedRecipient":"Lucía Prado"}""", false,
+        "A tu destino de prueba de WhatsApp, no a «Lucía Prado»")]
+    [TestCase("message.send.test", """{"channel":"email","requestedRecipient":"Lucía Prado"}""", true,
+        "To your test mailbox, not to «Lucía Prado»")]
+    [TestCase("email.send", """{"to":"lucia@example.com","subject":"Retraso"}""", false, "Para lucia@example.com · por correo")]
+    // RVMSGV2 / FIXW13 (RVW13 §3): Outlook's reply is bound to the mail it answers (MicrosoftAccountAdapter); whether that
+    // mail goes quoted below is Outlook's setting, which the code does not know: the card does not say it.
+    [TestCase("email.latest.reply", """{"expectedMessageId":"m-1"}""", false,
+        "A quien envió el último correo, como respuesta a ese correo")]
+    [TestCase("email.latest.reply", """{"expectedMessageId":"m-1"}""", true,
+        "To whoever sent the latest email, as a reply to that email")]
+    public void TheCardOfAMessageShowsItsWholeTextAndWhereItGoes(string operation, string given, bool english, string target)
+    {
+        Assert.That(LongText, Has.Length.EqualTo(120));
+        JsonObject arguments = JsonNode.Parse(given)!.AsObject();
+        arguments["text"] = LongText;
+        Assert.That(ProductCatalog.TryGet(operation, out ProductOperationDescriptor? descriptor), Is.True);
+
+        JsonObject card = FieldStepProjection.Card("k1", "confirm", operation, arguments, descriptor!.Risk,
+            DateTimeOffset.UtcNow.AddMinutes(2), context: null, english);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That((string?)card["text"], Is.EqualTo(LongText), "the words that go, whole");
+            Assert.That((string?)card["target"], Is.EqualTo(target), "who and by which app, never the text cut");
+        });
+    }
+
+    // RVMSGV2: an email's card says the subject that goes, as the provider makes it (MailSubject): the one given, or its
+    // text's first line, cut to 75 characters and «…» past 78. The test mail's, from the start of its text.
+    private const string Subject75 = "Llego a las ocho y cuarto, el metro va lentísimo hoy y no hay manera de que";
+
+    [TestCase("email.send", """{"subject":" Retraso "}""", LongText, false, "Asunto: «Retraso»")]
+    [TestCase("email.send", "{}", LongText, false, "Asunto (su primera línea): «" + Subject75 + "…»")]
+    [TestCase("email.send", """{"subject":null}""", "Hola Lucía\nllego tarde", true, "Subject (its first line): «Hola Lucía»")]
+    [TestCase("message.send.test", """{"channel":"email","requestedRecipient":"Lucía"}""", LongText, false,
+        "Asunto (el comienzo del texto): «" + Subject75 + "…»")]
+    public void TheCardOfAnEmailSaysTheSubjectThatGoes(string operation, string given, string text, bool english, string subject)
+    {
+        JsonObject arguments = JsonNode.Parse(given)!.AsObject();
+        arguments["to"] = "lucia@example.com";
+        arguments["text"] = text;
+
+        JsonObject card = FieldStepProjection.Card("k1", "confirm", operation, arguments, OperationRisks.ExternalCommunication,
+            DateTimeOffset.UtcNow.AddMinutes(2), context: null, english);
+
+        Assert.That((string?)card["subject"], Is.EqualTo(subject));
+    }
+
+    // Text is the words as they go: never trimmed, its lines kept. A card of another call has no text of its own.
+    [Test]
+    public void TheCardsTextIsTheWordsAsTheyGoAndOnlyForWhatSendsThem()
+    {
+        const string Lines = "  Hola:\n\nllego tarde.\n";
+        JsonObject message = FieldStepProjection.Card("k1", "confirm", "message.send",
+            new JsonObject { ["channel"] = "whatsapp", ["recipient"] = "Lucía", ["text"] = Lines },
+            OperationRisks.ExternalCommunication, DateTimeOffset.UtcNow.AddMinutes(2), context: null, english: false);
+        JsonObject other = FieldStepProjection.Card("k1", "confirm", "input.text.type",
+            new JsonObject { ["text"] = LongText }, OperationRisks.LowReversible, DateTimeOffset.UtcNow.AddMinutes(2),
+            context: null, english: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That((string?)message["text"], Is.EqualTo(Lines));
+            Assert.That(message.ContainsKey("subject"), Is.False);
+            Assert.That(other.ContainsKey("text"), Is.False);
+            Assert.That((string?)other["target"], Does.EndWith("…").And.Length.EqualTo(48), "as before");
+        });
+    }
+
+    // What the overlay and the Windows notification say of it: as much of the text as fits, and, when it is cut, that it
+    // is and where it is whole, said first (RVMSGV2: Windows shows a notification's first lines only).
+    [TestCase(false, 400, false)]
+    [TestCase(false, 60, true)]
+    [TestCase(true, 60, true)]
+    public void TheShortFormOfAMessageSaysFirstWhenItsTextIsCut(bool english, int maximum, bool cut)
+    {
+        var arguments = new JsonObject { ["channel"] = "whatsapp", ["recipient"] = "Lucía", ["text"] = LongText };
+
+        string said = FieldStepProjection.Outgoing("message.send", arguments, english, maximum)!;
+
+        string to = english ? "To Lucía · on WhatsApp: «" : "Para Lucía · por WhatsApp: «";
+        Assert.Multiple(() =>
+        {
+            Assert.That(said, cut
+                ? Does.StartWith((english ? "Text cut (whole in BAXY's window) · " : "Texto recortado (entero en la ventana de BAXY) · ") + to)
+                : Is.EqualTo(to + LongText + "»"));
+            Assert.That(said, cut ? Does.Not.Contain(LongText).And.EndWith("…»") : Does.Not.Contain("recortado"));
+            Assert.That(FieldStepProjection.Outgoing("app.open", new JsonObject { ["appId"] = "Calculadora" }, english, maximum),
+                Is.Null);
+        });
+    }
+
+    // FIXW13 (RVW13 §1): the cut of a short text never leaves half of an emoji (MailSubject.FromText does the same check).
+    [TestCase(58)]
+    [TestCase(59)]
+    public void TheShortFormOfAMessageNeverCutsAnEmojiInHalf(int emojiAt)
+    {
+        string text = new string('a', emojiAt) + "😀" + new string('b', 40);
+
+        string said = FieldStepProjection.Short("Para Lucía", null, text, english: false, maximum: 60);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(said, Does.StartWith("Texto recortado"));
+            for (int i = 0; i < said.Length; i++)
+            {
+                if (char.IsHighSurrogate(said[i]))
+                {
+                    Assert.That(i + 1 < said.Length && char.IsLowSurrogate(said[i + 1]), Is.True, "a high half at " + i + " has its low half");
+                    i++;
+                }
+                else
+                {
+                    Assert.That(char.IsLowSurrogate(said[i]), Is.False, "a low half at " + i + " has its high half");
+                }
+            }
+        });
+    }
+
+    // RVMSGV2: a short text of many lines is as tall as its lines: past eight it is cut, and says so, as a long one.
+    [Test]
+    public void TheShortFormOfAMessageOfManyLinesSaysItIsCut()
+    {
+        string text = string.Join('\n', Enumerable.Range(1, 12).Select(static n => "línea " + n));
+
+        string said = FieldStepProjection.Short("Para Lucía", null, text, english: false, maximum: 400);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(said, Does.StartWith("Texto recortado (entero en la ventana de BAXY) · Para Lucía: «línea 1\n"));
+            Assert.That(said, Does.EndWith("línea 8…»").And.Not.Contain("línea 9"));
+        });
+    }
+
     // Auditoría de la App: a read of a page held by the person's own turn has no risk label; its card says why it asks.
     // Uso real 02-11: a page opened in the browser, held the same way, said «llega a otra persona» too, which it does not.
     [TestCase("host_not_from_session", "web.fetch", "va a un sitio que nadie dio")]
@@ -371,6 +589,9 @@ public sealed class FieldStepProjectionTests
     // PROC1: a search with none of their words, made again, waits for their «sí»: its card says why.
     [TestCase("query_not_said", "media.play.youtube", "busca algo que no dijiste")]
     [TestCase("query_not_said", "web.search", "busca algo que no dijiste")]
+    // FIXW17 (RVW17B B4): a setting none of whose names the mind found among the person's words (setting_not_named, by
+    // form alone): the card says what it did not find there, never that they did not name it (same mold as site_not_said).
+    [TestCase("setting_not_named", "baxy.settings.set", "no encontré el nombre de ese ajuste en lo que dijiste")]
     [TestCase(null, "web.fetch", null)]
     public void TheCardOfACallThePersonsTurnHeldSaysWhy(string? cause, string operation, string? said)
     {
@@ -379,6 +600,17 @@ public sealed class FieldStepProjectionTests
             DateTimeOffset.UtcNow.AddMinutes(2), context: null, english: false, cause: cause);
 
         Assert.That((string?)card["risk"], Is.EqualTo(said));
+    }
+
+    // FIXW17 (RVW17B B4): the same in English.
+    [Test]
+    public void TheCardOfASettingNotFoundAmongTheirWordsSaysSoInEnglish()
+    {
+        Assert.That(ProductCatalog.TryGet("baxy.settings.set", out ProductOperationDescriptor? descriptor), Is.True);
+        JsonObject card = FieldStepProjection.Card("k1", "confirm", "baxy.settings.set", new JsonObject(), descriptor!.Risk,
+            DateTimeOffset.UtcNow.AddMinutes(2), context: null, english: true, cause: "setting_not_named");
+
+        Assert.That((string?)card["risk"], Is.EqualTo("I didn't find that setting's name in what you said"));
     }
 
     // Revisión 2026-10-25: «Qué puedo hacer» said input.pointer.control never asks, but its click asks in normal mode

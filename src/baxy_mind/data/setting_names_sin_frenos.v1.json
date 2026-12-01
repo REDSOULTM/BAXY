@@ -1,0 +1,35 @@
+{
+  "about": "LEYSET1B: the names aid «said_setting» weighs the person's words against in Bypass («Sin frenos») only: SET159's list as it was, with everyday words written by hand («recuadro», «letras», «pitido»). In Normal mode the names are the system's data alone (setting_names.v1.json, scripts/setting_names.py) and a setting none of them names goes to the person's «sí»; in Bypass there is no «sí», and held with the data alone the 4B said false things («seguiré en la bandeja» unchanged; banco LEYSET1B), so this list stays there: a debt of the law, declared in INFORME_LEYSET1B for APLAZADOS. A setting is said when every word of three letters or more of one of its names is alike a word the person said (or BAXY said and they heard). «values»: for the settings whose value is a name of its own (language, tool profile, proposals), the names of each value count as the setting said. A name only lets a call by: nothing here reads what the person meant, and a setting is held only when none of its names is among their words.",
+  "settings": {
+    "accessible_mode": {"es": ["Modo accesible", "accesible", "accesibilidad", "contraste", "letras", "letra", "texto grande", "botones grandes"], "en": ["Accessible mode", "accessible", "accessibility", "contrast", "larger text", "bigger text", "text bigger", "bigger buttons"]},
+    "close_to_tray": {"es": ["Al cerrar, seguir en la bandeja", "bandeja", "segundo plano"], "en": ["On close, stay in the tray", "tray", "background"]},
+    "confirmation_bypass": {"es": ["Sin frenos", "Bypass", "confirmación", "confirmaciones", "modo normal", "permiso"], "en": ["No brakes", "Bypass", "confirmation", "confirmations", "normal mode", "permission"]},
+    "echo_cancel": {"es": ["Ignorar lo que suena en el PC", "eco"], "en": ["Ignore what the PC plays", "echo"]},
+    "language": {"es": ["Idioma", "lengua"], "en": ["Language"]},
+    "minimize_to_tray": {"es": ["Al minimizar, ir a la bandeja", "bandeja", "minimizar", "segundo plano"], "en": ["On minimize, go to the tray", "tray", "minimize", "background"]},
+    "no_interrupt_calls": {"es": ["No interrumpir en llamadas", "interrumpir", "llamadas", "videollamada"], "en": ["Don't interrupt in calls", "interrupt", "calls"]},
+    "no_interrupt_games": {"es": ["No interrumpir en juegos", "interrumpir", "juegos", "jugando"], "en": ["Don't interrupt in games", "interrupt", "games", "gaming"]},
+    "no_interrupt_videos": {"es": ["No interrumpir en vídeos", "interrumpir", "vídeos", "Vídeo a pantalla completa", "películas"], "en": ["Don't interrupt in videos", "interrupt", "videos", "Full-screen video", "movies"]},
+    "overlay": {"es": ["Overlay", "superposición", "esquina", "recuadro", "cuadrito"], "en": ["Overlay", "corner", "small window", "little window", "little box"]},
+    "proposals": {"es": ["Propuestas", "sugerencias"], "en": ["Proposals", "suggestions"]},
+    "screen": {"es": ["Mirar la pantalla", "pantalla"], "en": ["Look at the screen", "screen"]},
+    "tool_profile": {"es": ["Perfil de herramientas", "perfil", "herramientas"], "en": ["Tool profile", "profile", "tools"]},
+    "update_notice": {"es": ["Avisar de versiones nuevas", "versiones", "versión", "actualizaciones", "actualización"], "en": ["Tell me about new versions", "versions", "version", "updates", "update"]},
+    "voice": {"es": ["Voz", "Silenciar su voz", "hablar", "por escrito", "cállate"], "en": ["Voice", "speak", "speaking", "aloud", "talk"]},
+    "wait_notice": {"es": ["Decir «Un momento»", "Un momento"], "en": ["Say «One moment»", "One moment"]},
+    "wake_sound": {"es": ["Sonido al despertar", "sonido", "pitido"], "en": ["Wake sound", "sound", "beep", "chime"]},
+    "weather": {"es": ["Clima", "tiempo", "pronóstico"], "en": ["Weather", "forecast"]},
+    "web_search": {"es": ["Búsqueda web", "buscar", "búsquedas", "internet"], "en": ["Web search", "search", "internet"]}
+  },
+  "values": {
+    "english": ["inglés", "English"],
+    "spanish": ["español", "castellano", "Spanish"],
+    "esencial": ["Esencial", "Essential"],
+    "diario": ["Diario", "Everyday"],
+    "avanzado": ["Avanzado", "Advanced"],
+    "completo": ["Completo", "Complete"],
+    "30m": ["30 minutos", "media hora", "30 minutes", "half an hour"],
+    "1h": ["una hora", "1 hora", "horita", "an hour", "1 hour", "one hour"],
+    "tomorrow": ["mañana", "tomorrow"]
+  }
+}

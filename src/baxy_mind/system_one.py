@@ -1,12 +1,14 @@
 """System One, layer 2: a small decision model (Laya, tuned on BAXY's requests) beside Qwen, on the CPU.
 
 It answers one typed question — which of Qwen's own candidates the person asked for — with calibrated probabilities, in
-one pass (llama-server's /v1/systemone). Phase 0 (scripts/renew/system_one, 2026-10-21): tuned laya-multilingual 322M,
+one pass (llama-server's /v1/systemone). Phase 0 (scripts/renew/system_one, outside the repository, 2026-10-21): tuned
+laya-multilingual 322M,
 on the 152 held-out real requests, 94.1 % against Qwen's 92.1 %; when Qwen doubted (< 0.6) and Laya disagreed, asking
 instead held 6 of 9 wrong actions with no extra question. 576 MiB of RAM; with no GPU device at all (-dev none, al
 máximo 3.1) ~690 ms p50 per question on the notebook's CPU (~140 ms while the CUDA build still offloaded it).
 
-The question is written here, once: training (build_kev_data.py) and serving read the same words.
+The question is written here, once: training (build_kev_data.py, outside the repository) and serving read the same
+words.
 """
 from __future__ import annotations
 
@@ -168,8 +170,8 @@ class SystemOne:
         started = time.monotonic()
         # The order of the options moves the answer («cierra el spotify»: close the app 0.52 listed second, 0.94 first;
         # 2026-10-21): asked in both orders, the probabilities averaged. One after the other: both at once on two slots
-        # (-np 2) took the same time with the same answers (w6-lat, scripts/renew/system_one/medir_ordenes.py: the CPU
-        # pass is the cost), and an encoder has no prompt prefix to keep between the two.
+        # (-np 2) took the same time with the same answers (w6-lat, scripts/renew/system_one/medir_ordenes.py, outside
+        # the repository: the CPU pass is the cost), and an encoder has no prompt prefix to keep between the two.
         totals: dict[str, float] = {}
         try:
             for order in (list(options), list(reversed(options))):

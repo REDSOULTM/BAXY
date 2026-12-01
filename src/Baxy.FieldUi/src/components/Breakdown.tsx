@@ -112,7 +112,7 @@ export function Breakdown({ failure, cause = null, memory = null, read = null, c
       <div className="hd"><span className="tag">{t('Avería', 'Breakdown')}</span></div>
       <div className="ti" id="bx-breakdown-ti">{t.w(text.title)}</div>
       <div className="tg" id="bx-breakdown-tg">{failure === 'engine_unavailable' && startedOnlyOnce(cause, card) ? (onProcessor ? t.w(ON_PROCESSOR_TEXT) + ' ' : '') : t.w(text.body) + ' '}
-        {failure === 'engine_unavailable' && causeText(cause, t) ? t('El modelo no pudo cargarse: ', 'The model could not load: ') + causeText(cause, t, memory, read, card) + '. ' + causeAdvice(cause, t, card, read) : ''}</div>
+        {failure === 'engine_unavailable' && causeText(cause, t) ? t('El modelo no pudo cargarse: ', 'The model could not load: ') + causeText(cause, t, memory, read, card) + '. ' + (causeAdvice(cause, t, card, read) ?? '') : ''}</div>
       {refused ? <div className="tg">{refused}</div> : null}
       <div className="ft">
         <span></span>

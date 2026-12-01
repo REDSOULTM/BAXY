@@ -374,6 +374,73 @@ public sealed class RailCountsOnlyTheActiveMindTests
         }
     }
 
+    /// <summary>
+    /// FIL6 (FIL6L 4a): the profile is changed between the mind's hello and the moment its catalog is configured (the wait for
+    /// the core's catalog in between). The mind takes the profile the file says as it is configured; the rail said the hello's
+    /// figure (the old profile's) until «Listo», the whole reading of the prefix. It says what the mind took as soon as it is
+    /// configured.
+    /// </summary>
+    [Test]
+    public async Task TheRailSaysTheFigureTheMindIsConfiguredWithAsSoonAsItIsConfigured()
+    {
+        using var fake = new FakeMind();
+        Baxy.Kernel.Policy.ToolProfileStore.WritePreset(fake.DataRoot, ToolProfile.Completo);
+        fake.Script(new JsonObject { ["hold"] = new JsonObject { ["catalog.configure"] = "go" } });
+        var catalog = new TaskCompletionSource<MindStartupCatalog>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var viewModel = new MainWindowViewModel();
+        await using (viewModel)
+        await using (var view = new ChannelHarness(viewModel))
+        {
+            int completo = ProductCatalog.ToolDescriptors.Count;
+            Task start = (Task)typeof(MainWindowViewModel).GetMethod("InitializeMindAsync", Private)!.Invoke(viewModel,
+                [catalog.Task, CancellationToken.None, CancellationToken.None])!;
+            Assert.That(await ViewModelHarness.UntilAsync(() => Surfaces(view).LastOrDefault() == completo), Is.True,
+                () => "the hello says Completo's figure: " + Said(view));
+
+            // The person chooses Esencial after the hello and before the catalog arrives: the mind is configured with it.
+            Baxy.Kernel.Policy.ToolProfileStore.WritePreset(fake.DataRoot, "esencial");
+            int esencial = viewModel.ToolProfileState.Kept;
+            Assert.That(esencial, Is.LessThan(completo));
+            catalog.SetResult(FakeMind.EmptyCatalog);
+            Assert.That(await fake.WaitSeenAsync("catalog.configure"), Is.True, "the mind is configured (and its reply held)");
+            bool told = await ViewModelHarness.UntilAsync(() => Surfaces(view).LastOrDefault() == esencial, 5);
+            string said = Said(view);
+            fake.Open("go");
+            await start;
+            Assert.That(told, Is.True, "configured with Esencial's tools, the rail still says Completo's until «Listo»: " + said);
+        }
+    }
+
+    /// <summary>
+    /// FIL6 (FIL6L 4c): the memory's switch moves between the moment the mind is configured (it is told the switch then) and
+    /// «Listo» (the whole reading of the prefix on a 4 GB card), in Esencial, where the set of tools withheld is the same either
+    /// way. The mind that came up keeps the fact it was configured with: it is relaunched on the switch as it is now, as it is
+    /// when the switch moves after «Listo»; before, it stayed with the old fact until another cause relaunched it.
+    /// </summary>
+    [Test]
+    public async Task TheMemorysSwitchMovedWhileTheMindLoadsRelaunchesItInEsencial()
+    {
+        using var fake = new FakeMind();
+        Baxy.Kernel.Policy.ToolProfileStore.WritePreset(fake.DataRoot, "esencial");
+        fake.Script(new JsonObject { ["hold"] = new JsonObject { ["catalog.configure"] = "go" } });
+        var viewModel = new MainWindowViewModel();
+        await using (viewModel)
+        await using (var view = new ChannelHarness(viewModel))
+        {
+            _engine = OtherModelWhileOwnLoadsTests.EngineUp(viewModel);
+            viewModel.ToolProfileState.MemoryOff = false;
+            Task start = ViewModelHarness.StartMindAsync(viewModel);
+            Assert.That(await fake.WaitSeenAsync("catalog.configure"), Is.True, "the mind is configured with the memory on");
+            viewModel.ToolProfileState.MemoryOff = true;
+            fake.Open("go");
+            await start;
+            bool relaunched = await ViewModelHarness.UntilAsync(() => fake.Requests("catalog.configure").Count >= 2
+                && viewModel.IsMindReady, 30);
+            OtherModelWhileOwnLoadsTests.CoreDown(viewModel);
+            Assert.That(relaunched, Is.True, "the mind came up knowing the memory on; the switch is off now and nothing relaunched it");
+        }
+    }
+
     private static SemaphoreSlim TurnGate(MainWindowViewModel viewModel) =>
         (SemaphoreSlim)typeof(MainWindowViewModel).GetField("_turnGate", Private)!.GetValue(viewModel)!;
 

@@ -29,6 +29,12 @@ internal sealed class FieldSessionStore
     private readonly string _directory;
     private readonly WindowsProtectedPayload _seal;
 
+    // FLAKY1 (5): one access to the conversations' files at a time, whichever store makes it. After each turn the App saves
+    // in the background, and the next turn's save, the close of the conversation and its opening met that save on the same
+    // file: a write failed on the shared .tmp and a read found the file out of place while File.Replace swapped it
+    // (/sessions/load answered 404).
+    private static readonly object Gate = new();
+
     internal FieldSessionStore(string dataRoot)
     {
         _directory = Path.Combine(dataRoot, "sessions");
@@ -49,6 +55,14 @@ internal sealed class FieldSessionStore
 
     internal IReadOnlyList<Session> List()
     {
+        lock (Gate)
+        {
+            return ListUnderGate();
+        }
+    }
+
+    private List<Session> ListUnderGate()
+    {
         var sessions = new List<Session>();
         if (!Directory.Exists(_directory))
         {
@@ -66,17 +80,40 @@ internal sealed class FieldSessionStore
         return [.. sessions.OrderByDescending(static s => s.Updated)];
     }
 
-    internal Session? Load(string id) => IsId(id) ? Read(PathOf(id)) : null;
-
-    internal bool Save(Session session)
+    internal Session? Load(string id)
     {
-        if (!Write(session))
+        lock (Gate)
         {
-            return false;
+            return IsId(id) ? Read(PathOf(id)) : null;
         }
+    }
 
-        Prune();
-        return true;
+    internal bool Save(Session session) => Save(() => session);
+
+    /// <summary>Saves what <paramref name="take"/> gives, taken when this save's turn comes: of two saves of the same
+    /// conversation the one written last holds the later picture of it.</summary>
+    internal bool Save(Func<Session> take)
+    {
+        lock (Gate)
+        {
+            if (!Write(take()))
+            {
+                return false;
+            }
+
+            Prune();
+            return true;
+        }
+    }
+
+    /// <summary>Changes a kept conversation as it is on the disk now (its name), with no save of another between the read and
+    /// the write. False when it is not kept, <paramref name="change"/> leaves it (null) or it could not be written.</summary>
+    internal bool Update(string id, Func<Session, Session?> change)
+    {
+        lock (Gate)
+        {
+            return Load(id) is { } kept && change(kept) is { } changed && Save(changed);
+        }
     }
 
     private bool Write(Session session)
@@ -121,11 +158,8 @@ internal sealed class FieldSessionStore
         }
     }
 
-    internal bool Rename(string id, string label)
-    {
-        Session? session = Load(id);
-        return session is not null && Save(session with { Label = label, LabelBy = LabelByPerson });
-    }
+    internal bool Rename(string id, string label) =>
+        Update(id, session => session with { Label = label, LabelBy = LabelByPerson });
 
     /// <summary>
     /// BAXY Renew al máximo 11.4 (identity: the memory «se puede borrar entera»; the mind's conversation here holds what
@@ -133,6 +167,14 @@ internal sealed class FieldSessionStore
     /// many conversations went.
     /// </summary>
     internal int DeleteAll(string? keep = null)
+    {
+        lock (Gate)
+        {
+            return DeleteAllUnderGate(keep);
+        }
+    }
+
+    private int DeleteAllUnderGate(string? keep)
     {
         if (!Directory.Exists(_directory))
         {
@@ -156,7 +198,7 @@ internal sealed class FieldSessionStore
     // Past the limit, the conversations touched longest ago go.
     private void Prune()
     {
-        foreach (Session old in List().Skip(MaximumSessions))
+        foreach (Session old in ListUnderGate().Skip(MaximumSessions))
         {
             Delete(PathOf(old.Id));
         }

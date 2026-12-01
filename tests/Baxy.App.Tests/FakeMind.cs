@@ -78,7 +78,13 @@ internal sealed class FakeMind : IDisposable
     }
 
     /// <summary>Every request of <paramref name="type"/> as the fake read it, in order.</summary>
-    internal IReadOnlyList<JsonObject> Requests(string type)
+    internal IReadOnlyList<JsonObject> Requests(string type) =>
+        [.. AllRequests().Where(request => (string?)request["type"] == type)];
+
+    /// <summary>Every request as the fake read it, in order. The fake's process appends to the log while the App sends:
+    /// it is read sharing writing and deleting (FLAKY1, FLAKYL test 2: File.ReadAllLines shares only reading and failed
+    /// with an IOException when it met the fake writing a request).</summary>
+    internal IReadOnlyList<JsonObject> AllRequests()
     {
         string log = Path.Combine(Folder, "requests.jsonl");
         if (!File.Exists(log))
@@ -90,7 +96,7 @@ internal sealed class FakeMind : IDisposable
         using var reader = new StreamReader(stream);
         return reader.ReadToEnd().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(static line => JsonNode.Parse(line) as JsonObject)
-            .Where(request => request is not null && (string?)request["type"] == type)
+            .Where(static request => request is not null)
             .Select(static request => request!)
             .ToList();
     }

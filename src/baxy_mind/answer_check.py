@@ -1065,7 +1065,7 @@ def check(answer: str, request: str, receipts: list[Receipt], session: list[Call
 
     # «Ya estaba». Feria 2026-10-27: a call repeated after it changed something comes back «unchanged» because of that
     # first call; only the first call of an operation with its arguments that ran in the turn tells what was so before.
-    changed = [r for r in receipts if r.get("completed") and _parsed(r).get("verification") == "readback"]
+    changed = [r for r in receipts if r.get("completed") and _parsed(r).get("verification") in ("readback", "query_words_none")]
     firsts = {(r.get("op"), json.dumps({k: v for k, v in (r.get("arguments") or {}).items() if v is not None},
                                        sort_keys=True, ensure_ascii=False)): r
               for r in reversed(receipts) if _parsed(r).get("status") != "not_run"}.values()

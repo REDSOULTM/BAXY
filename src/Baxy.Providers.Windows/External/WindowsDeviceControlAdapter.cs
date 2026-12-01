@@ -1050,12 +1050,9 @@ internal sealed partial class WindowsDeviceControlAdapter : IExternalOperationAd
 
         """;
 
-    internal const string CalculatorScript = """
-        $ErrorActionPreference='Stop';$expr=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($args[0]))
-        $map=([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($args[1])) | ConvertFrom-Json)
-        Add-Type -AssemblyName UIAutomationClient;Add-Type -AssemblyName UIAutomationTypes
-
-        """ + KeypadFunctions + """
+    // The Calculator's window, the Store one and then the classic win32calc, found without opening or bringing up anything
+    // ($calc and $kind); none: calculator_window_not_found.
+    private const string CalculatorWindowFind = """
         $root=[System.Windows.Automation.AutomationElement]::RootElement
         $cond=New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty,'ApplicationFrameWindow')
         $calc=$null;$kind='store';foreach($f in $root.FindAll([System.Windows.Automation.TreeScope]::Children,$cond)){foreach($c in $f.FindAll([System.Windows.Automation.TreeScope]::Children,[System.Windows.Automation.Condition]::TrueCondition)){$p=Get-Process -Id $c.Current.ProcessId -ErrorAction SilentlyContinue;if($p -and [string]$p.Path -like '*\WindowsApps\Microsoft.WindowsCalculator_*'){$calc=$f;break}};if($calc){break}}
@@ -1063,6 +1060,40 @@ internal sealed partial class WindowsDeviceControlAdapter : IExternalOperationAd
         # in System32, Windows Server's own); its main window is read too, after the Store one.
         if($null -eq $calc){foreach($p in @(Get-Process -Name win32calc -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero })){$calc=[System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle);$kind='win32calc';break}}
         if($null -eq $calc){[pscustomobject]@{ok=$false;error='calculator_window_not_found'}|ConvertTo-Json -Compress;exit 2}
+
+        """;
+
+    // The display of the window found ($display) and its number as read (Read-DisplayValue); none: calculator_display_not_read.
+    private const string CalculatorDisplayFind = """
+        # win32calc's display is its Static control 150 (Ranorex's forum on calc.exe; the bench's oracle looks for it there),
+        # 158 in FlaUI's LegacyCalc tests; the Store Calculator's is CalculatorResults.
+        $display=$null
+        foreach($displayId in $(if($kind -eq 'win32calc'){@('150','158')}else{@('CalculatorResults')})){
+          $display=$calc.FindFirst([System.Windows.Automation.TreeScope]::Descendants,(New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty,$displayId)))
+          if($display){ break }
+        }
+        if($null -eq $display){[pscustomobject]@{ok=$false;error='calculator_display_not_read'}|ConvertTo-Json -Compress;exit 5}
+        function Read-DisplayValue(){ return (([string]$display.Current.Name) -replace '^[^0-9\-]*','').Trim() }
+
+        """;
+
+    // LEYOPE1 (LEY159L §1c, SAYL159 §2): what the open Calculator shows, read for the refusal of a number alone. It finds
+    // the window and its display as CalculatorScript does, and only reads them: no button is invoked, nothing is started,
+    // no window is brought up.
+    internal const string CalculatorDisplayScript = """
+        $ErrorActionPreference='Stop'
+        Add-Type -AssemblyName UIAutomationClient;Add-Type -AssemblyName UIAutomationTypes
+
+        """ + CalculatorWindowFind + CalculatorDisplayFind + """
+        [pscustomobject]@{ok=$true;value=(Read-DisplayValue);displayName=[string]$display.Current.Name;calculator=$kind}|ConvertTo-Json -Compress
+        """;
+
+    internal const string CalculatorScript = """
+        $ErrorActionPreference='Stop';$expr=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($args[0]))
+        $map=([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($args[1])) | ConvertFrom-Json)
+        Add-Type -AssemblyName UIAutomationClient;Add-Type -AssemblyName UIAutomationTypes
+
+        """ + KeypadFunctions + CalculatorWindowFind + """
         $keys=($expr -replace '[^0-9+\-*/.^()]','')
         if($keys.Length -eq 0){[pscustomobject]@{ok=$false;error='calculator_expression_invalid'}|ConvertTo-Json -Compress;exit 4}
         $buttonCond=New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Button)
@@ -1083,15 +1114,8 @@ internal sealed partial class WindowsDeviceControlAdapter : IExternalOperationAd
         $clear=Find-KeypadButton $names @($map.clear) $ids
         $entry=Find-KeypadButton $names @($map.clearEntry) $ids
         if(-not $continued -and $clear -lt 0 -and $entry -lt 0){[pscustomobject]@{ok=$false;error='calculator_button_not_found'}|ConvertTo-Json -Compress;exit 6}
-        # win32calc's display is its Static control 150 (Ranorex's forum on calc.exe; the bench's oracle looks for it there),
-        # 158 in FlaUI's LegacyCalc tests; the Store Calculator's is CalculatorResults.
-        $display=$null
-        foreach($displayId in $(if($kind -eq 'win32calc'){@('150','158')}else{@('CalculatorResults')})){
-          $display=$calc.FindFirst([System.Windows.Automation.TreeScope]::Descendants,(New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty,$displayId)))
-          if($display){ break }
-        }
-        if($null -eq $display){[pscustomobject]@{ok=$false;error='calculator_display_not_read'}|ConvertTo-Json -Compress;exit 5}
-        function Read-DisplayValue(){ return (([string]$display.Current.Name) -replace '^[^0-9\-]*','').Trim() }
+
+        """ + CalculatorDisplayFind + """
         $exprCond=New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty,'CalculatorExpression')
         $read={ $shown=$calc.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$exprCond); @{name=[string]$display.Current.Name;expr=$(if($shown){[string]$shown.Current.Name}else{''});value=(Read-DisplayValue)} }
         $before=& $read
@@ -1336,14 +1360,73 @@ internal sealed partial class WindowsDeviceControlAdapter : IExternalOperationAd
     // what is accepted, and in 7 of 7 runs that wrote it the model asked the person what number the Calculator showed.
     // One number alone (as pressed, never one split by a space) says so, that nothing was pressed, and that the same
     // number with an operator before it continues from the display as it is: a fact and an option, not an order.
-    private static string? LoneNumberNext(string expression)
+    // LEYOPE1 (LEY159L §1c, SAYL159 §2): the person's words no longer put the operator before it (SaidVerbs.Operate went:
+    // it also pressed +53 for «dime la suma con lo que había», SAYV2 H3-5). With the Calculator already open, the refusal
+    // says what its display shows, read before anything is pressed, and the four operators alike: the model reads their
+    // words and picks; nothing here reads them. LEYOPE1B (banco, H3-4 «bájale 15»): with the exact calls in it, the
+    // «+15» call that came first was pressed (75 → 90, «bajé 15»); no call is written out to be copied.
+    private static string? LoneNumberNext(string expression, string? shown = null)
+    {
+        string number = LoneNumber(expression) ?? string.Empty;
+        if (number.Length == 0)
+        {
+            return null;
+        }
+        if (shown is null)
+        {
+            return $"{number} alone has no operator: it computes nothing, and nothing was pressed; +{number} continues from "
+                + "the number the display shows now, without reading it first";
+        }
+        return $"{number} alone has no operator: it computes nothing, and nothing was pressed: the Calculator still shows "
+            + $"{shown}. An operator before {number} continues from {shown} (+{number}, -{number}, *{number} or /{number}, "
+            + "the one the person asked for)";
+    }
+
+    // One number alone as the keypad would press it (never one split by a space), or null.
+    private static string? LoneNumber(string expression)
     {
         string number = CalculatorPressed(expression);
-        return !NumberSplit.IsMatch(expression) && CalculatorNumber.IsMatch(number)
-            ? $"{number} alone has no operator: it computes nothing, and nothing was pressed; +{number} continues from "
-                + "the number the display shows now, without reading it first"
-            : null;
+        return !NumberSplit.IsMatch(expression) && CalculatorNumber.IsMatch(number) ? number : null;
     }
+
+    // LEYOPE1: what the Calculator that is already open shows, as its display reads (CalculatorDisplayScript), or null when
+    // no Calculator window is open, its display is not read or it shows no number. Nothing is opened or pressed for it.
+    // LEYOPE1B (revisor, B1): the read is an extra of the refusal, never its price: it gets a short budget, and a read that
+    // times out or cannot start reads nothing (the refusal goes as before, without the display).
+    private async ValueTask<string?> CalculatorShownAsync(CancellationToken token)
+    {
+        if (!ModelAids.On(ModelAids.CalculatorNext))
+        {
+            return null;
+        }
+        try
+        {
+            ExternalProcessResult process = Scripts is { } worker
+                ? await UiaWorkerScript.RunAsync(worker, CalculatorDisplayScript, [], CalculatorReadBudget, token)
+                    .ConfigureAwait(false)
+                : await _runner.RunPowerShellAsync(CalculatorDisplayScript, [], CalculatorReadBudget, token)
+                    .ConfigureAwait(false);
+            using JsonDocument document = ParseLastJson(process.Output);
+            JsonElement root = document.RootElement;
+            return root.ValueKind == JsonValueKind.Object && Bool(root, "ok")
+                && root.TryGetProperty("value", out JsonElement value) && value.ValueKind == JsonValueKind.String
+                && value.GetString() is { } read && ShownNumber.IsMatch(read)
+                ? read.Trim()
+                : null;
+        }
+        catch (Exception exception) when (exception is JsonException or TimeoutException or IOException
+            or System.ComponentModel.Win32Exception)
+        {
+            // A read that wrote no JSON, timed out or could not start reads nothing: the refusal goes without the display.
+            return null;
+        }
+    }
+
+    // How long the refusal of a number alone waits for the display's read (a press gets a minute).
+    private static readonly TimeSpan CalculatorReadBudget = TimeSpan.FromSeconds(8);
+
+    // A number as the display shows it in any culture (12, -3,5, 1.234,5, 1,200.75, 0.125).
+    private static readonly Regex ShownNumber = new(@"^\s*-?\d[\d.,\u00A0\u202F ]*\s*$", RegexOptions.CultureInvariant);
 
     private async ValueTask<ExternalCapabilityReceipt> CalculatorEvaluateAsync(
         string operation,
@@ -1356,6 +1439,7 @@ internal sealed partial class WindowsDeviceControlAdapter : IExternalOperationAd
         string normalized = verdict.Keys;
         if (verdict.Reasons.Count > 0)
         {
+            string? shown = LoneNumber(expression) is not null ? await CalculatorShownAsync(token).ConfigureAwait(false) : null;
             JsonElement observed = ExternalJson.Create(writer =>
             {
                 writer.WriteStartObject();
@@ -1385,7 +1469,11 @@ internal sealed partial class WindowsDeviceControlAdapter : IExternalOperationAd
                     writer.WriteNumber("maxOperators", CalculatorMaxOperators);
                 }
                 writer.WriteString("accepted", CalculatorAccepted);
-                if (LoneNumberNext(expression) is { } next)
+                if (shown is not null)
+                {
+                    writer.WriteString("display", shown);
+                }
+                if (LoneNumberNext(expression, shown) is { } next)
                 {
                     writer.WriteString("next", next);
                 }
@@ -1770,7 +1858,7 @@ internal sealed partial class WindowsDeviceControlAdapter : IExternalOperationAd
         return ExternalJson.Success(operation, result, effectObserved: false);
     }
 
-    // DISCORD1839 «ve a Cotele en Discord»: the channel is looked up in the
+    // DISCORD1839 «ve a (un canal de voz de prueba) en Discord»: the channel is looked up in the
     // client's quick switcher (Ctrl+K), its matches read by UI Automation and
     // the switcher closed with Escape; nothing is joined or opened.
     // BAXY Renew cu (C14): Discord's own mute button («Silenciar» / «Mute», a toggle: On is muted), found in its window by

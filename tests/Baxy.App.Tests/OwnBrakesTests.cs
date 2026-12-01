@@ -63,6 +63,20 @@ public sealed class OwnBrakesTests
         Assert.That(egress.Holds(OwnBrakes.Operation, Set(setting, value)), Is.EqualTo(OwnBrakes.Cause));
     }
 
+    // SET159C (RVLIN159 I2, fixed as it is today): the mind's «said_setting» lets these calls reach the App, the first by
+    // one of its names (LEYSET1: the tool description's own example, whole), the second as the model's second call after the mind held it once
+    // (test_mind_ajuste_dicho.py, the same words). No clause ends in the row's name, so here they wait for the «sí»: two
+    // holds for the second one, and two lists that do not agree for the first. LIMITES says so.
+    [TestCase("ya puedes buscar en internet", "web_search", "on")]
+    [TestCase("quiero que vuelvas a mirar cosas en la red por mí", "web_search", "on")]
+    public void TheBrakesTheMindLetsByStillWaitForTheirYes(string words, string setting, string value)
+    {
+        var egress = new NetworkEgress();
+        egress.Heard(words);
+
+        Assert.That(egress.Holds(OwnBrakes.Operation, Set(setting, value)), Is.EqualTo(OwnBrakes.Cause));
+    }
+
     // Named while asking for something else («haz una búsqueda web de…»): the search is refused first, so the change
     // that comes after it waits. Named in an earlier turn only, it waits too.
     [Test]

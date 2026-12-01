@@ -34,6 +34,15 @@ const NO_ADVANCE_TEXT: Words = {
   es: 'dejó de avanzar antes de terminar: este equipo puede ir demasiado lento para él, o su tarjeta gráfica se colgó',
   en: 'it stopped advancing before it finished: this PC may be too slow for it, or its graphics card hung',
 };
+/* FIXW12 (RVW12 I-2): the model still loaded (read its file, touched memory) in the last window before the mind's ceiling
+   for its load (LOAD_WINDOW_S, 2 minutes), on a card that does not hold the profile whole (llm_server.LOAD_STILL_WORKING):
+   it had not stopped advancing then (blind review B1: it may have hung within those 2 minutes), and the way out is the
+   card's (cardShortText). */
+const LOAD_STILL_WORKING = 'carga_lenta';
+const LOAD_STILL_WORKING_TEXT: Words = {
+  es: 'todavía cargaba en los 2 minutos antes de que se acabara el tiempo que BAXY le da para arrancar',
+  en: 'it was still loading in the 2 minutes before the time BAXY gives it to start ran out',
+};
 /* VRAM4: «con 4 GB de memoria libres» was false on a card of 4 GB in all, the one BAXY is made for: with Windows and a desktop
    open it never has them free. API1 said the same of that card («unos 4 GB libres… a su contexto»): since VRAM4 the context
    follows what is free at start (llm_server.fit_card), so that figure is no longer what the model takes there. */
@@ -163,6 +172,7 @@ export function causeText(cause: string | null | undefined, t: T, memory?: Failu
       + (read.minutes < 90 ? t('unos ', 'about ') + read.minutes + ' min' : t('más de ', 'more than ') + Math.floor(read.minutes / 60) + ' h');
   }
   if (cause === NO_ADVANCE) return t.w(NO_ADVANCE_TEXT);
+  if (cause === LOAD_STILL_WORKING) return t.w(LOAD_STILL_WORKING_TEXT);
   if (MEMORY[cause] && memory) {
     return t.w(MEMORY[cause]) + t(': no cupo un bloque de ', ': a block of ') + gb(memory.need_mb, t) + t('', ' did not fit')
       + (memory.free_mb != null ? t(' y hay ', ', with ') + gb(memory.free_mb, t) + t(' libres', ' free') : '');
@@ -248,7 +258,9 @@ export const ON_PROCESSOR_TEXT: Words = {
 /** what the person can do about it: free memory, bring the model's file back, or a machine that can run the model. */
 export function causeAdvice(cause: string | null | undefined, t: T, card?: FailureCard | null, read?: FailureRead | null): string | null {
   // VRAM4: a start that was slow, stopped or ran out of memory on a card that does not hold the profile whole: that is the cause
-  if (card && cause && (cause === READ_TOO_SLOW || cause === NO_ADVANCE || MEMORY[cause])) return cardShortText(card, t);
+  if (card && cause && (cause === READ_TOO_SLOW || cause === NO_ADVANCE || cause === LOAD_STILL_WORKING || MEMORY[cause])) return cardShortText(card, t);
+  // FIXW12: the mind says it only with what the card found; without it, nothing the person can do is known
+  if (cause === LOAD_STILL_WORKING) return null;
   // VRAM5 (AUD1 F9): the card was full: what frees it, not a faster PC
   if (cause === READ_TOO_SLOW && read?.card_free_mb != null) return t('Cierra lo que esté usando la tarjeta gráfica (un juego, por ejemplo) y reintenta, o usa otro modelo.', 'Close what is using the graphics card (a game, for example) and try again, or use another model.');
   if (cause === READ_TOO_SLOW) return t.w(NEEDS) + t(' Si el equipo estaba ocupado, cierra lo que no uses y reintenta.', ' If the PC was busy, close what you are not using and try again.');
