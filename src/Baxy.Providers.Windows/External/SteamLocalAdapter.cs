@@ -442,8 +442,9 @@ internal sealed partial class SteamLocalAdapter : IExternalOperationAdapter
             return ExternalJson.Switched(operation, downloading, effectObserved: false);
         }
 
-        if (await ActAsync(operation, "install", appId, effectBoundary, cancellationToken).ConfigureAwait(false)
-            is { } failed)
+        (ExternalCapabilityReceipt? failed, SteamDispatchResult? dispatch) =
+            await ActAsync(operation, "install", appId, effectBoundary, cancellationToken).ConfigureAwait(false);
+        if (failed is not null)
         {
             return failed;
         }
@@ -478,7 +479,25 @@ internal sealed partial class SteamLocalAdapter : IExternalOperationAdapter
                 await _delay(ObservationInterval, cancellationToken).ConfigureAwait(false);
             }
         }
-        return ExternalJson.Failure(operation, "steam_install_transition_not_verified", effectObserved: true);
+        ExternalCapabilityReceipt unverified =
+            ExternalJson.Failure(operation, "steam_install_transition_not_verified", effectObserved: true);
+        // Feria 02-12: a Steam window the request opened, still shown when the manifest never changed, is said as such.
+        return dispatch is not null && _automation.DialogStillOpen(dispatch)
+            ? unverified with
+            {
+                Result = ExternalJson.Create(writer =>
+                {
+                    writer.WriteStartObject(); writer.WriteNumber("version", 1);
+                    writer.WriteString("appId", appId);
+                    writer.WriteBoolean("dialogStillOpen", true);
+                    writer.WriteString("next", "nothing was seen downloading and the Steam dialog this install opened is still open: "
+                        + $"{Baxy.Kernel.Operations.WireNames.Call("input.visible.controls", new() { ["application"] = "Steam" })} "
+                        + "reads what it still asks (a step or a choice) before pressing it, or tell the person it waits for them; "
+                        + "calling this again opens it once more");
+                    writer.WriteEndObject();
+                }),
+            }
+            : unverified;
     }
 
     /// <summary>
@@ -486,9 +505,9 @@ internal sealed partial class SteamLocalAdapter : IExternalOperationAdapter
     /// dialog Steam opens for it confirmed by the mission's click on its own button (the data's «confirm» names); never a
     /// key or a console command. Null when both happened (or the act has no dialog): the caller proves the effect on the
     /// game's manifest. Otherwise the failure: before any effect when the data declare no such act; the dialog left open
-    /// when its button was not pressed.
+    /// when its button was not pressed. The dispatch comes back with it (null when nothing was sent).
     /// </summary>
-    private async ValueTask<ExternalCapabilityReceipt?> ActAsync(
+    private async ValueTask<(ExternalCapabilityReceipt? Failed, SteamDispatchResult? Dispatch)> ActAsync(
         string operation,
         string act,
         string appId,
@@ -498,7 +517,7 @@ internal sealed partial class SteamLocalAdapter : IExternalOperationAdapter
         ApplicationPlaces.GameAct? declared = ApplicationPlaces.GameActOf(GameCatalog, act, appId);
         if (declared is null)
         {
-            return ExternalJson.FailureBeforeEffect(operation, "steam_act_not_declared");
+            return (ExternalJson.FailureBeforeEffect(operation, "steam_act_not_declared"), null);
         }
 
         effectBoundary.Cross(cancellationToken);
@@ -506,20 +525,21 @@ internal sealed partial class SteamLocalAdapter : IExternalOperationAdapter
             .ConfigureAwait(false);
         if (!dispatch.Accepted)
         {
-            return effectBoundary.Failure(operation, $"steam_{act}_dispatch_rejected", dispatch.EffectObserved);
+            return (effectBoundary.Failure(operation, $"steam_{act}_dispatch_rejected", dispatch.EffectObserved), dispatch);
         }
 
         if (declared.Confirm.Count == 0)
         {
-            return null;
+            return (null, dispatch);
         }
 
         SteamDispatchResult confirmed = await _automation.ConfirmAsync(dispatch, declared.Confirm, cancellationToken)
             .ConfigureAwait(false);
         // A press that may have landed is judged by the manifest, never by the press's own post-read.
-        return confirmed.Accepted || confirmed.EffectObserved
+        return (confirmed.Accepted || confirmed.EffectObserved
             ? null
-            : effectBoundary.Failure(operation, $"steam_{act}_dialog_not_confirmed", effectObserved: true);
+            : effectBoundary.Failure(operation, $"steam_{act}_dialog_not_confirmed", effectObserved: true),
+            dispatch with { DialogWindow = confirmed.DialogWindow });
     }
 
     // H0578 «Descarga Fall guys en epic games»: the Epic Games launcher keeps its
@@ -1107,7 +1127,7 @@ internal sealed partial class SteamLocalAdapter : IExternalOperationAdapter
         }
         // Encargo imp-steam: Steam's own uninstall dialog removes a partial download too (it replaces the console's
         // typed app_uninstall); its manifest says when it stopped.
-        if (await ActAsync(operation, "uninstall", appId, effectBoundary, cancellationToken).ConfigureAwait(false)
+        if ((await ActAsync(operation, "uninstall", appId, effectBoundary, cancellationToken).ConfigureAwait(false)).Failed
             is { } failed)
         {
             return failed;
@@ -1761,7 +1781,8 @@ internal sealed record SteamLocalGame(
 internal sealed record SteamDispatchResult(
     bool Accepted,
     bool EffectObserved,
-    IReadOnlySet<nint>? VisibleSteamWindowsBefore = null);
+    IReadOnlySet<nint>? VisibleSteamWindowsBefore = null,
+    nint DialogWindow = 0);
 
 internal sealed record SteamProcessObservation(int ProcessId, string? ExecutablePath);
 
@@ -1781,6 +1802,10 @@ internal interface ISteamClientAutomation
     /// <summary>Ronda final 21-22: shows again, without activating them, the Steam windows <paramref name="dispatch"/>
     /// minimized that are still minimized, and reads them back: how many were shown again, and how many stay minimized.</summary>
     (int ShownAgain, int LeftMinimized) ShowAgain(SteamDispatchResult dispatch) => (0, 0);
+
+    /// <summary>Feria 02-12: whether the window the confirmation looked in (<see cref="SteamDispatchResult.DialogWindow"/>),
+    /// born of <paramref name="dispatch"/>, is still shown (the dialog the address opened, left open).</summary>
+    bool DialogStillOpen(SteamDispatchResult dispatch) => false;
 }
 
 internal sealed partial class WindowsSteamClientAutomation : ISteamClientAutomation
@@ -1802,6 +1827,16 @@ internal sealed partial class WindowsSteamClientAutomation : ISteamClientAutomat
 
         return (shown, left);
     }
+
+    public bool DialogStillOpen(SteamDispatchResult dispatch) => DialogStillShown(dispatch, SteamTopWindows());
+
+    // Only the window the confirmation looked for buttons in, born of this request: another new window (Steam's main
+    // one out of the tray) says nothing about the dialog.
+    internal static bool DialogStillShown(SteamDispatchResult dispatch, IReadOnlySet<nint> shownNow) =>
+        dispatch.DialogWindow != 0
+        && dispatch.VisibleSteamWindowsBefore is { } before
+        && !before.Contains(dispatch.DialogWindow)
+        && shownNow.Contains(dispatch.DialogWindow);
 
     // How long the dialog an act's address opens is waited for, and from which look a Steam window in front counts as
     // the one it is drawn on (measured 2026-10-11 on the development PC: the dialog was up within a second; Steam on screen draws it
@@ -1879,16 +1914,16 @@ internal sealed partial class WindowsSteamClientAutomation : ISteamClientAutomat
             ExternalCapabilityReceipt pressed = await _press(label, window, cancellationToken).ConfigureAwait(false);
             if (pressed.Verified)
             {
-                return new(true, true);
+                return new(true, true, DialogWindow: window);
             }
 
             if (pressed.EffectObserved || pressed.EffectMayHaveOccurred)
             {
-                return new(false, true);
+                return new(false, true, DialogWindow: window);
             }
         }
 
-        return new(false, false);
+        return new(false, false, DialogWindow: window);
     }
 
     private static async ValueTask<nint> DialogWindowAsync(IReadOnlySet<nint>? before, CancellationToken cancellationToken)

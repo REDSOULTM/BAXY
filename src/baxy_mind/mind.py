@@ -451,6 +451,22 @@ SET_BY_SAME = "ya había quedado así por la misma llamada hecha antes en este t
 # not rung yet. Answers in that past tense, 3 seeds × 2 on 22 held-out phrases (counted by form, then judged blind in
 # INFORME_ALR5): base 20 of 66, with ALR5's description alone 30 of 132, with this line 19 of 132.
 SET_FOR_LATER = "; quedó puesto para más tarde: aún no ha sonado ni se le ha recordado nada a la persona"
+# ALAR7 (banco del 30-11-2026, base pre-w17f, Esencial): «mañana a las cinco menos cuarto» went as at "16:55" (a clock time
+# alone: the next time it comes, today) and «pasado mañana a las siete y veinte» as inMinutes 1440 (tomorrow), and the
+# answer told the day it had been asked, 4 of 4: the day was in the result's scheduledFor and dueLocal and the line said
+# only «para más tarde». The line says the day its own typed fields say, in the words of the clock, and when it rings.
+
+
+def _rings_on(shown: dict[str, Any]) -> str:
+    """ALAR7: when a set alarm or reminder rings, from its own scheduledFor and dueLocal; nothing without a dueLocal."""
+    due = shown.get("dueLocal")
+    if not isinstance(due, str) or not due:
+        return ""
+    day = shown.get("scheduledFor")
+    return (_t("; suena hoy ({0})") if day == "today" else _t("; suena mañana ({0})") if day == "tomorrow"
+            else _t("; suena el {0}")).format(due)
+
+
 # RUT15 (the owner's «todos los lunes, miércoles y viernes a las 10 de la mañana digas Buenos días…»): the 4B set
 # a daily reminder «Buenos días, Aurelio» at 10:10 (9 of 10 times in Esencial, three times over) and said «cada lunes,
 # miércoles y viernes… diga…». A repeating alarm or reminder of the App rings with a tone and BAXY says its kind and
@@ -677,7 +693,8 @@ def _outcome(observation: str, read: bool = False) -> str:
         other = OTHER_TEXT if shown.get("otherTextInField") is True else ""
         # Plan c3 (EMPTY): only a call whose result is its output (output_only) is told empty by what that output holds.
         empty = _empty(shown) if verification == "output_only" else ""
-        later = SET_FOR_LATER if isinstance(shown.get("scheduledFor"), str) and "snoozed" not in shown else ""
+        later = (_rings_on(shown) + SET_FOR_LATER
+                 if isinstance(shown.get("scheduledFor"), str) and "snoozed" not in shown else "")
         return (told + code + where + before + _typed_tail(shown) + other + later + seen + empty + _read_in_part(shown)
                 + unchecked + left)
     sounding = _sounding_without_controls(shown)
@@ -1469,8 +1486,7 @@ def names_app(app: str, text: str) -> bool:
 
 def says_a_word_of(name: str, text: str) -> bool:
     """Aid «said_app» (INT36A): whether ``text`` holds a word of ``name``: one of its words of three letters or more alike
-    one of the text's in spelling. An app_open whose appId has none is held (Mind._unsaid_app); a new document's title
-    and text are held to it too (Mind._title_unsaid)."""
+    one of the text's in spelling. An app_open whose appId has none is no longer held (DEV12 fila 17): it runs at the first call (Mind._unsaid_app)."""
     seen = set(_words(text).split())
     return any(_alike(word, other) for word in _words(name).split() if len(word) >= 3 for other in seen)
 
@@ -2455,27 +2471,9 @@ def place_unsaid_not_run(wire: str, location: str) -> str:
 # app_aliases gives an installed name of the list, which the core opens as that one, «Notepad» as the Bloc de notas: it is
 # judged by its words and by that name's, Mind._unsaid_app). With both, 0 of 20 in
 # each profile; the result's first wording («decide again») made Completo type without opening, 4 of 10, on «abre el
-# Bloc de notas y escribe…»: it now says that the same call again opens (0 of 10).
-APP_UNSAID_REFUSED = "no se ejecutó: abría una aplicación que nadie nombró"
-
-
-def app_unsaid_not_run(wire: str, app: str, words: str, asks: bool = False) -> str:
-    """The result of an app_open held by «said_app»: the name nobody said and the person's words, as said. APPB18 (banco,
-    the same tanda: with ««X» is a name of the installed list that is not in the person's words…» the model told them a
-    reason nobody gave, «No abrí nada porque «Correo» no es el nombre exacto de la aplicación en el catálogo», 2 of 45
-    where the base had 0; with «their words do not name «X»», 0). The fact of form only (2.ª revisión: «do not name» is
-    false when they named it by another name this cannot match, «abre notepad» for «Bloc de notas»). FIX19C (RVW19C):
-    «asks», a call with what it would search in the application (placeValue) in Normal: made again it is held by the App
-    for the person's «sí» (app_not_named), so the next does not say it opens with no card."""
-    again = (f"call {wire} again exactly as before: with what it would search in it, BAXY asks them first" if asks
-             else f"call {wire} again exactly as before and «{app}» opens (CONF1: there is no card)")
-    return json.dumps({"status": "not_run", "error": "application_not_named", "appId": app,
-                       "reason": f"nothing was opened yet and nothing failed: «{app}» is not among their words",
-                       "theirWords": words,
-                       "next": f"if «{app}» is the application their words name, in their language or by another "
-                               f"name of it, {again}. If their words name a different application, "
-                               f"call {wire} with the name they said as appId: its result says whether it is installed. "
-                               "Do not tell them about this call"}, ensure_ascii=False)
+# Bloc de notas y escribe…»: it now says that the same call again opens (0 of 10). DEV12 fila 17: opening, it is no
+# longer held back to the model: what nobody named goes on (with a placeValue, marked for the App's card); closing, as
+# before (app_unclosed_not_run).
 
 
 # Aid «said_setting», SET159 (HELD6 familia C, 1.5.7 = d3 ×3: «pon el tema oscuro en tu ventana», a setting BAXY does not
@@ -2536,7 +2534,7 @@ def says_a_setting(names: Sequence[str], text: str) -> bool:
 
 def setting_unsaid_not_run(wire: str, setting: str, value: str, words: str, bypass: bool = False) -> str:
     """The result of a baxy_settings_set held by «said_setting»: the setting and its names nobody said, and the person's
-    words, as said. The fact of form only, as app_unsaid_not_run's: it says nothing of what they meant."""
+    words, as said. The fact of form only, as app_unclosed_not_run's: it says nothing of what they meant."""
     # SET159 (banco, 5 semillas): held, a setting the person had asked for by what it is was left as it was, whatever
     # the result said: «the setting «Overlay» is not among their words» → «No, ese no es el overlay» (H02 0 of 5, the
     # base 5 of 5); «their words do not name …» with what the setting does beside it → H02 0 of 5 with «te lo quito»
@@ -2555,63 +2553,6 @@ def setting_unsaid_not_run(wire: str, setting: str, value: str, words: str, bypa
                                f"call {wire} again exactly as before and it changes. If what they asked for is not "
                                "this setting, change nothing else in its place and answer them. Do not tell them "
                                "about this call"}, ensure_ascii=False)
-
-
-# Aid «said_app_whole», APP8 (VIVO12 fila 16: «abre Paint 3D» → app_open Paint without asking 4 of 4 live, «abre Super Lupa» →
-# Lupa and «Lupa ya está abierta»; INFORME_APP7: 19 of 20 and 20 of 20 on the bench, as a first sentence, with the base
-# the same as the candidates). «said_app» lets a call pass when its appId shares a word with what was said, and «Paint» is
-# a word of «Paint 3D»; the first call is the model's, before any receipt, and nothing else says «3D» is missing. The name
-# the person said is compared whole with the name of the application about to open, as a form: the model writes the
-# name apart (a slot, as DIAX16 asks the application to close), and when that name holds every word of the installed
-# name and has words that one has not, the call is held and goes back as data (installed, said, in the list or not) for
-# the model to ask. Nothing is opened; no list of applications and none of words; once per turn, so the same call
-# again runs; only when the turn's own words hold the whole installed name (a «sí» to an offer does not ask).
-APP_LONGER_REFUSED = "no se ejecutó: el nombre que dijo la persona tiene palabras que el de la aplicación no tiene"
-APP_NAME_SYSTEM = ("Lees lo que una persona le pidió a un asistente de voz de Windows. Contesta sólo con el nombre de la "
-                   "aplicación que pide abrir, tal como lo dijo, completo y sin otras palabras.")
-APP_NAME_NOTE = ("La persona dijo: «{said}»\n¿Qué aplicación pide abrir? Escribe su nombre completo tal como lo dijo, sin "
-                 "artículos, verbos ni otras palabras de la frase.")
-
-
-def app_longer_not_run(wire: str, app: str, said: str, extra: list[str], listed_as: str) -> str:
-    """The result of an app_open held by «said_app_whole»: the installed name, the name said whole, the words the
-    installed one has not, and whether the list of installed applications holds the name said."""
-    held: dict[str, Any] = {"status": "not_run", "error": "application_name_longer", "appId": app, "saidName": said,
-                            "extraWords": extra, "inInstalledList": bool(listed_as),
-                            "reason": f"nothing was opened yet: «{app}» is installed, but the name the person said, "
-                                      f"«{said}», has words its name has not"}
-    if listed_as:
-        held["installedAs"] = listed_as
-        named = "is the name they said" if _words(listed_as) == _words(said) else f"«{said}» holds one of its names"
-        held["next"] = (f"«{listed_as}» is installed and {named}: call {wire} with it as appId. Do not "
-                        "tell them about this call")
-    else:
-        held["next"] = (f"the installed list has no application named «{said}»; whether «{app}» is the one they mean is "
-                        "theirs to say: ask them in a short question, unless their words already name it. This call "
-                        "opened nothing")
-    return json.dumps(held, ensure_ascii=False)
-
-
-# APP13 (VIVO16, fila 16: with app9 in, «abre Paint 3D» in Completo opened Paint 2 of 2: the gate said «ask», the question
-# apart (save the slot's 49 k cells, ask, restore) spent the request's whole window of 24 s, TimeoutError, and a call whose
-# question could not be read ran as before). A call the gate would have asked about, whose question gets no answer (it fails,
-# or what it gives is empty or does not hold the installed name), is held all the same, and goes back as data: what the gate
-# saw, and that the name they said could not be checked. Nothing is opened; once per turn, so the same call again runs.
-APP_UNCHECKED_REFUSED = "no se ejecutó: no se pudo comprobar el nombre que dijo la persona"
-
-
-def app_unchecked_not_run(wire: str, app: str, glued: list[str]) -> str:
-    """The result of an app_open held by «said_app_whole» when the question apart that reads the name the person said
-    got no answer: the installed name, the words of theirs the gate saw beside it that the name has not, and that the
-    name said was not checked."""
-    seen = (f"their words show it with {', '.join('«' + word + '»' for word in glued)} beside it, which that name has not"
-            if glued else "their words do not show it as one piece")
-    return json.dumps({"status": "not_run", "error": "application_name_unchecked", "appId": app,
-                       "wordsNextToName": glued, "nameChecked": False,
-                       "reason": f"nothing was opened yet: «{app}» is installed, but {seen}, and the name they said "
-                                 "could not be checked",
-                       "next": f"whether «{app}» is the one they mean is theirs to say: ask them in a short question, "
-                               "unless their words already name it. This call opened nothing"}, ensure_ascii=False)
 
 
 # Aid «said_store», DIAX6 (CASX1 H-051, H-053: a short search of a made-up title ending in «en Epic» →
@@ -2655,68 +2596,6 @@ def store_said_not_run(wire: str, store: str, open_wire: str, arguments: dict[st
     return json.dumps({"status": "not_run", "error": "store_named", "storeNamed": store,
                        "next": f"{open_wire} {call} is the call that {act[0]}, in its own launcher; {wire} {act[1]}. "
                                f"Call {open_wire} now"}, ensure_ascii=False)
-
-
-# Aid «said_title», APPB14 (VIVOPC7 caso 43: «abre un documento de Word en blanco para dictar», with another document open,
-# became office_document_create {title: "Nuevo documento", paragraphs: []} 3 of 3 on the PC with the stock model: a title
-# nobody said written inside, the file saved in Documents\BAXY unasked, and 1 of 3 answers said it was blank). The tool
-# always takes a title (its schema requires one), so with none said the model writes one. Only the form is compared, as
-# a reminder's text is held to the person's words (routine_fill._theirs: every word of it theirs), a game's title to
-# their words one after another (NetworkEgress.SaidInARow) and a click to a label with a word of theirs
-# (says_a_word_of). A new document with no text is only its title, judged by its words of three letters or more (or with
-# a digit): it is not theirs when one of them is no word of theirs in the conversation nor of BAXY's words just before
-# their last ones; it is theirs, as it comes, when those words come one after another in one of their messages (or in
-# BAXY's question). Measured on the base (9284, Completo): «…un documento de Word en blanco para dictar» became «Documento
-# en blanco» 6 of 6, every word said, not in a row: then, only then, the model writes apart the title the person gave
-# (TITLE_SAID_*, as APP_NAME_* writes the name of an application, APPB12; ~10 s in Completo on the PC, the slot saved and
-# restored), and a judged word of the title that is no word of what was written apart (and of theirs) is not said;
-# «NINGUNO» written, none of it is. A question that gets no answer holds nothing. A new document with text is theirs
-# when its title or its text holds one of their words. A limit: a title of their words said one after another for
-# something else («Documento de Word» for «…un documento de Word…») is theirs by form.
-TITLE_SAID_SYSTEM = ("Lees lo que una persona le pidió a un asistente de voz de Windows. Contesta sólo con el título o el "
-                     "nombre que la persona dio al documento, tal como lo dijo, o con NINGUNO si no dio ninguno.")
-TITLE_SAID_NOTE = ("{asked}La persona dijo: «{said}»\n¿Qué título o nombre dio al documento? Escríbelo tal como lo dijo, "
-                   "sin otras palabras de la frase; si no dio ningún título ni nombre, escribe NINGUNO.")
-TITLE_SAID_ASKED = "BAXY había preguntado: «{asked}»\n"
-TITLE_SAID_NONE = "ninguno"
-# Whether a title whose judged words come one after another in what they said runs with no question apart (measured
-# both ways in APPB14: with it, no seconds of more on a title said; without it, «Documento en blanco» said in a row is
-# read apart too).
-TITLE_IN_A_ROW = True
-TITLE_UNSAID_REFUSED = "no se ejecutó: el documento nuevo llevaba un título que la persona no dijo"
-DOCUMENT_UNSAID_REFUSED = "no se ejecutó: el documento nuevo no llevaba ninguna palabra de la persona"
-DOCUMENT_OPS = ("office.document.create", "office_document_create")
-
-
-def title_unsaid_not_run(wire: str, open_wire: str, title: str, unsaid: list[str], app: str | None,
-                         gave: str | None = None) -> str:
-    """The result of an office_document_create of no text held by «said_title»: the title and why it is not theirs (a
-    word of it that is no word of theirs; or, ``gave``, the title read apart from their words, empty when they gave
-    none), and the call that opens a blank document in the program with no title and nothing saved (``app``: the
-    installed program; None when the list of installed applications does not hold it, and then none is offered)."""
-    words = " and ".join(f"«{word}»" for word in unsaid)
-    blank = json.dumps({"appId": app, "newDocument": True, "foreground": True}, ensure_ascii=False)
-    why = (f"{words} {'is' if len(unsaid) == 1 else 'are'} not among the person's words" if gave is None
-           else "the person's words give it no title" if not gave
-           else f"the title the person's words give it is «{gave}», which has not {words}")
-    return json.dumps({"status": "not_run", "error": "title_not_said", "title": title,
-                       "reason": f"nothing was created and nothing is open: this call writes «{title}» as the title "
-                                 f"inside a new document and saves it in Documents\\BAXY, and {why}",
-                       "next": (f"{open_wire} {blank} is the call that opens a new blank document in {app}, with no "
-                                "title and nothing saved: call it if that is what they asked; " if app else "")
-                               + f"if they gave a title or a text, call {wire} with their words; if they asked for "
-                               f"«{title}», call {wire} again exactly as before and it is created (CONF1: there is no card)"},
-                      ensure_ascii=False)
-
-
-def document_unsaid_not_run(wire: str, title: str) -> str:
-    """The result of an office_document_create with text held by «said_title»: neither its title nor its text holds a
-    word of the person's."""
-    return json.dumps({"status": "not_run", "error": "document_not_said", "title": title,
-                       "reason": f"nothing was created: neither the title «{title}» nor the text of this new document "
-                                 "holds any of the person's words",
-                       "next": f"write the title and the text with what they asked; if they asked for this, call {wire} "
-                               "again exactly as before and it is created (CONF1: there is no card)"}, ensure_ascii=False)
 
 
 # The same aid for app_close, INT36F (BAN2 b2p-41: «cierra la calculadora y el bloc de notas» became app_close {appId:
@@ -3060,57 +2939,6 @@ def _alike(word: str, other: str) -> bool:
     """Whether two folded words are one name: equal, or of four letters or more and alike in spelling."""
     return word == other or (min(len(word), len(other)) >= 4 and (
         word[:4] == other[:4] or difflib.SequenceMatcher(None, word, other).ratio() >= 0.75))
-
-
-def _name_glued_words(app: str, words: str, reach: bool = False) -> list[str] | None:
-    """APP9, the cheap gate of aid «said_app_whole»: None when the words of the turn show the name of the application as
-    the installed one (no question); otherwise the words they show glued to it that the name has not (the one just
-    before or just after it in the same clause; empty when they do not show it in one piece). A form of the words, not what they mean: what the person said as the installed name,
-    with the verb before it, goes by without the question. The word that opens a clause is not counted before the name
-    (it is where the verb goes); a glued word is one with a digit, one joined with no space («Paint.NET»), one of four
-    letters or more (three if it closes the clause), or a capitalised one (unless every word of the clause is). Deciding what they asked is the
-    question's: this only decides whether it is worth its seconds. APPB12, <reach> (the installed name said only in
-    part): past a small word of three letters or fewer, the word beyond it on either side counts as glued when it has
-    four letters or more («bloc» in «el bloc de notas» for «Notas rápidas»), but not a clause's first word."""
-    wanted = _words(app).split()
-    if not wanted:
-        return None
-    found = False
-    glued: list[str] = []
-    for clause in re.split(r"[,;:!?¿¡…]+|\.(?=\s|$)", words):
-        tokens = [(m.group(), _fold(m.group()), m.start(), m.end()) for m in re.finditer(r"[^\W_]+", clause)]
-        shown = [t[1] for t in tokens]
-        titled = len(tokens) > 1 and all(t[0][0].isupper() for t in tokens)
-        for start in range(len(tokens) - len(wanted) + 1):
-            if not all(_alike(wanted[k], shown[start + k]) for k in range(len(wanted))):
-                continue
-            found = True
-            end = start + len(wanted)
-            for index, side in ((start - 1, "before"), (end, "after"), (end + 1, "after2"), (start - 2, "before2")):
-                if index < 0 or index >= len(tokens) or (side in ("before", "before2") and index == 0):
-                    continue
-                text, _, begins, ends = tokens[index]
-                if side == "before2" or (reach and side == "after2"):
-                    small = tokens[index + 1 if side == "before2" else end][0]
-                    if reach and sum(ch.isalpha() for ch in small) <= 3 and sum(ch.isalpha() for ch in text) >= 4:
-                        glued.append(text)
-                        continue
-                    if side == "before2":
-                        continue
-                touching = (ends == tokens[start][2]) if side == "before" else (
-                    begins == tokens[end - 1][3] if side == "after" else False)
-                letters = sum(ch.isalpha() for ch in text)
-                capital = text[0].isupper() and not titled and not clause.strip().isupper()
-                if side == "after2":  # «Skype for Business»: past a small word, a capitalised one or one with a digit
-                    if capital or any(ch.isdigit() for ch in text):
-                        glued.append(text)
-                    continue
-                if (touching or any(ch.isdigit() for ch in text) or letters >= 4
-                        or (side == "after" and index == len(tokens) - 1 and letters >= 3) or capital):
-                    glued.append(text)
-    if glued:
-        return list(dict.fromkeys(glued))
-    return None if found else []
 
 
 def _latin_only(text: str) -> bool:
@@ -4928,6 +4756,26 @@ class Mind:
         self._log("turn.notice", started, reply, operation=turn.get("calling"), content=phrase if usable else None,
                   written=written)
         return phrase if usable else ""
+
+    def greeting_of(self, ask: str, seconds: float) -> str:
+        """SAL1 (orden del dueño, 01-12-2026): the greeting BAXY says once at its start, written by the model from the
+        App's ask (the date, what the memory keeps and what there is today), words only. Not checked, by the owner's
+        order: what it wrote is returned as it came, trimmed; empty when the call failed, was cut or gave way to a
+        request. Never written to the trace: the ask carries what the memory keeps."""
+        body = {"messages": [{"role": "system", "content": self._system()}, {"role": "user", "content": ask}],
+                "tools": self.tools, "tool_choice": "none", "max_tokens": 160, "temperature": 0.7, "seed": self.seed,
+                "logit_bias": [[token, False] for token in self.call_tokens],
+                "chat_template_kwargs": dict(enable_thinking=False)}
+        started = time.perf_counter()
+        try:
+            reply = self.server.chat(body, timeout=seconds, gives_way=True)
+            choice = reply["choices"][0]
+            written = str(choice["message"].get("content") or "").strip()
+        except Exception as error:  # noqa: BLE001 - no greeting: BAXY starts as it did before
+            self._log("start.greeting", started, None, said=False, gave_way=isinstance(error, Yielded))
+            return ""
+        self._log("start.greeting", started, reply, said=bool(written), cut=choice.get("finish_reason") == "length")
+        return written
 
     def title_of(self, conversation: list[Any], open_now: bool = False) -> str:
         """The model's name for a conversation that closed (TITLE_ASK), from the conversation as export_session gave it:
@@ -9004,15 +8852,14 @@ class Mind:
                 return self._held_back(request_id, turn, call, reply, stage, started, unsaid, PLACE_UNSAID_REFUSED,
                                        "said_place")
             unsaid = self._unsaid_app(turn, name, call)
-            # CONS1 (VIVO33 caso 31, E 1 de 2; banco: «abre administrator» opened «Windows PowerShell» after the guard had held
-            # «Command Prompt»): an app_open the guard has already held once in this turn, and whose name nobody said either,
-            # is no longer held back to the model but goes on. CONF1 (orden del propietario 30-11: abrir va directo en
-            # Normal, 00_IDENTIDAD): it goes unmarked, and the App opens it; a wrong application opened is the model's.
-            app_unnamed = bool(unsaid) and bool(turn.get("app_told")) and name not in CLOSE_OPS
+            # CONF1 (orden del propietario 30-11: abrir va directo en Normal, 00_IDENTIDAD): an app_open whose name nobody
+            # said goes on unmarked, and the App opens it; a wrong application opened is the model's. DEV12 fila 17: at
+            # the first call too, not held back to the model once before (CONS1).
+            app_unnamed = bool(unsaid) and name not in CLOSE_OPS
             if unsaid and not app_unnamed:
                 turn["app_told"] = True
-                return self._held_back(request_id, turn, call, reply, stage, started, unsaid,
-                                       APP_UNCLOSED_REFUSED if name in CLOSE_OPS else APP_UNSAID_REFUSED, "said_app")
+                return self._held_back(request_id, turn, call, reply, stage, started, unsaid, APP_UNCLOSED_REFUSED,
+                                       "said_app")
             bypass = name in ("baxy.settings.set", "baxy_settings_set") and _bypass()
             unsaid = self._unsaid_setting(turn, name, call, bypass)
             # LEYSET1B (banco: held and given back, a setting asked for by what it is was not called again and the 4B
@@ -9036,24 +8883,11 @@ class Mind:
             if several:
                 turn["named_told"] = turn.get("named_told", 0) + 1
                 return self._held_back(request_id, turn, call, reply, stage, started, several, CLOSE_MANY_REFUSED, "close_one")
-            longer, longer_refused = self._longer_app(turn, name, call)
-            if longer:
-                turn["app_whole_told"] = True
-                return self._held_back(request_id, turn, call, reply, stage, started, longer, longer_refused,
-                                       "said_app_whole")
             other = self._store_said(turn, name, call)
             if other:
                 turn["store_told"] = True
                 return self._held_back(request_id, turn, call, reply, stage, started, other, STORE_SAID_REFUSED,
                                        "said_store")
-            untitled, untitled_refused = self._title_unsaid(turn, name, call)
-            # APPB14: once in a turn back to the model; made again in that turn (the same or another title not theirs),
-            # it goes on (CONF1: unmarked; it was held by the App for their «sí»), as CONS1 does.
-            title_unsaid = bool(untitled) and bool(turn.get("title_told"))
-            if untitled and not title_unsaid:
-                turn["title_told"] = True
-                return self._held_back(request_id, turn, call, reply, stage, started, untitled, untitled_refused,
-                                       "said_title")
             unsaid = self._ring_days(turn, name, call)
             if unsaid and turn.get("days_told"):
                 # VIVA2: a daily call on days said as every week was held already: no escape of «once»
@@ -9457,11 +9291,11 @@ class Mind:
         return setting_unsaid_not_run(call["wire"], setting, value, words, bypass)
 
     def _unsaid_app(self, turn: dict[str, Any], name: str, call: dict[str, Any]) -> str:
-        """Aid «said_app» (INT36A; app_close INT36F): the result that holds an app_open or app_close whose appId is a
+        """Aid «said_app» (INT36A; app_close INT36F): for an app_open or app_close whose appId is a
         name of the installed list (opening, APPB18: or a name the data give one of the list) that neither the person's words of the conversation, BAXY's own nor any of its
-        results show (nor, closing, the window in front when they spoke), not even alike in spelling; empty, it runs.
-        Said once in a turn: an app_close after that runs; an app_open after that comes back all the same, and the
-        caller sends it on for the person's «sí» (CONS1)."""
+        results show (nor, closing, the window in front when they spoke), not even alike in spelling, closing the result
+        that holds it, opening (DEV12 fila 17) the name nobody said, which the caller sends on (marked for the App's card
+        with a placeValue); empty, it runs. Said once in a turn: an app_close after that runs."""
         if name not in ("app.open", "app_open", *CLOSE_OPS) or turn.get("beat") \
                 or (name in CLOSE_OPS and turn.get("app_told")) or not _aid_on("said_app"):
             return ""
@@ -9520,10 +9354,8 @@ class Mind:
         if not listed and (_alias_said(app, _words(shown), seen)
                            or any(says_a_word_of(other, shown) for other in standing)):
             return ""
-        # FIX19C: with a placeValue, made again it is marked «unnamed» (decide) and the App holds it, but not in Bypass.
-        asks = name not in CLOSE_OPS and bool(str(call["arguments"].get("placeValue") or "").strip()) and not _bypass()
         if not listed:
-            return app_unsaid_not_run(call["wire"], app, words, asks)
+            return app
         # INT36F (b2p-41 on the first wording: «el bloc de notas» → app_close Notepad held, and the model, told so, left
         # it open 11 of 20, «no lo cerré porque no encontré la aplicación exacta»): closing, a name the person said for
         # the same application (app_aliases.v1.json) is that application said.
@@ -9533,7 +9365,7 @@ class Mind:
             return ""
         if name in CLOSE_OPS:
             return app_unclosed_not_run(call["wire"], app, words)
-        return app_unsaid_not_run(call["wire"], app, words, asks)
+        return app
 
     @staticmethod
     def _spoken(text: Any) -> str:
@@ -9670,67 +9502,6 @@ class Mind:
                           str(front.get("process") or ""), answered])
         return bool(app) and not names_app(app, words)
 
-    def _title_unsaid(self, turn: dict[str, Any], name: str, call: dict[str, Any]) -> tuple[str, str]:
-        """Aid «said_title» (APPB14, VIVOPC7 caso 43): the result that holds an office_document_create whose new document
-        is not the person's by form, and the line that tells why; empty, it runs. With no text, the document is only its
-        title: held when a word of it of three letters or more (or with a digit) is not alike any word of theirs in the
-        conversation nor of BAXY's words just before their last ones (the form a reminder's text is held to, every word
-        theirs). With text, held when neither its title nor its text holds one of those words (says_a_word_of, as a
-        label). Words in another alphabet are not judged. Said once in a turn: the same after that goes on (CONF1, orden
-        del propietario 30-11: unmarked; the App held it for their «sí» before)."""
-        if name not in DOCUMENT_OPS or turn.get("beat") or not _aid_on("said_title"):
-            return "", ""
-        arguments = call["arguments"]
-        title = str(arguments.get("title") or "").strip()
-        given = arguments.get("paragraphs")
-        paragraphs = [str(p) for p in given if isinstance(p, str) and p.strip()] if isinstance(given, list) else []
-        conv = turn["conv"]
-        own = [i for i, m in enumerate(conv) if m.get("role") == "user" and not str(m.get("content") or "").startswith("[")]
-        answered = next((str(m.get("content") or "") for m in reversed(conv[:own[-1]] if own else [])
-                         if m.get("role") == "assistant" and str(m.get("content") or "").strip()), "")
-        theirs = " ".join([*(str(conv[i].get("content") or "") for i in own), str(turn.get("said") or turn.get("text") or ""),
-                           answered])
-        if not title or not _latin_only(title + " ".join(paragraphs) + theirs):
-            return "", ""
-        if paragraphs:
-            if says_a_word_of(title + " " + " ".join(paragraphs), theirs):
-                return "", ""
-            return document_unsaid_not_run(call["wire"], title), DOCUMENT_UNSAID_REFUSED
-        seen = set(_words(theirs).split())
-        judged = [word for word in dict.fromkeys(re.findall(r"[^\W_]+", title))
-                  if len(_fold(word)) >= 3 or any(ch.isdigit() for ch in word)]
-        unsaid = [word for word in judged if not any(_alike(_fold(word), other) for other in seen)]
-        wanted = [_fold(word) for word in judged]
-        in_a_row = any(any(all(_alike(word, said[at + i]) for i, word in enumerate(wanted))
-                           for at in range(len(said) - len(wanted) + 1))
-                       for source in [*(str(conv[i].get("content") or "") for i in own),
-                                      str(turn.get("said") or turn.get("text") or ""), answered]
-                       for said in [[word for word in _words(source).split() if len(word) >= 3 or any(
-                           ch.isdigit() for ch in word)]])
-        if judged and not unsaid and not (in_a_row and TITLE_IN_A_ROW):
-            # Every word of the title is theirs, not one after another: whether they gave it as the title is read apart
-            # (TITLE_SAID_*).
-            last = str(conv[own[-1]].get("content") or "") if own else str(turn.get("said") or turn.get("text") or "")
-            read = turn.setdefault("title_read", {})
-            if last not in read:
-                read[last] = self._title_said(turn, last, answered)
-            written = read[last]
-            if written is None:
-                return "", ""
-            gave = set() if _words(written).split()[:1] == [TITLE_SAID_NONE] else {
-                other for other in _words(written).split() if any(_alike(other, mine) for mine in seen)}
-            unsaid = [word for word in judged if not any(_alike(_fold(word), other) for other in gave)]
-            given_title: str | None = "" if _words(written).split()[:1] == [TITLE_SAID_NONE] else written
-        else:
-            given_title = None
-        if not unsaid:
-            return "", ""
-        program = "Excel" if str(arguments.get("format") or "") == "xlsx" else "Word"
-        # The call offered only for a program the list of installed applications holds: a name of it with that word.
-        app = next((entry for entry in self._installed_names() if _fold(program) in _words(entry).split()), None)
-        return (title_unsaid_not_run(call["wire"], self.wires.name("app.open"), title, unsaid, app, given_title),
-                TITLE_UNSAID_REFUSED)
-
     def _close_held_before(self, turn: dict[str, Any], app: str) -> bool:
         """CONS6B (RVQ39 B1: the card's question «¿Cierro el Símbolo del sistema?» was BAXY's last reply, so the same
         app_close made again after their words, or after their «no», ran with no card). Whether this conversation has, for
@@ -9765,116 +9536,6 @@ class Mind:
                 waiting = closing  # the call a card now asks about, which a «no» to that card refuses
         return False
 
-    def _longer_app(self, turn: dict[str, Any], name: str, call: dict[str, Any]) -> tuple[str, str]:
-        """Aid «said_app_whole» (APP8): the result that holds an app_open whose appId is a name of the installed list that
-        the person's words of this turn hold whole, when the name they said, as the model writes it apart
-        (APP_NAME_*), holds every word of that name and has words it has not («Paint 3D» for «Paint»); and the line
-        that tells why. APP13: when the gate (APP9) says the words show the name with something glued to it and the
-        question apart gets no answer, the call is held too (application_name_unchecked). Empty, it runs. Said once in
-        a turn. APPB12 (VIVO43: «abre el bloc de notas» → «Notas rápidas», opened with no card): an installed name the
-        turn's words hold only in part goes through the same gate and question (_name_not_said)."""
-        if name not in ("app.open", "app_open") or turn.get("beat") or not _aid_on("said_app_whole"):
-            return "", ""
-        app = str(call["arguments"].get("appId") or "").strip()
-        words = str(turn.get("said") or turn.get("text") or "")
-        if not app or not words.strip() or not self._listed(app) or not _latin_only(app + words):
-            return "", ""
-        wanted = _words(app).split()
-        seen = set(_words(words).split())
-        if not wanted:
-            return "", ""
-        if not all(any(_alike(word, other) for other in seen) for word in wanted):
-            return self._name_not_said(turn, call, app, words, wanted, seen)
-        if turn.get("app_whole_told"):
-            return "", ""
-        glued = _name_glued_words(app, words)
-        if glued is None:  # APP9: said as the installed name, it opens as before, no question
-            return "", ""
-        read = turn.setdefault("app_name_read", {})
-        if words not in read:  # asked once per words of the turn, not once per call
-            read[words] = self._name_said(turn, words)
-        written = read[words]
-        folded = _words(written).split()
-        if not folded or not _latin_only(written) \
-                or not all(any(_alike(word, other) for other in folded) for word in wanted):
-            return app_unchecked_not_run(call["wire"], app, glued), APP_UNCHECKED_REFUSED
-        extra = [word for word in re.findall(r"[^\W_]+", written)
-                 if not any(_alike(_fold(word), other) for other in wanted)]
-        if not extra or not all(any(_alike(_fold(word), other) for other in seen) for word in extra):
-            return "", ""  # I181 (C1 de RVL37): words of more nobody said in the turn are not the person's; it runs as before
-        listed_as = next((entry for entry in self._installed_names() if _words(entry) == _words(written)), "")
-        return app_longer_not_run(call["wire"], app, " ".join(written.split()), extra, listed_as), APP_LONGER_REFUSED
-
-    def _name_not_said(self, turn: dict[str, Any], call: dict[str, Any], app: str, words: str, wanted: list[str],
-                       seen: set[str]) -> tuple[str, str]:
-        """APPB12 (VIVO43 A2a: in a PC with no Notepad, «abre el bloc de notas» → app_open «Notas rápidas», an application
-        with the owner's data, opened with no card: «said_app» let it by, «notas» was said). The installed name the
-        turn's words hold only in part: when none of the person's names for that application is said
-        (app_aliases.v1.json) and the gate (APP9, reaching past a small word) shows that part with something glued to it,
-        the model writes apart the name said (APP_NAME_*), as for «Paint 3D». When that name has a word of content the
-        installed one has not and the person said it, the call is not the one they named: another installed application
-        named that way goes back as data, to be called by its name; with none, the call goes on (CONF1, orden del
-        propietario 30-11: abrir va directo en Normal; it was marked for the App to hold for their «sí»). A word of content is a form: four letters or more, a digit, or three letters that are a word of an
-        installed name written there in capitals («VLC», APPB12C) or that the person wrote in capitals («PDF»); «de»,
-        «la», «del» or «app» are not, though «Editor del Registro» or «Xbox app» is installed (a limit: three lowercase
-        letters of no installed name, «grabadora de voz», «lector de pdf», are not either). A name of which nothing was
-        said (said_app's) or the whole (APP8's) does not come here; nor one said with no verb before it («Bloc de
-        notas.», «Baxi, bloc de notas»: the gate takes a clause's first word for the verb's place, a limit). Both
-        limits are in documentacion/APLAZADOS.md and fixed by tests. Empty, it runs."""
-        part = [word for word in wanted if len(word) >= 3 and any(_alike(word, other) for other in seen)]
-        if not part or _alias_said(app, _words(words), seen, alike=False):
-            return "", ""
-        glued = _name_glued_words(" ".join(part), words, reach=True)
-        if glued is None:  # «abre Epic» for «Epic Games Launcher»: said as a piece of the installed name, no question
-            return "", ""
-        read = turn.setdefault("app_name_read", {})
-        if words not in read:
-            read[words] = self._name_said(turn, words)
-        written = read[words]
-        if not _words(written).strip() or not _latin_only(written):
-            if turn.get("app_whole_told"):
-                return "", ""
-            turn["app_whole_told"] = True
-            return app_unchecked_not_run(call["wire"], app, glued), APP_UNCHECKED_REFUSED
-        # APPB12C: a three-letter word of an installed name counts only written there in capitals («VLC», «OBS»): «del»
-        # of «Editor del Registro» or «app» of «Xbox app» are small words, as for what the person writes («PDF»).
-        named = {_fold(word) for entry in self._installed_names() for word in re.findall(r"[^\W_]+", entry)
-                 if len(word) != 3 or word.isupper()}
-        capitals = {word for word in re.findall(r"[^\W_]+", words) if len(word) >= 2 and word.isupper()}
-        extra = [word for word in re.findall(r"[^\W_]+", written)
-                 if (sum(ch.isalpha() for ch in word) >= 4 or any(ch.isdigit() for ch in word)
-                     or (len(word) == 3 and (_fold(word) in named or word in capitals)))
-                 and not any(_alike(_fold(word), other) for other in wanted)
-                 and any(_alike(_fold(word), other) for other in seen)]
-        if not extra:
-            return "", ""
-        # What the card and the result say they said is only theirs: the run of the written words they said that holds
-        # the first word of content the installed name lacks, without small words at its ends («Bloc de notas» of «Bloc
-        # de notas de Windows»).
-        tokens = list(re.finditer(r"[^\W_]+", written))
-        theirs = [any(_alike(_fold(t.group()), other) for other in seen) for t in tokens]
-        first = next(i for i, t in enumerate(tokens) if t.group() == extra[0] and theirs[i])
-        start, end = first, first
-        while start > 0 and theirs[start - 1]:
-            start -= 1
-        while end + 1 < len(tokens) and theirs[end + 1]:
-            end += 1
-
-        def edge(t: re.Match) -> bool:
-            return len(t.group()) <= 3 and t.group() not in extra and not any(_alike(_fold(t.group()), w) for w in wanted)
-
-        while start < first and edge(tokens[start]):
-            start += 1
-        while end > first and edge(tokens[end]):
-            end -= 1
-        said = " ".join(written[tokens[start].start():tokens[end].end()].split())
-        listed_as = next((entry for entry in self._installed_names() if _words(entry) != _words(app) and (
-            _words(entry) == _words(said) or _alias_said(entry, _words(said), set(), alike=False))), "")
-        if listed_as:  # every time: the card would say that no installed application has that name
-            turn["app_whole_told"] = True
-            return app_longer_not_run(call["wire"], app, said, extra, listed_as), APP_LONGER_REFUSED
-        return "", ""
-
     def _listed_as(self, app: str) -> list[str]:
         """APPB18: the names of the installed list that app_aliases.v1.json gives the same application as ``app``, a name
         outside the list («Notepad» → «Bloc de notas»; SETT1B: «Settings» → «Configuración», by the names of app_places.v1.json
@@ -9895,54 +9556,6 @@ class Mind:
             tail = re.split(r"\.(?: |$)", description.split(marker, 1)[1], maxsplit=1)[0]
             return [entry.strip() for entry in tail.split(";") if entry.strip()]
         return []
-
-    def _name_said(self, turn: dict[str, Any], words: str) -> str:
-        """APP8: the name of the application the person's words ask to open, written apart by the model (as DIAX16
-        asks the one to close); unreadable is empty."""
-        started = time.perf_counter()
-        body = {"messages": [{"role": "system", "content": APP_NAME_SYSTEM},
-                             {"role": "user", "content": APP_NAME_NOTE.format(said=" ".join(words.split()))}],
-                "max_tokens": 24, "chat_template_kwargs": {"enable_thinking": False},
-                "temperature": 0.0, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "seed": self.seed}
-        reply, failure, read = None, None, ""
-        try:
-            reply = self.server.ask_apart(body)
-            read = str(reply["choices"][0]["message"].get("content") or "").strip()
-        except (urllib.error.URLError, OSError, KeyError, IndexError, TypeError, ValueError) as error:
-            failure = type(error).__name__
-            # APP13: a question that spent the request's window leaves none to the decision that reads its held call.
-            new_window = getattr(self.server, "new_window", None)
-            if new_window is not None:
-                new_window()
-        read = (read.splitlines() or [""])[0].strip(" «»\"'“”.,;:¿?¡!")
-        self._log("turn.app_name", started, reply, text=None if turn.get("private") else turn["text"],
-                  kind="app_name", operation=None, arguments=None, content=None,
-                  **({"failure": failure or "unreadable"} if not read else {}))
-        return read
-
-    def _title_said(self, turn: dict[str, Any], words: str, asked: str) -> str | None:
-        """APPB14: the title the person gave the new document, written apart by the model (TITLE_SAID_*, as _name_said
-        writes the name of an application); «NINGUNO» when they gave none; None when the question got no answer."""
-        started = time.perf_counter()
-        note = TITLE_SAID_NOTE.format(said=" ".join(words.split()),
-                                      asked=TITLE_SAID_ASKED.format(asked=" ".join(asked.split())) if asked.strip() else "")
-        body = {"messages": [{"role": "system", "content": TITLE_SAID_SYSTEM}, {"role": "user", "content": note}],
-                "max_tokens": 32, "chat_template_kwargs": {"enable_thinking": False},
-                "temperature": 0.0, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "seed": self.seed}
-        reply, failure, read = None, None, ""
-        try:
-            reply = self.server.ask_apart(body)
-            read = str(reply["choices"][0]["message"].get("content") or "").strip()
-        except (urllib.error.URLError, OSError, KeyError, IndexError, TypeError, ValueError) as error:
-            failure = type(error).__name__
-            new_window = getattr(self.server, "new_window", None)
-            if new_window is not None:
-                new_window()
-        read = (read.splitlines() or [""])[0].strip(" «»\"'“”.,;:¿?¡!")
-        self._log("turn.title_said", started, reply, text=None if turn.get("private") else turn["text"],
-                  kind="title_said", operation=None, arguments=None, content=None,
-                  **({"failure": failure or "unreadable"} if not read else {}))
-        return read or None
 
     def _store_said(self, turn: dict[str, Any], name: str, call: dict[str, Any]) -> str:
         """Aid «said_store»: the result that holds a game_store_search or game_store_page in a turn whose words name

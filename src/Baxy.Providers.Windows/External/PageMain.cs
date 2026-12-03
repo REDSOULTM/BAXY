@@ -26,7 +26,7 @@ internal static class PageMain
 
     // Code and comments go first: a tag written inside a script's string is not the page's.
     private static readonly Regex Code = new(
-        @"<!--.*?-->|<(script|style|noscript|template|svg).*?</\s*>",
+        @"<!--.*?-->|<(script|style|noscript|template|svg)\b.*?</\1\s*>",
         RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexBudget);
 
     // A tag whose quoted attribute holds «<» or «>» (Wikipedia's data-mw JSON): they are blanked inside the quotes, so

@@ -364,6 +364,13 @@ def main() -> int:
                         phrase = ""
                     protocol.write_message({"type": "turn.notice.result", "id": request_id, "notice": phrase,
                                             "slow": mind.notices_are_slow})
+                elif kind == "turn.greet":
+                    # SAL1: the start's greeting, written from the App's ask; a request already waiting goes first.
+                    ask = message.get("ask")
+                    seconds = message.get("seconds")
+                    greeting = (mind.greeting_of(ask, float(seconds) if isinstance(seconds, (int, float)) else 20.0)
+                                if isinstance(ask, str) and ask.strip() and pending.empty() else "")
+                    protocol.write_message({"type": "turn.greeted", "id": request_id, "greeting": greeting})
                 elif kind == "session.new":
                     mind.new_session()
                     protocol.write_message({"type": "session.ready", "id": request_id})

@@ -61,7 +61,11 @@ public sealed record OperationRequest(
     // ING6: the language of BAXY's own words in what the core writes for the model (ProtocolLanguages); left out for
     // Spanish, so a request in Spanish goes on the wire as it always did.
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    string? Language = null)
+    string? Language = null,
+    // Feria 02-12 (causa 5): served only from what is already open, starting no application (the start greeting's reads);
+    // left out for any other request, so it goes on the wire as it always did. Never an argument the model sees.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    bool? StartsNothing = null)
 {
     public override string ToString() =>
         $"{nameof(OperationRequest)} {{ Type = {Type}, RequestId = {RequestId}, "

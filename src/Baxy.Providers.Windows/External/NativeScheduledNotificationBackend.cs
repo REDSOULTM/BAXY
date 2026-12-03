@@ -165,7 +165,8 @@ internal sealed class NativeScheduledNotificationBackend(ITaskSchedulerHost host
     {
         int hour = request.Hour;
         int minute = request.Minute;
-        // The clock is a 24-hour local time (schedule's «at»): it selects that exact hour and minute.
+        // The clock is a 24-hour local time (schedule's «at»): it selects that exact hour and minute, and with a date
+        // only on that local day.
         if (hour is < 0 or > 23 || minute is < 0 or > 59)
             throw new ScheduleFailure("invalid_clock_selector");
         string prefix = Is(request.Kind, "alarm") ? "BAXY-Alarm-" : "BAXY-Reminder-";
@@ -179,7 +180,8 @@ internal sealed class NativeScheduledNotificationBackend(ITaskSchedulerHost host
             if (info.NextRunLocal is not DateTime nextLocal) continue;
             DateTimeOffset next = new(nextLocal);
             if (next <= now) continue;
-            if (next.Hour == hour && next.Minute == minute)
+            if (next.Hour == hour && next.Minute == minute
+                && (request.Date is not DateOnly date || DateOnly.FromDateTime(nextLocal) == date))
                 matches.Add((info.Name, Utc(next)));
         }
         return Json(writer =>

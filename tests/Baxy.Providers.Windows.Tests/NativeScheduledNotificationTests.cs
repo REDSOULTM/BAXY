@@ -714,7 +714,8 @@ public sealed class NativeScheduledNotificationTests
 
     // ALR5 (B4): «recuérdamelo a las once» while it rang went as a cancel at 11:00; the bare «not found» was followed by
     // «te lo recordaré a las once» with nothing set. While something rings the failure says nothing was canceled nor set
-    // and that it still rings; with nothing ringing it is as it was.
+    // and that it still rings; with nothing ringing it says that none was deleted (feria 02-12: a bare not found let the
+    // model say there was none, and a bare list of what is set let it say the one asked for was already deleted).
     [TestCase(true)]
     [TestCase(false)]
     public async Task ACancelAtATimeNoneIsSetForSaysWhileOneRingsThatNothingWasSetAndItRingsOn(bool rings)
@@ -731,13 +732,181 @@ public sealed class NativeScheduledNotificationTests
             Assert.That(outcome.Succeeded, Is.False);
             Assert.That(outcome.ErrorCode, Is.EqualTo("notification_clock_not_found"));
             Assert.That(outcome.EffectMayHaveOccurred, Is.False);
-            Assert.That(Told(result, "canceled")?.GetBoolean(), Is.EqualTo(rings ? (bool?)false : null));
+            Assert.That(Told(result, "canceled")?.GetBoolean(), Is.False);
             Assert.That(Told(result, "ringingNow")?.GetArrayLength(), Is.EqualTo(rings ? (int?)1 : null));
             Assert.That(Told(result, "next")?.GetString(), rings
                 ? Does.StartWith("nothing was canceled and nothing was set: none is set for 11:00. What rings now")
-                : (IResolveConstraint)Is.Null);
+                : Does.StartWith("nothing was canceled: no alarm or reminder is set at 11:00, so none was deleted."));
         });
     }
+
+    // Real use (01-12): five reminders on five days at one same time, and the person asked to move one of them. A clock
+    // alone names all five (ambiguous, as before) and the date with it was refused as a selector, so nothing in BAXY
+    // could name one and the model went around it. «at» as a local date and time (the form create takes) names the one
+    // whose next run is that day and minute; only that one is canceled.
+    [Test]
+    public async Task ACancelAtADateAndTimeNamesOneOfSeveralAtTheSameClock()
+    {
+        using TemporaryDirectory temporary = new();
+        var scheduler = new FakeTaskScheduler();
+        WindowsScheduledNotificationAdapter adapter = Adapter(temporary, scheduler);
+        DateTime first = DateTime.Today.AddDays(2).AddHours(17);
+        List<string> names = [];
+        for (int day = 0; day < 5; day++)
+        {
+            ExternalCapabilityReceipt set = await adapter.InvokeAsync(
+                "schedule.alarms",
+                Json($$"""{"action":"create","at":"{{Minute(first.AddDays(day))}}","title":"Estudiar"}"""),
+                CancellationToken.None);
+            names.Add(set.Result!.Value.GetProperty("taskName").GetString()!);
+        }
+
+        OperationOutcome byClock = await Handle(adapter, """{"action":"cancel","at":"17:00"}""");
+        OperationOutcome byOtherDay = await Handle(
+            adapter, $$"""{"action":"cancel","at":"{{Minute(first.AddDays(7))}}"}""");
+        OperationOutcome byOtherMinute = await Handle(
+            adapter, $$"""{"action":"cancel","at":"{{Minute(first.AddDays(2).AddMinutes(1))}}"}""");
+        int beforeTheOne = scheduler.Tasks.Count;
+        OperationOutcome byDay = await Handle(adapter, $$"""{"action":"cancel","at":"{{Minute(first.AddDays(2))}}"}""");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(byClock.ErrorCode, Is.EqualTo("notification_clock_ambiguous"));
+            Assert.That(byOtherDay.ErrorCode, Is.EqualTo("notification_clock_not_found"));
+            Assert.That(byOtherMinute.ErrorCode, Is.EqualTo("notification_clock_not_found"));
+            Assert.That(beforeTheOne, Is.EqualTo(5));
+            Assert.That(byDay.Succeeded, Is.True, byDay.ErrorCode);
+            Assert.That(byDay.Result!.Value.GetProperty("taskName").GetString(), Is.EqualTo(names[2]));
+            Assert.That(scheduler.Tasks.Keys, Is.EquivalentTo(names.Where((_, index) => index != 2)));
+        });
+    }
+
+    // What is neither a clock nor a local date and time names none: refused before anything is read or deleted.
+    [TestCase("las cinco")]
+    [TestCase("mañana 17:00")]
+    [TestCase("2026-12-09")]
+    [TestCase("09-12-2026T17:00")]
+    public async Task ACancelAtSomethingThatIsNoClockNorDateAndTimeIsRefused(string at)
+    {
+        using TemporaryDirectory temporary = new();
+        var scheduler = new FakeTaskScheduler();
+        WindowsScheduledNotificationAdapter adapter = Adapter(temporary, scheduler);
+        await adapter.InvokeAsync(
+            "schedule.alarms",
+            Json($$"""{"action":"create","at":"{{Minute(DateTime.Today.AddDays(1).AddHours(17))}}","title":"Estudiar"}"""),
+            CancellationToken.None);
+
+        OperationOutcome outcome = await Handle(adapter, $$"""{"action":"cancel","at":"{{at}}"}""");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.ErrorCode, Is.EqualTo("notification_clock_selector_invalid"));
+            Assert.That(outcome.EffectMayHaveOccurred, Is.False);
+            Assert.That(scheduler.Tasks, Has.Count.EqualTo(1));
+        });
+    }
+
+    // Live use (02-12): deleting an alarm went as a cancel with kind alarm at a time where the one set was a reminder,
+    // and the bare not found let the model say there was none. Held-out feria 02-12: with every one set listed as «set»,
+    // the model read the list as what was left and said the one asked for was already deleted (3/3). Nothing is deleted;
+    // the answer says canceled false, the kinds looked at, the three set nearest that time (of any kind) and, in next,
+    // that none was deleted and which kind is set at that very time.
+    [TestCase("alarm", "10:00", new[] { "alarm" }, "At 10:00 there is a reminder, not an alarm.")]
+    [TestCase(null, "10:30", new[] { "alarm", "reminder" }, null)]
+    public async Task ACancelAtATimeWhereNoneIsSetSaysNoneWasDeletedAndTheNearestOnesSet(
+        string? kind, string at, string[] kindsSearched, string? sameTime)
+    {
+        using TemporaryDirectory temporary = new();
+        var scheduler = new FakeTaskScheduler();
+        WindowsScheduledNotificationAdapter adapter = Adapter(temporary, scheduler);
+        DateTime day = DateTime.Today.AddDays(2);
+        foreach ((string setKind, DateTime time) in new[]
+        {
+            ("reminder", day.AddHours(10)), ("reminder", day.AddHours(12)),
+            ("alarm", day.AddHours(6).AddMinutes(45)), ("alarm", day.AddHours(23)),
+        })
+        {
+            ExternalCapabilityReceipt created = await adapter.InvokeAsync(
+                "schedule.alarms",
+                Json($$"""{"action":"create","kind":"{{setKind}}","at":"{{Minute(time)}}","title":"Expo Smart"}"""),
+                CancellationToken.None);
+            Assert.That(created.Verified, Is.True, created.ErrorCode);
+        }
+        string kindArgument = kind is null ? "" : $$""","kind":"{{kind}}" """;
+
+        OperationOutcome outcome = await Handle(adapter, $$"""{"action":"cancel","at":"{{at}}"{{kindArgument}}}""");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.ErrorCode, Is.EqualTo("notification_clock_not_found"));
+            Assert.That(outcome.EffectMayHaveOccurred, Is.False);
+            Assert.That(scheduler.Tasks, Has.Count.EqualTo(4));
+            Assert.That(outcome.Result, Is.Not.Null);
+            JsonElement result = outcome.Result!.Value;
+            Assert.That(result.GetProperty("canceled").GetBoolean(), Is.False);
+            Assert.That(result.TryGetProperty("set", out _), Is.False);
+            Assert.That(result.GetProperty("kindsSearched").EnumerateArray().Select(item => item.GetString()),
+                Is.EqualTo(kindsSearched));
+            Assert.That(result.GetProperty("closest").EnumerateArray()
+                .Select(item => (item.GetProperty("kind").GetString(), item.GetProperty("nextRunLocal").GetString())),
+                Is.EqualTo(new[]
+                {
+                    ("reminder", Minute(day.AddHours(10)).Replace('T', ' ')),
+                    ("reminder", Minute(day.AddHours(12)).Replace('T', ' ')),
+                    ("alarm", Minute(day.AddHours(6).AddMinutes(45)).Replace('T', ' ')),
+                }));
+            string next = result.GetProperty("next").GetString()!;
+            Assert.That(next, Does.StartWith(
+                $"nothing was canceled: no {string.Join(" or ", kindsSearched)} is set at {at}, so none was deleted."));
+            if (sameTime is null) Assert.That(next, Does.Not.Contain(" there is "));
+            else Assert.That(next, Does.Contain(sameTime));
+        });
+    }
+
+    // The nearest ones set to a time where none is: a clock time is near the same clock on any day, so 23:50 is twenty
+    // minutes from 00:10 across midnight; a date and time is near what is set around that date, across midnight too.
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task TheNearestOnesSetToACancelWithNoneThereCountAcrossMidnight(bool dated)
+    {
+        using TemporaryDirectory temporary = new();
+        var scheduler = new FakeTaskScheduler();
+        WindowsScheduledNotificationAdapter adapter = Adapter(temporary, scheduler);
+        DateTime day = DateTime.Today.AddDays(2);
+        foreach ((string setKind, DateTime time) in new[]
+        {
+            ("alarm", day.AddHours(12)), ("reminder", day.AddHours(20)),
+            ("reminder", day.AddHours(22)), ("alarm", day.AddDays(1).AddMinutes(10)),
+        })
+        {
+            ExternalCapabilityReceipt created = await adapter.InvokeAsync(
+                "schedule.alarms",
+                Json($$"""{"action":"create","kind":"{{setKind}}","at":"{{Minute(time)}}","title":"Expo Smart"}"""),
+                CancellationToken.None);
+            Assert.That(created.Verified, Is.True, created.ErrorCode);
+        }
+        string at = dated ? Minute(day.AddHours(23).AddMinutes(50)) : "23:50";
+
+        OperationOutcome outcome = await Handle(adapter, $$"""{"action":"cancel","at":"{{at}}"}""");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.ErrorCode, Is.EqualTo("notification_clock_not_found"));
+            Assert.That(scheduler.Tasks, Has.Count.EqualTo(4));
+            Assert.That(outcome.Result, Is.Not.Null);
+            Assert.That(outcome.Result!.Value.GetProperty("closest").EnumerateArray()
+                .Select(item => (item.GetProperty("kind").GetString(), item.GetProperty("nextRunLocal").GetString())),
+                Is.EqualTo(new[]
+                {
+                    ("alarm", Minute(day.AddDays(1).AddMinutes(10)).Replace('T', ' ')),
+                    ("reminder", Minute(day.AddHours(22)).Replace('T', ' ')),
+                    ("reminder", Minute(day.AddHours(20)).Replace('T', ' ')),
+                }));
+        });
+    }
+
+    private static string Minute(DateTime local) =>
+        local.ToString("yyyy-MM-ddTHH:mm", CultureInfo.InvariantCulture);
 
     private static JsonElement? Told(JsonElement result, string name) =>
         result.ValueKind == JsonValueKind.Object && result.TryGetProperty(name, out JsonElement value) ? value : null;

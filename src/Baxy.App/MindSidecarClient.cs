@@ -944,6 +944,25 @@ internal sealed class MindSidecarClient : IAsyncDisposable
                 : null;
     }
 
+    /// <summary>SAL1: the start's greeting the model writes from <paramref name="ask"/> (StartGreeting), or null when it
+    /// wrote none within <paramref name="budget"/>. What it wrote is not checked (the owner's order).</summary>
+    internal async Task<string?> GreetAsync(string ask, TimeSpan budget, CancellationToken cancellationToken)
+    {
+        if (!IsTurnAvailable)
+        {
+            return null;
+        }
+
+        JsonObject? reply = await RequestAsync(
+            new JsonObject { ["type"] = "turn.greet", ["ask"] = ask, ["seconds"] = budget.TotalSeconds },
+            budget + TimeSpan.FromSeconds(5),
+            cancellationToken).ConfigureAwait(false);
+        return reply is not null && Str(reply["type"]) == "turn.greeted"
+            && Str(reply["greeting"]) is { } greeting && !string.IsNullOrWhiteSpace(greeting)
+                ? greeting.Trim()
+                : null;
+    }
+
     /// <summary>The person pressed Sí or No: their answer enters the conversation as the confirmation call.</summary>
     public Task<MindStep?> ConfirmAsync(bool approve, string label, CancellationToken cancellationToken) =>
         TurnRequestAsync(

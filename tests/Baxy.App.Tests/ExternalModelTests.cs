@@ -118,6 +118,23 @@ public sealed class ExternalModelTests
         Assert.That((bool?)model.Json()["enabled"], Is.True);
     }
 
+    // VIVO8 (owner, 01-12-2026): a key saved stays through a change to the local model, to the stock one and back, until «Borrar».
+    [Test]
+    public void ASavedKeyStaysThroughAChangeOfModelUntilItIsForgotten()
+    {
+        var model = new ExternalModel(_root);
+        model.Apply(new JsonObject { ["key"] = Key, ["enabled"] = true });
+
+        model.Apply(new JsonObject { ["provider"] = "local", ["model"] = "qwen3:4b", ["enabled"] = true });
+        model.Apply(new JsonObject { ["enabled"] = false });
+        model.Apply(new JsonObject { ["provider"] = "anthropic" });
+
+        Assert.That((bool?)model.Json()["hasKey"], Is.True);
+        Assert.That(model.Apply(new JsonObject { ["enabled"] = true }), Is.Null);
+        Assert.That(model.Apply(new JsonObject { ["forgetKey"] = true }), Is.Null);
+        Assert.That((bool?)model.Json()["hasKey"], Is.False);
+    }
+
     [Test]
     public void AnotherCompanyNeedsItsOwnModelAndKeyAndToBeTurnedOnAgain()
     {

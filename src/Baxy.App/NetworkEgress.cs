@@ -45,8 +45,9 @@ internal sealed class NetworkEgress
     /// <summary>The most result hosts a held call's result lists (<see cref="ResultHosts"/>).</summary>
     internal const int MaximumResultHosts = 8;
 
-    /// <summary>A search with none of the person's words: it goes back once (<see cref="Unsaid"/>), and made again it
-    /// waits for their «sí» (<see cref="Holds"/>).</summary>
+    /// <summary>A search with none of the person's words: it goes back once (<see cref="Unsaid"/>); made again, it runs,
+    /// but for one that carries a word a read of the person's own data gave, which waits for their «sí»
+    /// (<see cref="Holds"/>; CONF1 4).</summary>
     internal const string QueryNotSaid = "query_not_said";
 
     /// <summary>
@@ -216,7 +217,13 @@ internal sealed class NetworkEgress
         // (RVT13 P3). Made again, it waits for their «sí» to that very call, as a host nobody gave does: the held call
         // carries the exact value, their «sí» runs it (a name the ear wrote otherwise and the model spelled right), their
         // «no» does not. Only what goes out is held; nothing the model's own question said counts as theirs (RVT13 B1).
-        if (UnsaidQuery(operation, arguments) is { } again && _queriesRefused.Contains(again.Key))
+        // CONF1 4 (decisión del supervisor 01-12 00:30, AUDITORIA_CONF1 fila 4; identidad l. 318: «la persona puede buscar
+        // o consultar con sus propios datos sin el sí. Lo que se retiene es la exfiltración»): made again, it runs (a name
+        // the ear or the model wrote otherwise is the model's, reversible), unless it carries a word that a read of the
+        // person's own data gave (any result but PublicResults: a mail, their memory, a file, the screen), which is a way
+        // out for their data that they did not ask for: that one still waits (RVT13 P3).
+        if (UnsaidQuery(operation, arguments) is { } again && _queriesRefused.Contains(again.Key)
+            && Regex.Split(Folded(again.Query), @"[^\p{L}\p{Nd}]+").Any(word => word.Length >= 4 && _readWords.Contains(word)))
         {
             return QueryNotSaid;
         }
@@ -245,6 +252,41 @@ internal sealed class NetworkEgress
 
     // Whether the call opens a page in the person's browser (Navigations).
     private static bool Page(string operation) => Array.IndexOf(Navigations, operation) >= 0;
+
+    // CONF1 4: the only results that read nothing of the person's (a search's, a fetch's, a page's own receipt); any other
+    // call's result may (their memory, files, notes, tasks, calendar, clipboard, screen, windows, mail, messages, a
+    // command's output, the pages and tabs of their browser…). A list of what reads nothing, so that a reading operation
+    // added later errs to the safe side.
+    private static readonly string[] PublicResults = ["web.search", "web.fetch", "browser.navigate", "browser.navigate.named"];
+
+    // CONF1 4: the words the person's data read in this run gave (any result but PublicResults), whole texts too
+    // (a mail's body), folded. Not cleared with a new session (Reset): the model may still have a conversation it read
+    // them in.
+    private readonly HashSet<string> _readWords = new(StringComparer.Ordinal);
+
+    private void Read(JsonNode? node)
+    {
+        switch (node)
+        {
+            case JsonObject facts:
+                foreach ((_, JsonNode? value) in facts)
+                {
+                    Read(value);
+                }
+
+                break;
+            case JsonArray items:
+                foreach (JsonNode? item in items)
+                {
+                    Read(item);
+                }
+
+                break;
+            case JsonValue value when value.TryGetValue(out string? text):
+                Collect(text, _readWords);
+                break;
+        }
+    }
 
     // NAVSI (revisiones a ciegas, rondas 2 a 6): a page of a site the person named, grounded only because the leftmost
     // short labels under its name are not weighed («es.», «m.»; on a site that gives each of its people a host, «ab.» may
@@ -867,6 +909,11 @@ internal sealed class NetworkEgress
         // Ronda 9: so does a page's receipt that carries no address, and any receipt whose own page is one only such a
         // page reaches (a click's, a tab's, a read page's own address; not the links a read page of a site given whole
         // shows, which are results).
+        if (Array.IndexOf(PublicResults, operation) < 0)
+        {
+            Read(facts);
+        }
+
         string[] shown = [.. Addresses(facts)];
         string[] own = operation == "browser.page.read"
             ? (Text(facts?["observed"]?["url"]) is { } at ? [at] : [])

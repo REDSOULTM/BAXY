@@ -118,11 +118,6 @@
    "FILE_UNSAID_REFUSED",
    "DESTINATION_UNSAID_REFUSED",
    "PLACE_UNSAID_REFUSED",
-   "APP_UNSAID_REFUSED",
-   "APP_LONGER_REFUSED",
-   "APP_UNCHECKED_REFUSED",
-   "APP_NAME_SYSTEM",
-   "APP_NAME_NOTE",
    "APP_UNCLOSED_REFUSED",
    "PROCESS_UNSAID_REFUSED",
    "SETTING_UNSAID_REFUSED",
@@ -1569,6 +1564,30 @@
    "today is {0}: that date has already passed, it is not the coming one"
   ],
   [
+   "el resultado de la llamada dice que suena {0} ({1}); hoy es {2}",
+   "the call's result says it rings {0} ({1}); today is {2}"
+  ],
+  [
+   "el resultado de la llamada dice que suena {0} ({1})",
+   "the call's result says it rings {0} ({1})"
+  ],
+  [
+   "el {0}",
+   "on {0}"
+  ],
+  [
+   "; suena hoy ({0})",
+   "; rings today ({0})"
+  ],
+  [
+   "; suena mañana ({0})",
+   "; rings tomorrow ({0})"
+  ],
+  [
+   "; suena el {0}",
+   "; rings on {0}"
+  ],
+  [
    "«{0}» lo trajo el recuerdo guardado como «{1}»: su nombre dice de quién o de qué es, y ni la persona ni tu respuesta lo nombran",
    "«{0}» was brought by the memory saved as «{1}»: its name says whose it is or what it is about, and neither the person nor your answer names it"
   ],
@@ -1751,26 +1770,6 @@
   [
    "ningún resultado de esta conversación muestra esa cifra y la persona no la dijo",
    "no result of this conversation shows that figure and the person did not say it"
-  ],
-  [
-   "Lees lo que una persona le pidió a un asistente de voz de Windows. Contesta sólo con el nombre de la aplicación que pide abrir, tal como lo dijo, completo y sin otras palabras.",
-   "You read what a person asked a Windows voice assistant. Answer only with the name of the application they ask to open, as they said it, whole and with no other words."
-  ],
-  [
-   "La persona dijo: «{said}»\n¿Qué aplicación pide abrir? Escribe su nombre completo tal como lo dijo, sin artículos, verbos ni otras palabras de la frase.",
-   "The person said: «{said}»\nWhich application do they ask to open? Write its whole name as they said it, with no articles, verbs or other words of the sentence."
-  ],
-  [
-   "no se ejecutó: abría una aplicación que nadie nombró",
-   "not run: it would have opened an application nobody named"
-  ],
-  [
-   "no se ejecutó: el nombre que dijo la persona tiene palabras que el de la aplicación no tiene",
-   "not run: the name the person said has words the application's has not"
-  ],
-  [
-   "no se ejecutó: no se pudo comprobar el nombre que dijo la persona",
-   "not run: the name the person said could not be checked"
   ],
   [
    "no se ejecutó: cerraba una aplicación que nadie nombró",

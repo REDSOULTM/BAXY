@@ -10,7 +10,9 @@ namespace Baxy.Providers.Windows.Tests;
 // 2026-11-12 09:15. The list tells each one's day relative to today, counted by the tool in local days.
 public sealed class AlarmListDayTests
 {
-    private static string DayOf(DateTimeOffset next, DateTimeOffset now)
+    private static string DayOf(DateTimeOffset next, DateTimeOffset now) => Written(next, now, "nextRunDay");
+
+    private static string Written(DateTimeOffset next, DateTimeOffset now, string property)
     {
         using var stream = new MemoryStream();
         using (var writer = new Utf8JsonWriter(stream))
@@ -21,7 +23,7 @@ public sealed class AlarmListDayTests
             writer.WriteEndObject();
         }
         using JsonDocument document = JsonDocument.Parse(Encoding.UTF8.GetString(stream.ToArray()));
-        return document.RootElement.GetProperty("nextRunDay").GetString()!;
+        return document.RootElement.GetProperty(property).GetString()!;
     }
 
     [TestCase(0, 9, 15, "today")]
@@ -45,5 +47,21 @@ public sealed class AlarmListDayTests
         var next = new DateTimeOffset(today.AddDays(1).AddMinutes(10));
 
         Assert.That(DayOf(next, now), Is.EqualTo("tomorrow"));
+    }
+
+    // p9alarma2: «cancela la del miércoles» among several at one time; the weekday of the local next run is written so
+    // the model does not have to work it out from the date.
+    [TestCase(0, 9, 15)]
+    [TestCase(1, 0, 10)]
+    [TestCase(3, 23, 50)]
+    [TestCase(6, 7, 0)]
+    public void TheWeekdayIsTheLocalOne(int days, int hour, int minute)
+    {
+        DateTime today = DateTime.Today;
+        var now = new DateTimeOffset(today.AddHours(8));
+        var next = new DateTimeOffset(today.AddDays(days).AddHours(hour).AddMinutes(minute));
+
+        Assert.That(Written(next, now, "nextRunWeekday"),
+            Is.EqualTo(next.ToLocalTime().DayOfWeek.ToString()));
     }
 }

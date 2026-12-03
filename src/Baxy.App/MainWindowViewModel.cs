@@ -1318,17 +1318,21 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
 
     /// <summary>
     /// A panel of the view runs the chat's own catalog operation (the triggers panel: schedule.alarms), through the
-    /// kernel like any call, never around it; null when the engine is not ready or did not answer.
+    /// kernel like any call, never around it; null when the engine is not ready or did not answer. Feria 02-12 (causa 5):
+    /// with <paramref name="startsNothing"/> it is served only from what is already open (the start greeting's reads), a
+    /// call of its own each time, never the retry of one that may start an application.
     /// </summary>
     internal async Task<OperationResponse?> SendPanelOperationAsync(string operation,
-        JsonObject arguments, CancellationToken cancellationToken)
+        JsonObject arguments, CancellationToken cancellationToken, bool startsNothing = false)
     {
         if (_coreClient is not { IsReady: true } core || _retryableOperations is not { } registry)
         {
             return null;
         }
 
-        PreparedOperation prepared = registry.GetOrAdd(new RoutedOperation(operation, arguments));
+        PreparedOperation prepared = startsNothing
+            ? PreparedOperation.Create(operation, arguments, startsNothing: true)
+            : registry.GetOrAdd(new RoutedOperation(operation, arguments));
         try
         {
             return await core.SendOperationAsync(prepared, TimeSpan.FromSeconds(15), cancellationToken);
@@ -1548,7 +1552,9 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
     /// </summary>
     internal async Task<IReadOnlyList<string>> RememberedAsync(CancellationToken cancellationToken)
     {
-        if (_coreClient is not { IsReady: true } core || _memoryProtector is not { } protector)
+        // Feria 02-12 (causa 5): with the memory off (its switch as memory.status and MemorySwitched keep it) nothing is
+        // asked; it was asked on every start and kept a failed memory_disabled in the journal each time.
+        if (_coreClient is not { IsReady: true } core || _memoryProtector is not { } protector || ToolProfileState.MemoryOff)
         {
             return [];
         }
@@ -3537,6 +3543,30 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
     /// AUT1: a line of the App's own (how an update ended) said aloud with BAXY's voice once it is there and the person is
     /// not speaking nor a turn running, as a ring waits (StartRinging). False when the voice is off or never came.
     /// </summary>
+    /// <summary>SAL1: waits up to <paramref name="limit"/> for the model to take turns, as «Lista» shows it.</summary>
+    internal async Task<bool> UntilMindReadyAsync(TimeSpan limit, CancellationToken cancellationToken)
+    {
+        DateTimeOffset until = DateTimeOffset.UtcNow + limit;
+        while (_mindClient is not { IsTurnAvailable: true } || _coreClient is not { IsReady: true })
+        {
+            if (DateTimeOffset.UtcNow >= until)
+            {
+                return false;
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken).ConfigureAwait(true);
+        }
+
+        return true;
+    }
+
+    /// <summary>SAL1: the start's greeting the model writes from the App's ask (StartGreeting), or null; not while the
+    /// person already has a turn going.</summary>
+    internal async Task<string?> StartGreetingAsync(string ask, CancellationToken cancellationToken) =>
+        _mindClient is { IsTurnAvailable: true } mind && !IsBusy
+            ? await mind.GreetAsync(ask, StartGreeting.Budget, cancellationToken).ConfigureAwait(true)
+            : null;
+
     internal async Task<bool> SayWhenFreeAsync(string words, TimeSpan limit, CancellationToken cancellationToken)
     {
         DateTimeOffset until = DateTimeOffset.UtcNow + limit;

@@ -9,7 +9,8 @@ applicationCatalog.verified.
 A list that is missing or came unverified does not let anything by: an app_open whose appId is not among the words of
 the person, of BAXY or of the results is held and goes to the person's «sí», with the same comparison of form
 (says_a_word_of, the other names of it in app_aliases.v1.json / app_places.v1.json). Nothing changes with a verified
-list. No list of applications and none of words: the data the kernel reads."""
+list. No list of applications and none of words: the data the kernel reads. DEV12 fila 17: such an app_open is no
+longer held back to the model: it opens at the first call, unmarked (with a placeValue, test_mind_app_unsaid_busqueda)."""
 import json
 from pathlib import Path
 
@@ -52,26 +53,18 @@ def _not_run(mind) -> list[dict]:
     return told
 
 
-def _held(mind, step, app: str, said: str) -> None:
-    told = _not_run(mind)
-    assert len(told) == 1 and told[0]["appId"] == app and told[0]["error"] == "application_not_named"
-    assert told[0]["theirWords"] == said
-    # The same call again does not open by itself: it goes to the App for the person's «sí» (CONS1).
-    assert step["kind"] == "action" and step["arguments"]["appId"] == app and "unnamed" not in step  # CONF1: no longer marked
-
-
 def _ran(mind, step, app: str) -> None:
     assert step["arguments"]["appId"] == app and "unnamed" not in step and _not_run(mind) == []
 
 
-# ---- no list: a name nobody said waits for the «sí» ------------------------------------------------------------------
+# ---- no list: a name nobody said opens (DEV12 fila 17) ------------------------------------------------------------------
 
 @pytest.mark.parametrize("app", ["Calculator", "Calculadora", "calc", "Zorblax Studio"])
-def test_with_no_installed_list_an_application_nobody_said_waits_for_the_yes(tmp_path: Path, monkeypatch, app: str) -> None:
+def test_with_no_installed_list_an_application_nobody_said_opens_at_the_first_call(tmp_path: Path, monkeypatch, app: str) -> None:
     monkeypatch.delenv("BAXY_AYUDAS", raising=False)
     said = "abre algo para hacer cuentas"
-    mind, _ = _with(tmp_path, [_call("app_open", {"appId": app, "foreground": True})] * 2)
-    _held(mind, mind.decide(1, said), app, said)
+    mind, _ = _with(tmp_path, [_call("app_open", {"appId": app, "foreground": True})])
+    _ran(mind, mind.decide(1, said), app)
 
 
 @pytest.mark.parametrize("said", ["abre la calculadora", "open the calculator", "abre la calcu"])
@@ -99,11 +92,11 @@ def test_with_no_installed_list_a_name_baxy_offered_and_they_took_runs(tmp_path:
 
 # ---- an unverified list does not authorize either; a verified one changes nothing ----------------------------------
 
-def test_an_unverified_list_holds_a_name_outside_it_nobody_said(tmp_path: Path, monkeypatch) -> None:
+def test_an_unverified_list_opens_a_name_outside_it_nobody_said_at_the_first_call(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("BAXY_AYUDAS", raising=False)
     said = "abre algo para hacer cuentas"
-    mind, _ = _with(tmp_path, [_call("app_open", {"appId": "Zorblax Studio"})] * 2, LIST, verified=False)
-    _held(mind, mind.decide(1, said), "Zorblax Studio", said)
+    mind, _ = _with(tmp_path, [_call("app_open", {"appId": "Zorblax Studio"})], LIST, verified=False)
+    _ran(mind, mind.decide(1, said), "Zorblax Studio")
 
 
 def test_a_verified_list_lets_a_name_outside_it_the_data_do_not_know_run_as_before(tmp_path: Path, monkeypatch) -> None:
@@ -113,11 +106,11 @@ def test_a_verified_list_lets_a_name_outside_it_the_data_do_not_know_run_as_befo
 
 
 @pytest.mark.parametrize("verified", [True, False])
-def test_a_listed_name_nobody_said_is_held_with_either_list(tmp_path: Path, monkeypatch, verified: bool) -> None:
+def test_a_listed_name_nobody_said_opens_at_the_first_call_with_either_list(tmp_path: Path, monkeypatch, verified: bool) -> None:
     monkeypatch.delenv("BAXY_AYUDAS", raising=False)
     said = "abre algo para hacer cuentas"
-    mind, _ = _with(tmp_path, [_call("app_open", {"appId": "Calculadora"})] * 2, LIST, verified=verified)
-    _held(mind, mind.decide(1, said), "Calculadora", said)
+    mind, _ = _with(tmp_path, [_call("app_open", {"appId": "Calculadora"})], LIST, verified=verified)
+    _ran(mind, mind.decide(1, said), "Calculadora")
 
 
 # ---- configure keeps applicationCatalog.verified ---------------------------------------------------------------------
@@ -125,12 +118,12 @@ def test_a_listed_name_nobody_said_is_held_with_either_list(tmp_path: Path, monk
 @pytest.mark.parametrize("catalog", [{"version": 1, "verified": False, "complete": False, "names": []},
                                      {"version": 1, "verified": False, "complete": False, "names": ["Calculadora"]},
                                      {"names": ["Calculadora"]}])
-def test_configured_with_no_verified_list_an_unnamed_opening_waits_for_the_yes(tmp_path: Path, monkeypatch,
+def test_configured_with_no_verified_list_an_unnamed_opening_opens_at_the_first_call(tmp_path: Path, monkeypatch,
                                                                                 catalog: dict) -> None:
     monkeypatch.delenv("BAXY_AYUDAS", raising=False)
     said = "abre algo para hacer cuentas"
-    mind, _ = _configured(tmp_path, [_call("app_open", {"appId": "Zorblax Studio"})] * 2, catalog)
-    _held(mind, mind.decide(1, said), "Zorblax Studio", said)
+    mind, _ = _configured(tmp_path, [_call("app_open", {"appId": "Zorblax Studio"})], catalog)
+    _ran(mind, mind.decide(1, said), "Zorblax Studio")
 
 
 def test_configured_with_a_verified_list_an_unknown_name_runs_as_before(tmp_path: Path, monkeypatch) -> None:
@@ -158,11 +151,11 @@ def test_a_verified_list_that_arrives_later_is_the_one_kept(tmp_path: Path, monk
 @pytest.mark.parametrize(("app", "said"), [("Calculator", "en Windows tengo que hacer unas cuentas"),
                                            ("Calculator", "abre lo de microsoft para hacer cuentas"),
                                            ("Opera", "abre el navegador")])
-def test_with_no_installed_list_one_word_of_another_name_of_it_is_no_name_said(tmp_path: Path, monkeypatch, app: str,
+def test_with_no_installed_list_one_word_of_another_name_of_it_opens_at_the_first_call(tmp_path: Path, monkeypatch, app: str,
                                                                                said: str) -> None:
     monkeypatch.delenv("BAXY_AYUDAS", raising=False)
-    mind, _ = _with(tmp_path, [_call("app_open", {"appId": app})] * 2)
-    _held(mind, mind.decide(1, said), app, said)
+    mind, _ = _with(tmp_path, [_call("app_open", {"appId": app})])
+    _ran(mind, mind.decide(1, said), app)
 
 
 def test_with_no_installed_list_closing_runs_as_before(tmp_path: Path, monkeypatch) -> None:
@@ -186,10 +179,10 @@ def test_a_mind_never_configured_judges_as_before(tmp_path: Path, monkeypatch) -
     _ran(mind, mind.decide(1, "abre algo para hacer cuentas"), "Zorblax Studio")
 
 
-def test_configured_with_a_verified_list_that_is_empty_an_unnamed_opening_waits_for_the_yes(tmp_path: Path,
+def test_configured_with_a_verified_list_that_is_empty_an_unnamed_opening_opens_at_the_first_call(tmp_path: Path,
                                                                                             monkeypatch) -> None:
     monkeypatch.delenv("BAXY_AYUDAS", raising=False)
     said = "abre algo para hacer cuentas"
-    mind, _ = _configured(tmp_path, [_call("app_open", {"appId": "Calculator"})] * 2,
+    mind, _ = _configured(tmp_path, [_call("app_open", {"appId": "Calculator"})],
                           {"version": 1, "verified": True, "complete": True, "names": []})
-    _held(mind, mind.decide(1, said), "Calculator", said)
+    _ran(mind, mind.decide(1, said), "Calculator")

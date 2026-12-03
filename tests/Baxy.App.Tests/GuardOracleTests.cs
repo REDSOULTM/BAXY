@@ -64,10 +64,10 @@ public sealed class GuardOracleTests
         });
     }
 
-    // PROC1 (LIMITES fila 6): a search with none of their words goes back once, and made again it is held for their
-    // «sí» (it went unheld before); the bench reads it as the App would.
+    // PROC1 (LIMITES fila 6): a search with none of their words goes back once; CONF1 4: made again, it runs (it was held
+    // for their «sí»); the bench reads it as the App would.
     [Test]
-    public void ASearchTheyDidNotSayGoesBackOnceAndMadeAgainIsHeldForTheirYes()
+    public void ASearchTheyDidNotSayGoesBackOnceAndMadeAgainRuns()
     {
         var oracle = new GuardOracle.GuardOracle();
         const string Search = """{"call": "media.play.youtube", "arguments": {"query": "Quelentaro"}}""";
@@ -80,7 +80,7 @@ public sealed class GuardOracleTests
         {
             Assert.That((string?)JsonNode.Parse((string)first["refused"]!)!["error"], Is.EqualTo("query_not_said"));
             Assert.That(again["refused"], Is.Null);
-            Assert.That((string?)again["held"], Is.EqualTo("query_not_said"));
+            Assert.That((string?)again["held"], Is.Null);
             Assert.That((string?)again["arguments"]!["query"], Is.EqualTo("Quelentaro"));
         });
     }

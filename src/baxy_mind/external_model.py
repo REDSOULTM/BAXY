@@ -24,6 +24,8 @@ import json
 import os
 import re
 import secrets
+import select
+import socket
 import struct
 import subprocess
 import sys
@@ -41,13 +43,14 @@ from typing import Any, Callable, NamedTuple
 MODEL = "claude-opus-5-5"
 ANTHROPIC_URL = "https://api.anthropic.com"
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
-# USD per million tokens (the Claude API skill's table, cached 2026-10-06). A cache write is 1.25× input. The ceiling can
-# only be kept for a model listed here: another provider's prices are not known to this tool, and its console holds the limit.
+# USD per million tokens (the Claude API skill's table, cached 2026-11-03; Sonnet 5.5 reads its cache at 0.10).
+# A cache write is 1.25× input for 5 minutes and 2× for an hour (prompt caching, «Economics»). The ceiling can only be
+# kept for a model listed here: another provider's prices are not known to this tool, and its console holds the limit.
 PRICES = {
-    "claude-opus-5-5": {"input": 4.00, "cache_read": 0.20, "cache_write": 5.00, "output": 20.00},
-    "claude-sonnet-5-5": {"input": 2.00, "cache_read": 0.20, "cache_write": 2.50, "output": 10.00},
+    "claude-opus-5-5": {"input": 4.00, "cache_read": 0.20, "cache_write": 5.00, "cache_write_1h": 8.00, "output": 20.00},
+    "claude-sonnet-5-5": {"input": 2.00, "cache_read": 0.10, "cache_write": 2.50, "cache_write_1h": 4.00, "output": 10.00},
     # platform.claude.com/docs/en/about-claude/pricing, read 2026-11-08 (cache reads 0.25 for this one).
-    "claude-fable-5-1": {"input": 10.00, "cache_read": 0.25, "cache_write": 12.50, "output": 50.00},
+    "claude-fable-5-1": {"input": 10.00, "cache_read": 0.25, "cache_write": 12.50, "cache_write_1h": 20.00, "output": 50.00},
 }
 # max_tokens is a hard cap on thinking plus text (thinking cannot be turned off on this model), and the mind asks for 768.
 MIN_MAX_TOKENS = 8000
@@ -140,6 +143,9 @@ def refused(said: Refusal, too_long: bool = False, upstream: int | None = None) 
     may pass, 422 for one that will not."""
     status = 400 if too_long else 502 if said.code in PASSING else 422
     return UpstreamError(status, said.text, upstream=upstream, code=said.code)
+
+
+WATCH_SECONDS = 0.2  # how often a call to the API looks whether the mind still waits for it (Translator._watch)
 
 
 class _MindLeft(Exception):
@@ -373,8 +379,11 @@ def to_messages(messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], l
                 # EXT1 C (17-11, 82 of 357 calls wrote the whole prefix again, 85 % of 37.94 USD): an entry of its own after
                 # tools and the first system text, which never change, so what a request changes after them (a notice's
                 # tool_choice and effort, a side reading's system text, a turn's history) does not write them again
-                # (prompt caching: «Invalidation hierarchy», «Automatic vs explicit breakpoints»).
-                blocks[-1] = {**blocks[-1], "cache_control": {"type": "ephemeral"}}
+                # (prompt caching: «Invalidation hierarchy», «Automatic vs explicit breakpoints»). Feria 02-12 (6c): it lives
+                # an hour, so a person who speaks again after 5-60 minutes reads the prefix instead of writing it again; the
+                # turn's own entry (the request's cache_control) stays at 5 minutes, written at 1.25× and not 2×. On the
+                # fair's 86 real calls: 3.56 -> 2.65 USD. An hour's entry before a 5 minutes' one, as the API requires.
+                blocks[-1] = {**blocks[-1], "cache_control": {"type": "ephemeral", "ttl": "1h"}}
             system.extend(blocks)
         elif role == "tool":
             block = {"type": "tool_result", "tool_use_id": _ID.sub("_", str(message.get("tool_call_id"))),
@@ -1003,6 +1012,14 @@ def list_models(provider: str, url: str, key: str, client: Any = None, need: int
         return {"error": f"no hay conexión con {_within(provider)}", "code": "red"}
 
 
+def _hour_writes(usage: Any) -> int:
+    """The cache writes that live an hour (usage.cache_creation splits the writes by how long they live). After a
+    fallback mid-stream the SDK replaces the total writes with the last model's but keeps the first model's split
+    (anthropic/lib/streaming/_beta_messages.py, message_delta), so the split is never taken for more than the total."""
+    written = int(getattr(usage, "cache_creation_input_tokens", 0) or 0)
+    return min(written, int(getattr(getattr(usage, "cache_creation", None), "ephemeral_1h_input_tokens", 0) or 0))
+
+
 def cost(usage: Any, model: str = MODEL) -> float:
     """The call's USD, or 0.0 for a model whose prices this tool does not know."""
     price = PRICES.get(model)
@@ -1010,7 +1027,9 @@ def cost(usage: Any, model: str = MODEL) -> float:
         return 0.0
     read = int(getattr(usage, "cache_read_input_tokens", 0) or 0)
     written = int(getattr(usage, "cache_creation_input_tokens", 0) or 0)
-    return (int(usage.input_tokens) * price["input"] + read * price["cache_read"] + written * price["cache_write"]
+    hour = _hour_writes(usage)
+    return (int(usage.input_tokens) * price["input"] + read * price["cache_read"]
+            + (written - hour) * price["cache_write"] + hour * price["cache_write_1h"]
             + int(usage.output_tokens) * price["output"]) / 1_000_000
 
 
@@ -1209,21 +1228,23 @@ class Spend:
     def spent(self) -> bool:
         return self.total >= self.ceiling
 
-    def add(self, message: Any, seconds: float) -> None:
+    def add(self, message: Any, seconds: float, timing: dict[str, Any] | None = None) -> None:
         usage = message.usage
         self.count(message.model, message.stop_reason, usage.input_tokens, usage.output_tokens,
                    getattr(usage, "cache_read_input_tokens", 0), getattr(usage, "cache_creation_input_tokens", 0),
-                   cost(usage, message.model), seconds)
+                   cost(usage, message.model), seconds, timing, _hour_writes(usage))
 
     def count(self, model: str, stop: Any, tokens_in: Any, tokens_out: Any, read: Any, written: Any, usd: float,
-              seconds: float) -> None:
+              seconds: float, timing: dict[str, Any] | None = None, hour: int = 0) -> None:
+        """timing: where a slow call's seconds went (first event, the SDK's retries, the API's request id), never words."""
         with self._lock:
             self.total += usd
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with self.path.open("a", encoding="utf-8") as file:
                 file.write(json.dumps({
                     "t": _dt.datetime.now().astimezone().isoformat(timespec="seconds"), "model": model, "stop": stop, "in": tokens_in, "out": tokens_out,
-                    "cache_read": read, "cache_write": written, "s": round(seconds, 1), "usd": round(usd, 5)}) + "\n")
+                    "cache_read": read, "cache_write": written, "cache_write_1h": hour, "s": round(seconds, 1),
+                    "usd": round(usd, 5), **(timing or {})}) + "\n")
         limit = f" de {self.ceiling:.2f}" if self.ceiling != float("inf") else ""
         print(f"{time.strftime('%H:%M:%S')} {seconds:5.1f} s  {tokens_in} + {tokens_out} tokens  {usd:.4f} USD  "
               f"llevas {self.total:.2f}{limit} USD", flush=True)
@@ -1369,8 +1390,9 @@ class Translator:
         if not getattr(self._trying, "on", False):
             say(refusal)
 
-    def ask(self, body: dict[str, Any], on_text: Callable[[str], None]) -> dict[str, Any]:
-        """MOD4: a closed question (closed_values) goes with its values as the API's own output schema and, to an API of
+    def ask(self, body: dict[str, Any], on_text: Callable[[str | None], None]) -> dict[str, Any]:
+        """on_text: each word the API writes; called with None, it raises _MindLeft once the mind left (_watch).
+        MOD4: a closed question (closed_values) goes with its values as the API's own output schema and, to an API of
         chat completions, at its temperature; what the API refuses of that (a status it answers, while the plain question
         is answered) is not sent again. Anything else goes as it came."""
         values = closed_values(body)
@@ -1410,7 +1432,7 @@ class Translator:
             self.closed_refused.update(refused)
             print(f"{self.model}: sus preguntas cerradas van sin " + " ni ".join(refused) + ", que la API rechazó", flush=True)
 
-    def _ask(self, body: dict[str, Any], on_text: Callable[[str], None]) -> dict[str, Any]:
+    def _ask(self, body: dict[str, Any], on_text: Callable[[str | None], None]) -> dict[str, Any]:
         if self.spend.spent:
             print(f"TOPE DE GASTO: {self.spend.total:.2f} de {self.spend.ceiling:.2f} USD. No se llama a la API.", flush=True)
             raise UpstreamError(402, "the test's spending ceiling is reached")
@@ -1421,11 +1443,28 @@ class Translator:
         import anthropic  # only Anthropic's path needs it (Ollama and the compatible APIs do not); the mind never imports this module
 
         started = time.monotonic()
+        first: float | None = None
         try:
             with self.client.beta.messages.stream(**to_request(body, self.effort, self.model)) as stream:
-                for text in stream.text_stream:
-                    on_text(text)
+                left, done = threading.Event(), threading.Event()
+                self._watch(stream, on_text, left, done)
+                try:
+                    for event in stream:
+                        first = time.monotonic() if first is None else first
+                        if event.type == "content_block_delta" and event.delta.type == "text_delta":
+                            on_text(event.delta.text)
+                except Exception:
+                    if not left.is_set():
+                        raise
+                finally:
+                    done.set()
+                if left.is_set():
+                    self._cut(stream, started)
                 message = stream.get_final_message()
+                # The SDK says on each attempt how many came before it (x-stainless-retry-count); the API names its request.
+                retries = stream.response.request.headers.get("x-stainless-retry-count")
+                timing = {"first_s": None if first is None else round(first - started, 2),
+                          "retries": int(retries) if retries and retries.isdigit() else None, "request_id": stream.request_id}
         except anthropic.BadRequestError as error:
             said = explain("anthropic", self.model, 400, error.body)
             self._say(said)
@@ -1446,9 +1485,35 @@ class Translator:
             # The SDK's words quote what it could not read, a call's arguments among them.
             say(Refusal("ilegible", f"Anthropic respondió algo que no se pudo leer ({type(error).__name__})"))
             raise UpstreamError(502, "an answer that could not be read") from error
-        self.spend.add(message, time.monotonic() - started)
+        self.spend.add(message, time.monotonic() - started, timing)
         self.took_image = self.took_image or self.images(body)
         return to_reply(message, names)
+
+    @staticmethod
+    def _watch(stream: Any, on_text: Callable[[str | None], None], left: threading.Event, done: threading.Event) -> None:
+        """Feria 02-12, punto 16: a mind that left (a notice whose time ran out, or that gave way) closes the call, and the
+        API stops. The SDK passes on no event while the model thinks (pings are dropped, and this model's thinking is not
+        shown), so it is looked at every WATCH_SECONDS and not on the events: on_text(None) raises _MindLeft once it left."""
+
+        def watch() -> None:
+            while not done.wait(WATCH_SECONDS):
+                try:
+                    on_text(None)
+                except _MindLeft:
+                    left.set()
+                    stream.close()
+                    return
+
+        threading.Thread(target=watch, daemon=True).start()
+
+    def _cut(self, stream: Any, started: float) -> None:
+        """What the API read until the mind left is paid: counted, from the message_start it sent (none sent, none said)."""
+        try:
+            message = stream.current_message_snapshot
+        except AssertionError:
+            raise _MindLeft from None
+        self.spend.add(message, time.monotonic() - started, {"cut": True})
+        raise _MindLeft
 
     def tokens(self, text: str) -> list[int]:
         # The mind only needs <tool_call> to be one token and a count of about the right size for what fits its context.
@@ -1467,6 +1532,18 @@ def _handler(translator: Translator) -> type[BaseHTTPRequestHandler]:
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+
+        def _still_there(self, _words: str | None = None) -> None:
+            """Whether the mind still waits for this answer: it sends nothing more after its request, so a connection that
+            can be read has been closed (its time ran out, or it gave way: feria 02-12, punto 16)."""
+            if not select.select([self.connection], [], [], 0)[0]:
+                return
+            try:
+                left = self.connection.recv(1, socket.MSG_PEEK) == b""
+            except OSError:
+                left = True
+            if left:
+                raise _MindLeft
 
         def _from_a_page(self) -> bool:
             """A page in a browser reaches this port too, and each call spends the person's key: its requests carry an
@@ -1498,7 +1575,7 @@ def _handler(translator: Translator) -> type[BaseHTTPRequestHandler]:
             except OSError as error:
                 raise _MindLeft from error
 
-        def _reply(self, body: dict[str, Any], on_text: Callable[[str], None]) -> dict[str, Any]:
+        def _reply(self, body: dict[str, Any], on_text: Callable[[str | None], None]) -> dict[str, Any]:
             """What the API answered, or a failure the mind can read: anything else ends the answer where it was cut, and
             the mind would take that for a whole answer, empty or half said."""
             try:
@@ -1516,7 +1593,9 @@ def _handler(translator: Translator) -> type[BaseHTTPRequestHandler]:
                 return
             if not body.get("stream"):
                 try:
-                    reply = self._reply(body, lambda _text: None)
+                    reply = self._reply(body, self._still_there)
+                except _MindLeft:
+                    return
                 except UpstreamError as error:
                     # Not known whether it sees, and it refuses an image while it answers the same request without one:
                     # it does not.
@@ -1540,7 +1619,10 @@ def _handler(translator: Translator) -> type[BaseHTTPRequestHandler]:
                     self.send_header("Content-Type", "text/event-stream")
                     self.end_headers()
 
-            def text(words: str) -> None:
+            def text(words: str | None) -> None:
+                if words is None:
+                    self._still_there()
+                    return
                 open_stream()
                 self._text(words)
 

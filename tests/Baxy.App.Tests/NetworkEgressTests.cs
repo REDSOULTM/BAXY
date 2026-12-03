@@ -253,9 +253,10 @@ public sealed class NetworkEgressTests
     // PROC1 (LIMITES fila 6; INV1, PRV1 punto 3): the same search made again went out unasked. It still goes back to the
     // model once; made again exactly, it waits for the person's «sí» to that call, as a host nobody gave does. The name
     // of someone else that sounds alike (Feria 27-10, the control LIMITES names) is stopped again; a search with their
-    // words never waits.
+    // words never waits. CONF1 4 (AUDITORIA_CONF1 fila 4: buscar va directo): made again, it runs, unless it carries a word
+    // a read of the person's own data gave (below, RVT13 P3).
     [Test]
-    public void ASearchWithNoneOfThePersonsWordsMadeAgainWaitsForTheirYes()
+    public void ASearchWithNoneOfThePersonsWordsMadeAgainRuns()
     {
         var egress = new NetworkEgress();
         egress.Heard("ponme un video en el navegador");
@@ -267,7 +268,7 @@ public sealed class NetworkEgressTests
             Assert.That(egress.Holds("media.play.youtube", renamed), Is.Null, "before it went back: not held yet");
             Assert.That(egress.Unsaid("media.play.youtube", renamed)?.Code, Is.EqualTo("query_not_said"));
             Assert.That(egress.Unsaid("media.play.youtube", renamed), Is.Null);
-            Assert.That(egress.Holds("media.play.youtube", renamed), Is.EqualTo("query_not_said"));
+            Assert.That(egress.Holds("media.play.youtube", renamed), Is.Null);
             Assert.That(egress.HeldQuery("media.play.youtube", renamed), Is.EqualTo("Centro Box"), "the held call's value");
             Assert.That(egress.HeldQuery("media.play.youtube", new JsonObject { ["query"] = "videos de zentrovox" }), Is.Null);
             Assert.That(egress.Holds("media.play.youtube", new JsonObject { ["query"] = "videos de zentrovox" }), Is.Null);
@@ -279,10 +280,11 @@ public sealed class NetworkEgressTests
     // LIMITES fila 6 (RET2 A2): the ear wrote a singer's name with other first letters and the model searched it spelled
     // as it is. The form does not tell which one is right: made again, it waits for the «sí» with that exact value. What
     // the person said, in the ear's form, goes unasked both times.
+    // CONF1 4: made again, it runs (a name the ear wrote otherwise is the model's to spell; LIMITES).
     [TestCase("pon algo de Jelentaro", "Quelentaro", "query_not_said")]
     [TestCase("pon algo de Jelentaro", "Jelentaro", null)]
     [TestCase("pon algo de Jelentaro", "Jelentaro en vivo", null)]
-    public void AMisheardNameSearchedAsItIsSpelledWaitsForTheirYesWhenMadeAgain(string words, string query, string? held)
+    public void AMisheardNameSearchedAsItIsSpelledGoesBackOnceAndRunsWhenMadeAgain(string words, string query, string? held)
     {
         var egress = new NetworkEgress();
         egress.Heard(words);
@@ -292,12 +294,13 @@ public sealed class NetworkEgressTests
         {
             Assert.That(egress.Unsaid("media.play.youtube", search)?.Code, Is.EqualTo(held));
             Assert.That(egress.Unsaid("media.play.youtube", search), Is.Null);
-            Assert.That(egress.Holds("media.play.youtube", search), Is.EqualTo(held));
+            Assert.That(egress.Holds("media.play.youtube", search), Is.Null);
         });
     }
 
     // RVT13 B1, P3 (privacy): a value read from a long text (a mail) that only the model's own question carried, after
-    // «no, gracias». It goes back once (as in the base) and, made again, it does not leave the PC without their «sí».
+    // «no, gracias». It goes back once (as in the base) and, made again, it does not leave the PC without their «sí»
+    // (CONF1 4 keeps exactly this: a search made again that carries a word a read of their data gave).
     [Test]
     public void AValueReadFromAMailAndMadeAgainDoesNotGoOutWithoutTheirYes()
     {

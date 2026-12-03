@@ -1221,6 +1221,72 @@ public sealed class SteamLocalAdapterTests
         });
     }
 
+    // Feria 02-12: a press that may have landed, no manifest written, and the dialog the request opened still shown: the
+    // failure says the dialog stays open and which look reads it, so a second call is not the same blind one.
+    [Test]
+    public async Task AnInstallWhoseDialogStaysOpenSaysSoAndHowToLookAtIt()
+    {
+        var automation = new FakeSteamAutomation(
+            onDispatch: null, confirmation: new SteamDispatchResult(false, true), dialogStillOpen: true);
+        var adapter = new SteamLocalAdapter(
+            () => Catalog,
+            () => new HashSet<string>(StringComparer.Ordinal),
+            automation,
+            (_, _) => ValueTask.CompletedTask,
+            storeTitles: (_, _) => ValueTask.FromResult<IReadOnlyList<SteamStoreTitle>>([new("4242", "Zebra Fortress")]));
+
+        ExternalCapabilityReceipt receipt = await adapter.InvokeAsync(
+            "game.install.named", Json("""{"title":"Zebra Fortress"}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(receipt.ErrorCode, Is.EqualTo("steam_install_transition_not_verified"));
+            Assert.That(receipt.EffectMayHaveOccurred, Is.True);
+            Assert.That(receipt.Result, Is.Not.Null);
+            Assert.That(receipt.Result?.GetProperty("dialogStillOpen").GetBoolean(), Is.True);
+            Assert.That(receipt.Result?.GetProperty("next").GetString(), Does.Contain("input_visible_controls"));
+        });
+    }
+
+    // The window ConfirmAsync pressed on is the one the question about the dialog is asked of, not any Steam window.
+    [Test]
+    public async Task TheDialogQuestionReceivesTheWindowTheConfirmationPressedOn()
+    {
+        var automation = new FakeSteamAutomation(
+            onDispatch: null, confirmation: new SteamDispatchResult(false, true, DialogWindow: 77), dialogStillOpen: true);
+        var adapter = new SteamLocalAdapter(
+            () => Catalog,
+            () => new HashSet<string>(StringComparer.Ordinal),
+            automation,
+            (_, _) => ValueTask.CompletedTask,
+            storeTitles: (_, _) => ValueTask.FromResult<IReadOnlyList<SteamStoreTitle>>([new("4242", "Zebra Fortress")]));
+
+        _ = await adapter.InvokeAsync(
+            "game.install.named", Json("""{"title":"Zebra Fortress"}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(automation.SeenByDialogStillOpen, Is.Not.Null);
+            Assert.That(automation.SeenByDialogStillOpen?.DialogWindow, Is.EqualTo((nint)77));
+            Assert.That(automation.SeenByDialogStillOpen?.VisibleSteamWindowsBefore, Is.EquivalentTo(new nint[] { 5 }));
+        });
+    }
+
+    // Only the dialog this request opened counts, and only while it is itself still shown: another new window
+    // (Steam's main window out of the tray) says nothing about it.
+    [TestCase(new[] { 1, 2, 3 }, 2, true)]
+    [TestCase(new[] { 1, 3 }, 2, false)]
+    [TestCase(new[] { 1, 3 }, 0, false)]
+    [TestCase(new[] { 1, 2, 3 }, 1, false)]
+    public void TheDialogIsStillShownOnlyWhileItsOwnWindowIs(int[] shownNow, int dialogWindow, bool expected)
+    {
+        var dispatch = new SteamDispatchResult(true, true, new HashSet<nint> { 1 }, dialogWindow);
+
+        Assert.That(
+            WindowsSteamClientAutomation.DialogStillShown(dispatch, new HashSet<nint>(shownNow.Select(w => (nint)w))),
+            Is.EqualTo(expected));
+    }
+
     // The store's answer is read by the fields the data name; an item without a number or a name is skipped.
     [Test]
     public void TheStoreAnswerIsReadByTheDataFields()
@@ -1409,8 +1475,17 @@ public sealed class SteamLocalAdapterTests
         Action<string>? onCancel = null,
         Action? onContinue = null,
         Action? onConfirm = null,
-        SteamDispatchResult? confirmation = null) : ISteamClientAutomation
+        SteamDispatchResult? confirmation = null,
+        bool dialogStillOpen = false) : ISteamClientAutomation
     {
+        public bool DialogStillOpen(SteamDispatchResult dispatch)
+        {
+            SeenByDialogStillOpen = dispatch;
+            return dialogStillOpen;
+        }
+
+        internal SteamDispatchResult? SeenByDialogStillOpen { get; private set; }
+
         private string _lastUri = string.Empty;
 
         internal int DispatchCount { get; private set; }
@@ -1425,7 +1500,7 @@ public sealed class SteamLocalAdapterTests
             DispatchCount++;
             _lastUri = uri;
             onDispatch?.Invoke(uri);
-            return ValueTask.FromResult(new SteamDispatchResult(true, true));
+            return ValueTask.FromResult(new SteamDispatchResult(true, true, new HashSet<nint> { 5 }));
         }
 
         // Steam's own dialog for the last address, confirmed by its labels: an uninstall's removes the game.

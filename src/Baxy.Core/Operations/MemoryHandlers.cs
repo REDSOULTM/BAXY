@@ -31,12 +31,14 @@ internal static class MemoryHandlers
         IMemoryStore store,
         BoundProtectedJsonCodec codec,
         TimeProvider? timeProvider = null,
-        IMemoryExportWriter? exportWriter = null)
+        IMemoryExportWriter? exportWriter = null,
+        BaxyOwnFacts? baxy = null)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(codec);
         TimeProvider clock = timeProvider ?? TimeProvider.System;
         IMemoryExportWriter exports = exportWriter ?? new LocalMemoryExportWriter();
+        BaxyOwnFacts facts = baxy ?? BaxyOwnFacts.OfThisCore();
         return
         [
             new MemoryOperationHandler(
@@ -44,66 +46,77 @@ internal static class MemoryHandlers
                 codec,
                 exports,
                 clock,
+                facts,
                 MemoryOperationIds.Enable),
             new MemoryOperationHandler(
                 store,
                 codec,
                 exports,
                 clock,
+                facts,
                 MemoryOperationIds.Disable),
             new MemoryOperationHandler(
                 store,
                 codec,
                 exports,
                 clock,
+                facts,
                 MemoryOperationIds.Save),
             new MemoryOperationHandler(
                 store,
                 codec,
                 exports,
                 clock,
+                facts,
                 MemoryOperationIds.SensitiveSave),
             new MemoryOperationHandler(
                 store,
                 codec,
                 exports,
                 clock,
+                facts,
                 MemoryOperationIds.Forget),
             new MemoryOperationHandler(
                 store,
                 codec,
                 exports,
                 clock,
+                facts,
                 MemoryOperationIds.SessionClear),
             new MemoryOperationHandler(
                 store,
                 codec,
                 exports,
                 clock,
+                facts,
                 MemoryOperationIds.Export),
             new MemoryOperationHandler(
                 store,
                 codec,
                 exports,
                 clock,
+                facts,
                 MemoryOperationIds.Correct),
             new MemoryOperationHandler(
                 store,
                 codec,
                 exports,
                 clock,
+                facts,
                 MemoryOperationIds.Recall),
             new MemoryOperationHandler(
                 store,
                 codec,
                 exports,
                 clock,
+                facts,
                 MemoryOperationIds.List),
             new MemoryOperationHandler(
                 store,
                 codec,
                 exports,
                 clock,
+                facts,
                 MemoryOperationIds.Status),
         ];
     }
@@ -119,18 +132,21 @@ internal sealed class MemoryOperationHandler : IOperationHandler
     private readonly BoundProtectedJsonCodec _codec;
     private readonly IMemoryExportWriter _exportWriter;
     private readonly TimeProvider _timeProvider;
+    private readonly BaxyOwnFacts _baxy;
 
     internal MemoryOperationHandler(
         IMemoryStore store,
         BoundProtectedJsonCodec codec,
         IMemoryExportWriter exportWriter,
         TimeProvider timeProvider,
+        BaxyOwnFacts baxy,
         string operation)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _codec = codec ?? throw new ArgumentNullException(nameof(codec));
         _exportWriter = exportWriter ?? throw new ArgumentNullException(nameof(exportWriter));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _baxy = baxy ?? throw new ArgumentNullException(nameof(baxy));
         Definition = ProductCatalog.CreateDefinition(operation);
     }
 
@@ -617,8 +633,7 @@ internal sealed class MemoryOperationHandler : IOperationHandler
     {
         JsonElement payload = opened.Payload;
         // FT/proveedores goal (E4): the selector may be left out (scope all takes none). The model sees it as a plain
-        // string, so a recall of everything always carried one and read a bare invalid_arguments; that one now says
-        // what scope all takes.
+        // string, so a recall of everything always carried one and read a bare invalid_arguments.
         RequireAllowedProperties(payload, ["version", "scope"], ["selector"]);
         RequireVersion(payload);
         string scope = RequiredString(payload, "scope");
@@ -629,9 +644,12 @@ internal sealed class MemoryOperationHandler : IOperationHandler
                 ? OptionalNullableString(payload, "selector")
                 : null;
         MemoryKind? selectedKind = null;
-        if (scope == "all" && selector is not null)
+        // Uso real 2026-12-01 (versión instalada): asked about BAXY's own repository, the model sent scope all with a
+        // selector, read memory_recall_all_takes_no_selector and had to call again. A recall of everything that also names
+        // something is a recall of everything: what it reads holds what the selector names.
+        if (scope == "all")
         {
-            return Failure("memory_recall_all_takes_no_selector");
+            selector = null;
         }
 
         // Uso real 2026-10-21 (e2e del notebook; «¿cómo me llamo?» del dueño): asked «¿cuál es mi comida favorita?», the
@@ -688,7 +706,8 @@ internal sealed class MemoryOperationHandler : IOperationHandler
                             totalCount,
                             offset: 0,
                             limit: RecallMissShown,
-                            exactMatch: false);
+                            exactMatch: false,
+                            baxy: _baxy.ForModel());
                     }
 
                     break;
@@ -723,7 +742,8 @@ internal sealed class MemoryOperationHandler : IOperationHandler
             totalCount,
             offset: 0,
             limit: LocalMemoryStore.MaximumRecallResults,
-            exactMatch: scope == "exact" ? true : null);
+            exactMatch: scope == "exact" ? true : null,
+            baxy: _baxy.ForModel());
     }
 
     private OperationOutcome List(
@@ -786,7 +806,8 @@ internal sealed class MemoryOperationHandler : IOperationHandler
         int totalCount,
         int offset,
         int limit,
-        bool? exactMatch = null)
+        bool? exactMatch = null,
+        BaxyFactsWireResult? baxy = null)
     {
         MemoryRecordWireResult[] projected = records.Select(static record =>
             new MemoryRecordWireResult(
@@ -813,7 +834,8 @@ internal sealed class MemoryOperationHandler : IOperationHandler
             totalCount,
             offset,
             limit,
-            exactMatch);
+            exactMatch,
+            baxy);
         return Success(
             invocation,
             sessionId,

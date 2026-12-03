@@ -18,7 +18,8 @@ public sealed class AutostartRegistrationTests
             executablePath: () => Path.Combine(InstallRoot, "Baxy.exe"),
             installationRoot: InstallRoot,
             defaultDataRoot: Path.Combine(Path.GetTempPath(), "baxy-autostart-fake", "BAXY", "1"),
-            configuredDataRoot: static () => null);
+            configuredDataRoot: static () => null,
+            installedFolders: static () => []);
 
     [Test]
     public void AWriteThePolicyBlocksLeavesTheStartGoingAndSaysWhy()
@@ -62,10 +63,77 @@ public sealed class AutostartRegistrationTests
             executablePath: () => executable,
             installationRoot: InstallRoot,
             defaultDataRoot: Path.Combine(Path.GetTempPath(), "baxy-autostart-fake", "BAXY", "1"),
-            configuredDataRoot: static () => null);
+            configuredDataRoot: static () => null,
+            installedFolders: static () => []);
 
         Assert.That(registration.MayRegister(executable, []), Is.True);
     }
+
+    // Installed with the GitHub installer's --dir in a folder of its own (src/Baxy.Installer/CommandLine.cs): Settings
+    // called it a development copy that opens with run_renew.cmd. The «Installed apps» entry that names its folder
+    // (InstallLocation, InstalledBaxyEntries) says it is an installation.
+    [Test]
+    public void ACopyInstalledInAFolderAnEntryNamesMayOwnTheSignInStart()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "baxy-autostart-fake", "raiz", "BAXY-App");
+        string executable = Path.Combine(folder, "app", "Baxy.exe");
+        var key = new FakeRunKey();
+        WindowsAutostartRegistration registration = InstalledIn(key, executable, folder);
+
+        Assert.That(registration.MayRegister(executable, []), Is.True);
+        registration.EnsureRegistered([]);
+        Assert.That(key.Values[PresenceLimits.AutostartValueName], Is.EqualTo(Quoted(executable)));
+    }
+
+    [Test]
+    public void AFolderNoEntryNamesMayNotOwnTheSignInStart()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "baxy-autostart-fake", "raiz", "BAXY-App");
+        // Beside the named folder, and in one whose name only starts like it: neither is inside it.
+        string[] elsewhere =
+        [
+            Path.Combine(Path.GetTempPath(), "baxy-autostart-fake", "raiz", "Otra", "Baxy.exe"),
+            Path.Combine(folder + "2", "app", "Baxy.exe"),
+        ];
+
+        Assert.Multiple(() =>
+        {
+            foreach (string executable in elsewhere)
+            {
+                var key = new FakeRunKey();
+                WindowsAutostartRegistration registration = InstalledIn(key, executable, folder);
+                Assert.That(registration.MayRegister(executable, []), Is.False, executable);
+                registration.EnsureRegistered([]);
+                Assert.That(key.Values, Is.Empty, executable);
+            }
+        });
+    }
+
+    [Test]
+    public void AWorktreeBuildInsideANamedFolderMayNotOwnTheSignInStart()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "baxy-autostart-fake", "named-" + Guid.NewGuid().ToString("N"));
+        string worktree = Path.Combine(folder, "wt");
+        string executable = Path.Combine(worktree, "src", "Baxy.App", "bin", "Release", "Baxy.exe");
+        Directory.CreateDirectory(worktree);
+        File.WriteAllText(Path.Combine(worktree, ".git"), "gitdir: elsewhere");
+        try
+        {
+            Assert.That(InstalledIn(new FakeRunKey(), executable, folder).MayRegister(executable, []), Is.False);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    private static WindowsAutostartRegistration InstalledIn(IWindowsRunKey key, string executable, string folder) =>
+        new(key,
+            executablePath: () => executable,
+            installationRoot: InstallRoot,
+            defaultDataRoot: Path.Combine(Path.GetTempPath(), "baxy-autostart-fake", "BAXY", "1"),
+            configuredDataRoot: static () => null,
+            installedFolders: () => [folder]);
 
     // COX-1: another BAXY installed beside this one (its own setup) had the Run value «BAXY»; this one took it at its
     // start and its uninstall left the other with no start with Windows. What it replaces is kept first.

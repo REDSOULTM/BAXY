@@ -18,42 +18,74 @@ internal static partial class YouTubeSearch
     internal static async ValueTask<YouTubeSearchResult> FirstVideoAsync(
         HttpClient http,
         string query,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        TimeSpan? attemptBound = null)
     {
         Uri search = new("https://www.youtube.com/results?search_query="
             + Uri.EscapeDataString(query));
-        using var request = new HttpRequestMessage(HttpMethod.Get, search);
-        request.Headers.UserAgent.ParseAdd("Mozilla/5.0 BAXY/1.0");
         // Ronda q-web: the client's timeout covers only the headers (ResponseHeadersRead); the body is read under the
         // same bound, and only up to MaximumBodyBytes: the whole page was read into memory before its size was weighed.
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         if (http.Timeout != Timeout.InfiniteTimeSpan)
             deadline.CancelAfter(http.Timeout);
-        try
+        // Feria 02-12: the one request ran out the client's 20 s and the same request came back later. Each attempt has
+        // its own shorter bound, and one that stalls or cannot connect is tried once more, still within the client's
+        // bound; an HTTP answer is never asked again.
+        for (int attempt = 1; ; attempt++)
         {
-            using HttpResponseMessage response = await http.SendAsync(
-                request, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
-            response.EnsureSuccessStatusCode();
-            if (response.Content.Headers.ContentLength > MaximumBodyBytes)
-                return new(string.Empty, string.Empty, "youtube_search_response_too_large");
-            using Stream body = await response.Content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);
-            byte[] buffer = new byte[MaximumBodyBytes + 1];
-            int read = 0;
-            while (read < buffer.Length)
+            using var attemptDeadline = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+            attemptDeadline.CancelAfter(attemptBound ?? AttemptBound);
+            bool last = attempt == Attempts;
+            try
             {
-                int count = await body.ReadAsync(buffer.AsMemory(read), deadline.Token).ConfigureAwait(false);
-                if (count == 0)
-                    break;
-                read += count;
+                return await ReadAsync(http, search, query, attemptDeadline.Token, deadline.Token).ConfigureAwait(false);
             }
-            if (read > MaximumBodyBytes)
-                return new(string.Empty, string.Empty, "youtube_search_response_too_large");
-            return Parse(Encoding.UTF8.GetString(buffer, 0, read), query);
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                if (last || deadline.IsCancellationRequested)
+                    return new(string.Empty, string.Empty, "youtube_search_timeout");
+            }
+            catch (HttpRequestException exception) when (exception.StatusCode is null && !last
+                && !deadline.IsCancellationRequested)
+            {
+                // Not connected: tried once more.
+            }
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+    }
+
+    private const int Attempts = 2;
+
+    private static readonly TimeSpan AttemptBound = TimeSpan.FromSeconds(7);
+
+    private static async ValueTask<YouTubeSearchResult> ReadAsync(
+        HttpClient http,
+        Uri search,
+        string query,
+        CancellationToken headersBound,
+        CancellationToken deadline)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, search);
+        request.Headers.UserAgent.ParseAdd("Mozilla/5.0 BAXY/1.0");
+        // The attempt's short bound covers only the wait for the headers (a connection that hangs); once they are in,
+        // a slow body is read under the whole bound instead of being cut and asked again.
+        using HttpResponseMessage response = await http.SendAsync(
+            request, HttpCompletionOption.ResponseHeadersRead, headersBound).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        if (response.Content.Headers.ContentLength > MaximumBodyBytes)
+            return new(string.Empty, string.Empty, "youtube_search_response_too_large");
+        using Stream body = await response.Content.ReadAsStreamAsync(deadline).ConfigureAwait(false);
+        byte[] buffer = new byte[MaximumBodyBytes + 1];
+        int read = 0;
+        while (read < buffer.Length)
         {
-            return new(string.Empty, string.Empty, "youtube_search_timeout");
+            int count = await body.ReadAsync(buffer.AsMemory(read), deadline).ConfigureAwait(false);
+            if (count == 0)
+                break;
+            read += count;
         }
+        if (read > MaximumBodyBytes)
+            return new(string.Empty, string.Empty, "youtube_search_response_too_large");
+        return Parse(Encoding.UTF8.GetString(buffer, 0, read), query);
     }
 
     private const int MaximumBodyBytes = 4_000_000;

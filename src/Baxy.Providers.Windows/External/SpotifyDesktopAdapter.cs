@@ -299,6 +299,13 @@ internal sealed class SpotifyDesktopAdapter : IExternalOperationAdapter, IDispos
                         }
                     }
                     if (alreadyPlaying) writer.WriteBoolean("alreadyPlaying", true);
+                    // Feria 02-12 (media.play.query played after 24-34 s, and no receipt said in which stage): the script's
+                    // stage times, as a failure keeps its «timings», only stage names and milliseconds; the journal keeps
+                    // them and the model never reads them (OperationVisibleFacts.OpaqueKeys).
+                    string stageTimings = StringField(answer, "stageTimings");
+                    if (stageTimings.Length is > 0 and <= 300
+                        && stageTimings.All(c => c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '_' or '=' or ';'))
+                        writer.WriteString("stageTimings", stageTimings);
                     // e2e nb-29 («otra canción de los Bunkers»): the leftmost play control was a playlist's and Romeo
                     // Santos played, told as done. What plays is said when it holds none of the words searched, and
                     // neither does what was pressed: a song of the list «Lofi Tarde Clara» pressed for «lofi» names no

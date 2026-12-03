@@ -20,8 +20,12 @@ internal readonly record struct ScreenBox(int Left, int Top, int Width, int Heig
     internal int CentreY => Top + Height / 2;
 }
 
-/// <summary>An editable field a client's window shows: its identity (<see cref="ClientFocus.Id"/>) and where it is, never its text.</summary>
-internal sealed record ClientField(string Id, ScreenBox Box, bool HasFocus = false);
+/// <summary>
+/// An editable field a client's window shows: its identity (<see cref="ClientFocus.Id"/>) and where it is, never its text;
+/// and the column it sits in when the worker found one (its nearest ancestor as tall as half the window and narrower than
+/// it: the pane the field belongs to).
+/// </summary>
+internal sealed record ClientField(string Id, ScreenBox Box, bool HasFocus = false, ScreenBox? Column = null);
 
 /// <summary>
 /// One read-only look at a client's window (ronda 24, «cliente en frío listo por interacción»): Answered is false
@@ -306,7 +310,8 @@ internal sealed class UiaClientInteractionProbe : IClientInteractionProbe
             .Select(field => new ClientField(
                 Text(field, "id"),
                 Box(field)!.Value,
-                field.TryGetProperty("focused", out JsonElement focused) && focused.ValueKind == JsonValueKind.True))];
+                field.TryGetProperty("focused", out JsonElement focused) && focused.ValueKind == JsonValueKind.True,
+                field.TryGetProperty("column", out JsonElement column) ? BoxOf(column) : null))];
     }
 
     internal static IReadOnlyList<ScreenBox> ParseShownBoxes(JsonElement? answer) =>
@@ -354,6 +359,24 @@ internal sealed partial class WindowsDesktopMessagingAutomation
                 && field.Box.CentreY >= window.Top && field.Box.CentreY < window.Top + window.Height)
             .OrderBy(field => field.Box.Top)
             .FirstOrDefault();
+
+    /// <summary>
+    /// The open conversation's composer among the fields a client's window shows: the lowest field whose centre lies in the
+    /// window's lower half (the chat search and the header's fields lie in the upper one); none when no field lies there.
+    /// Of several at that height (a panel beside the conversation has its own), the leftmost: the panel lies to the right.
+    /// </summary>
+    internal static ClientField? ComposerField(IReadOnlyList<ClientField> fields, ScreenBox window)
+    {
+        ClientField[] low = [.. fields.Where(field => field.Box.CentreX >= window.Left && field.Box.CentreX < window.Left + window.Width
+            && field.Box.CentreY >= window.Top + window.Height / 2 && field.Box.CentreY < window.Top + window.Height)];
+        if (low.Length == 0)
+        {
+            return null;
+        }
+
+        ScreenBox lowest = low.MaxBy(field => field.Box.Top)!.Box;
+        return low.Where(field => field.Box.Top + field.Box.Height > lowest.Top).MinBy(field => field.Box.Left);
+    }
 
     /// <summary>
     /// Whether that field, among the fields read now, holds the focus: what is typed now goes there and nowhere else. Read

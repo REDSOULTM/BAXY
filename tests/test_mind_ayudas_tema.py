@@ -1,7 +1,7 @@
 """DIAX6B (REVX2 D6-1, D6-2, D6-3): the search engine, the store or the title the model writes is what the person spoke
 of, not where. «said_engine» held a web_search whenever the turn named an engine anywhere («busca quién fundó Google»
 → «their words name google as where to search», a browser window nobody asked for); «said_store» did the same with a
-store word («busca Epic Mickey en la tienda» → Epic's launcher); «said_title» held the real title the model wrote for a
+store word («busca Epic Mickey en la tienda» → Epic's launcher); «said_title» (since removed) held the real title the model wrote for a
 short or half-heard name («instala el GTA cinco» → «Grand Theft Auto V»). The reviewer's probes, as the mind sees them:
 none of these is held; the cases the aids were for still are."""
 import json

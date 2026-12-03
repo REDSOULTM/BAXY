@@ -292,7 +292,7 @@ public sealed class DesktopMessagingAdapterTests
             Assert.That(start, Is.GreaterThan(0));
             Assert.That(read, Is.GreaterThan(0));
             Assert.That(source[start..typed], Does.Contain("ComposerHoldsTextAsync("));
-            Assert.That(source[start..typed], Does.Contain("return new(false, false, string.Empty, ComposerHasPersonDraft) { EffectMayHaveOccurred = true };"));
+            Assert.That(source[start..typed], Does.Contain("return new(false, false, string.Empty, ComposerHasPersonDraft) { EffectMayHaveOccurred = true, StoppedBeforeEnter = \""));
             Assert.That(source[start..typed], Does.Not.Contain("VirtualKeyBack"));
             Assert.That(source[read..readEnd], Does.Not.Contain("VirtualKeyBack"));
         });
@@ -379,6 +379,98 @@ public sealed class DesktopMessagingAdapterTests
         {
             Assert.That(WindowsDesktopMessagingAutomation.ContentChanged(before, typed), Is.True);
             Assert.That(WindowsDesktopMessagingAutomation.ContentChanged(before, resized), Is.True);
+        });
+    }
+
+    // Feria 02-12-2026: «composer_has_person_draft» left message.send from the lookup (with the focus in the search) and
+    // from the send itself (before typing), and «recipient_identity_not_verified» from WhatsApp's header or Discord's
+    // title, all with the same receipt: where it stopped could not be told. Every such exit names its own stage, Discord's
+    // two before the name is typed too (the focus not read as it is, the switcher not opened).
+    [TestCase("search_composer_check")]
+    [TestCase("switcher_composer_check")]
+    [TestCase("composer_check")]
+    [TestCase("draft_composer_check")]
+    [TestCase("header_check")]
+    [TestCase("title_check")]
+    [TestCase("search_results")]
+    [TestCase("switcher_focus_check")]
+    [TestCase("switcher_open")]
+    public void EachExitOfAPersonDraftOrAnUnverifiedChatNamesItsOwnStage(string stage)
+    {
+        string source = AdapterSource();
+        int first = source.IndexOf($" = \"{stage}\"", StringComparison.Ordinal);
+        Assert.Multiple(() =>
+        {
+            Assert.That(first, Is.GreaterThan(0), $"no exit names the stage {stage}");
+            Assert.That(source.IndexOf($" = \"{stage}\"", first + 1, StringComparison.Ordinal), Is.EqualTo(-1),
+                $"the stage {stage} names more than one exit");
+        });
+    }
+
+    [Test]
+    public void EveryPersonDraftExitNamesAStage()
+    {
+        string[] exits = AdapterSource().Split("return new(", StringSplitOptions.None)[1..]
+            .Select(rest => rest[..rest.IndexOf(';', StringComparison.Ordinal)])
+            .Where(exit => exit.Contains(", ComposerHasPersonDraft)", StringComparison.Ordinal))
+            .ToArray();
+        Assert.Multiple(() =>
+        {
+            Assert.That(exits, Has.Length.EqualTo(4));
+            foreach (string exit in exits)
+                Assert.That(exit, Does.Contain("StoppedAt = \"").Or.Contain("StoppedBeforeEnter = \""));
+        });
+    }
+
+    [Test]
+    public async Task APersonDraftFoundBeforeTypingSaysItsStage()
+    {
+        var automation = new StubAutomation(
+            new DesktopRecipientObservation(true, true, (nint)42, 7, null, "Letras"),
+            new DesktopMessageObservation(false, false, string.Empty, WindowsDesktopMessagingAutomation.ComposerHasPersonDraft)
+            {
+                EffectMayHaveOccurred = true,
+                StoppedBeforeEnter = "composer_check",
+            });
+        string destinations = TestDestinations("""{"discord":"Letras"}""");
+        try
+        {
+            using var adapter = new DesktopMessagingAdapter(automation, destinations);
+
+            ExternalCapabilityReceipt receipt = await adapter.InvokeAsync(
+                "message.send", Json("""{"channel":"discord","recipient":"Letras","text":"ya voy"}"""), CancellationToken.None);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(receipt.ErrorCode, Is.EqualTo(WindowsDesktopMessagingAutomation.ComposerHasPersonDraft));
+                Assert.That(receipt.Result!.Value.TryGetProperty("stoppedAt", out JsonElement stage), Is.True);
+                Assert.That(stage.ValueKind == JsonValueKind.String ? stage.GetString() : null, Is.EqualTo("composer_check"));
+                Assert.That(receipt.Result.Value.TryGetProperty("text", out _), Is.False);
+                Assert.That(receipt.Result.Value.TryGetProperty("displayName", out _), Is.False);
+            });
+        }
+        finally
+        {
+            Directory.Delete(Path.GetDirectoryName(destinations)!, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task AHeaderThatDidNotNameTheRecipientSaysItsStage()
+    {
+        var automation = new StubAutomation(
+            WindowsDesktopMessagingAutomation.NotNamedInHeader((nint)42, 7, new OcrText("", ["Otra fila\n"]), "Otra fila"),
+            new DesktopMessageObservation(true, true, string.Empty, null));
+
+        using var adapter = new DesktopMessagingAdapter(automation);
+        ExternalCapabilityReceipt receipt = await adapter.InvokeAsync(
+            "message.send", Json("""{"channel":"whatsapp","recipient":"Letras","text":"ya voy"}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(receipt.ErrorCode, Is.EqualTo("recipient_identity_not_verified"));
+            Assert.That(receipt.Result!.Value.TryGetProperty("stoppedAt", out JsonElement stage), Is.True);
+            Assert.That(stage.ValueKind == JsonValueKind.String ? stage.GetString() : null, Is.EqualTo("header_check"));
         });
     }
 
@@ -828,8 +920,29 @@ public sealed class DesktopMessagingAdapterTests
         {
             Assert.That(typed, Is.LessThanOrEqualTo(TextStartsAt));
             Assert.That(picture, Is.GreaterThanOrEqualTo(WindowsDesktopMessagingAutomation.DiscordComposerBandLeft(windowWidth)));
-            Assert.That(WindowsDesktopMessagingAutomation.ComposerBandLeft("whatsapp", typedText: true, windowWidth, scale),
-                Is.EqualTo(WindowsDesktopMessagingAutomation.ComposerBandLeft("whatsapp", typedText: false, windowWidth, scale)));
+        });
+    }
+
+    // Uso real 2026-12-01 (el PC, WhatsApp 2.2646 maximized on a 1920 px screen at 125 %): in the normalized window
+    // (1600×1000 physical px) the chat list ended at about 420 px and the typed text started at about 550 px, while the
+    // band read from 470 logical px (587 px): the first three letters were cut off every read (a question
+    // read without its first word), no draft verified and nothing was ever sent from that PC (eight sends, 30-11 and 01-12). On the
+    // notebook at 100 % the list ended at about 452 and the text started at about 556. The typed text is read from the
+    // conversation pane's edge, as Discord's; the band that looks for a person's draft by its picture keeps its start
+    // past the list.
+    [TestCase(1600, 120, 550)]
+    [TestCase(1280, 96, 556)]
+    public void TheTypedTextIsReadFromWhereWhatsAppsTextStarts(int windowWidth, int dpi, int textStartsAt)
+    {
+        double scale = dpi / 96.0;
+
+        int typed = WindowsDesktopMessagingAutomation.ComposerBandLeft("whatsapp", typedText: true, windowWidth, scale);
+        int picture = WindowsDesktopMessagingAutomation.ComposerBandLeft("whatsapp", typedText: false, windowWidth, scale);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(typed, Is.LessThan(textStartsAt));
+            Assert.That(picture, Is.EqualTo((int)(WindowsDesktopMessagingAutomation.WhatsAppComposerBandLeftAt96Dpi * scale)));
         });
     }
 

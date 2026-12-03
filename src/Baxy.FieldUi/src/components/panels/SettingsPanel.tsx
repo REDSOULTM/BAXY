@@ -402,6 +402,10 @@ function ExternalModelSection({ value, onChange, onSaved, mode }: { value: Exter
   const [url, setUrl] = useDraft('external.url.' + value.provider, value.url);
   const [ceiling, setCeiling] = useDraft('external.ceiling', value.ceilingUsd === null ? '' : String(value.ceilingUsd));
   const [refused, setRefused] = useState<string | null>(null);
+  // VIVO8 (owner, 01-12-2026: «la API se queda ahí guardada… le pueda dar a borrar o cambiar»): a saved key is said as saved,
+  // with «Cambiar» to write another and «Borrar clave», asked twice, to forget it; the field shows only while there is none.
+  const [changingKey, setChangingKey] = useState(false);
+  const [forgetting, setForgetting] = useState(false);
   // What was written follows what the host now says (react.dev/learn/you-might-not-need-an-effect, «Adjusting some state when a
   // prop changes»): set while rendering, not in an effect, so nothing renders first with the old words.
   const shown = `${value.provider}|${value.model}|${value.url}`;
@@ -411,6 +415,8 @@ function ExternalModelSection({ value, onChange, onSaved, mode }: { value: Exter
     setModel(value.model);
     setUrl(value.url);
     setKey('');
+    setChangingKey(false);
+    setForgetting(false);
   }
   const [seenCeiling, setSeenCeiling] = useState(value.ceilingUsd);
   if (seenCeiling !== value.ceilingUsd) {
@@ -458,7 +464,8 @@ function ExternalModelSection({ value, onChange, onSaved, mode }: { value: Exter
       return;
     }
     setRefused(null);
-    if (body.key) { setAsked((n) => n + 1); setKey(''); }
+    if (body.key) { setAsked((n) => n + 1); setKey(''); setChangingKey(false); }
+    if (body.forgetKey) setForgetting(false);
     onChange(answer);
     onSaved();
   };
@@ -514,11 +521,21 @@ function ExternalModelSection({ value, onChange, onSaved, mode }: { value: Exter
           onBlur={(e) => { if (savesOnBlur(e) && url.trim() !== value.url) void put({ url }); }} />
       </Row>
     ) : null}
-    {local ? null : <Row label={t('Clave', 'Key')} hint={value.hasKey ? t('Guardada y protegida en este PC. No se vuelve a mostrar', 'Saved and protected on this PC. It isn’t shown again') : t('Se guarda protegida en este PC', 'It’s saved protected on this PC')}>
-      <input className="st-input" type="password" autoComplete="off" spellCheck={false} value={key} maxLength={512} aria-label={t('Clave de la API', 'API key')}
-        placeholder={value.hasKey ? '••••••••' : t('Pega tu clave', 'Paste your key')} onChange={(e) => setKey(e.target.value)} />
-      <button className="panel-btn ghost" disabled={!key.trim()} onClick={() => void put({ key })}>{t('Guardar', 'Save')}</button>
-      {value.hasKey ? <button className="panel-btn ghost" onClick={() => void put({ forgetKey: true })}>{t('Borrar', 'Delete')}</button> : null}
+    {local ? null : <Row label={t('Clave', 'Key')} hint={value.hasKey ? t('Guardada y protegida en este PC. No se vuelve a mostrar y sigue aquí aunque cambies de modelo', 'Saved and protected on this PC. It isn’t shown again and stays here even if you change models') : t('Se guarda protegida en este PC', 'It’s saved protected on this PC')}>
+      {value.hasKey && !changingKey ? (forgetting ? <>
+        <span className="bx-tag">{t('¿Borrar la clave guardada?', 'Delete the saved key?')}</span>
+        <button className="panel-btn" onClick={() => void put({ forgetKey: true })}>{t('Sí, borrar', 'Yes, delete')}</button>
+        <button className="panel-btn ghost" onClick={() => setForgetting(false)}>{t('No', 'No')}</button>
+      </> : <>
+        <span className="bx-tag on">{t('Clave guardada', 'Key saved')}</span>
+        <button className="panel-btn ghost" onClick={() => setChangingKey(true)}>{t('Cambiar', 'Change')}</button>
+        <button className="panel-btn ghost" onClick={() => setForgetting(true)}>{t('Borrar clave', 'Delete key')}</button>
+      </>) : <>
+        <input className="st-input" type="password" autoComplete="off" spellCheck={false} value={key} maxLength={512} aria-label={t('Clave de la API', 'API key')}
+          placeholder={value.hasKey ? t('Pega la clave nueva', 'Paste the new key') : t('Pega tu clave', 'Paste your key')} onChange={(e) => setKey(e.target.value)} />
+        <button className="panel-btn ghost" disabled={!key.trim()} onClick={() => void put({ key })}>{t('Guardar', 'Save')}</button>
+        {value.hasKey ? <button className="panel-btn ghost" onClick={() => { setChangingKey(false); setKey(''); }}>{t('Cancelar', 'Cancel')}</button> : null}
+      </>}
     </Row>}
     <Row label={t('Modelo', 'Model')} hint={listNote}>
       {models.length ? (
@@ -1570,6 +1587,7 @@ export function SettingsPanel({ onClose, theme, onTheme, lang, onLang, bypass, o
             </Fold>
             <Fold id="voz-su" open title={t('Su voz', 'Its voice')} summary={g?.voiceMuted ? t('Silenciada', 'Muted') : t('Activa', 'On')}>
             <Row label={t('Decir «Un momento»', 'Say “One moment”')} hint={t('Si una respuesta tarda más de 2,5 s, lo avisa en voz alta', 'If a reply takes longer than 2.5 s, it says so out loud')}><Toggle on={g?.waitNotice !== false} label={t('Decir «Un momento»', 'Say “One moment”')} locked={lock || !!g?.voiceMuted} onChange={(v) => onGeneral({ waitNotice: v })} /></Row>
+            <Row label={t('Saludar al arrancar', 'Greet on start')} hint={t('Al abrir, BAXY te saluda con la fecha y lo que tienes hoy', 'On opening, BAXY greets you with the date and what you have today')}><Toggle on={g?.startGreeting !== false} label={t('Saludar al arrancar', 'Greet on start')} locked={lock} onChange={(v) => onGeneral({ startGreeting: v })} /></Row>
             <Row label={t('Silenciar su voz', 'Mute BAXY’s voice')} hint={t('Seguirá respondiendo por escrito', 'It still replies in text')}><Toggle on={!!g?.voiceMuted} label={t('Silenciar su voz', 'Mute BAXY’s voice')} locked={lock} onChange={(v) => onGeneral({ voiceMuted: v })} /></Row>
             </Fold>
             <Fold id="voz-palabra" title={t('Palabra de activación y voz', 'Wake word and voice')} summary="BAXY">

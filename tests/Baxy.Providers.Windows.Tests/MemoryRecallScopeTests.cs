@@ -1,7 +1,9 @@
 ﻿using System.Text.Json;
 using System.Text.Json.Nodes;
+using Baxy.Contracts;
 using Baxy.Core.Operations;
 using Baxy.Kernel.Operations;
+using Baxy.Providers.Windows.Infrastructure;
 using Baxy.Providers.Windows.Memory;
 using Baxy.Security.Windows;
 using NUnit.Framework;
@@ -11,7 +13,7 @@ namespace Baxy.Providers.Windows.Tests;
 /// <summary>
 /// FT/proveedores goal (E4): memory.recall with scope all takes no selector, and may leave it out. The model reads the
 /// selector as a plain string (the mind drops «null» from its types), so every recall of everything carried one and read
-/// a bare invalid_arguments; now the selector is optional and «all» with one says so by its own code.
+/// a bare invalid_arguments; now the selector is optional and «all» with one recalls everything.
 /// </summary>
 [TestFixture]
 public sealed class MemoryRecallScopeTests
@@ -31,17 +33,83 @@ public sealed class MemoryRecallScopeTests
         Assert.That(outcome.ErrorCode, Is.Not.EqualTo("invalid_arguments"));
     }
 
+    // Uso real 2026-12-01 (versión instalada): asked about BAXY's own repository, the model sent scope all with a
+    // selector and read memory_recall_all_takes_no_selector. A recall of everything that also names something is a recall
+    // of everything (the selector is left aside), as an exact recall that names nothing already is.
     [Test]
-    public async Task ScopeAllWithASelectorSaysWhatAllTakes()
+    public async Task ScopeAllWithASelectorRecallsEverything()
     {
         using var temporary = new Temporary();
-        OperationOutcome outcome = await temporary.RecallAsync(
-            new JsonObject { ["version"] = 1, ["scope"] = "all", ["selector"] = "color favorito" });
+        temporary.Remember("comida favorita", "pizza");
+        JsonObject recalled = await temporary.RecallOpenedAsync(
+            new JsonObject { ["version"] = 1, ["scope"] = "all", ["selector"] = "repositorio de BAXY" });
+        Assert.That(recalled["records"]!.AsArray(), Has.Count.EqualTo(1));
+    }
+
+    // Uso real 2026-12-01: about itself the model reads memory_recall, and BAXY's own facts were nowhere; it searched the
+    // web and found other projects. Every recall carries them apart from the person's records: the version installed,
+    // the repository only when distribution.json names one, the site, and a short manual of BAXY.
+    [Test]
+    public async Task ARecallCarriesBaxysOwnFacts()
+    {
+        using var temporary = new Temporary(new BaxyOwnFacts(
+            new BaxyDistribution(BaxyDistribution.GitHub, Path.GetTempPath(), "REDSOULTM/BAXY"), new Version(1, 5, 9)));
+        temporary.Remember("comida favorita", "pizza");
+        JsonObject recalled = await temporary.RecallOpenedAsync(new JsonObject { ["version"] = 1, ["scope"] = "all" });
+        JsonObject baxy = recalled["baxy"]!.AsObject();
         Assert.Multiple(() =>
         {
-            Assert.That(outcome.Succeeded, Is.False);
-            Assert.That(outcome.ErrorCode, Is.EqualTo("memory_recall_all_takes_no_selector"));
+            Assert.That((string?)baxy["version"], Is.EqualTo("1.5.9"));
+            Assert.That((string?)baxy["repository"], Is.EqualTo("https://github.com/REDSOULTM/BAXY"));
+            Assert.That((string?)baxy["website"], Is.EqualTo("https://baxy.app"));
+            Assert.That((string?)baxy["about"], Is.Not.Null.And.Not.Empty);
+            Assert.That(recalled["records"]!.AsArray(), Has.Count.EqualTo(1));
+            Assert.That((int?)recalled["totalCount"], Is.EqualTo(1));
         });
+    }
+
+    [Test]
+    public async Task WithoutARepositoryInTheDistributionTheRecallNamesNone()
+    {
+        using var temporary = new Temporary(new BaxyOwnFacts(
+            new BaxyDistribution(BaxyDistribution.Development, Path.GetTempPath(), null), new Version(1, 5, 9)));
+        temporary.Remember("comida favorita", "pizza");
+        JsonObject recalled = await temporary.RecallOpenedAsync(new JsonObject { ["version"] = 1, ["scope"] = "all" });
+        JsonObject baxy = recalled["baxy"]!.AsObject();
+        Assert.Multiple(() =>
+        {
+            Assert.That(baxy.ContainsKey("repository"), Is.False);
+            Assert.That((string?)baxy["website"], Is.EqualTo("https://baxy.app"));
+        });
+    }
+
+    // The manual is in the language the model reads (ING6); a list is the person's records alone.
+    [Test]
+    public async Task TheManualIsInTheModelsLanguageAndAListCarriesNone()
+    {
+        using var temporary = new Temporary();
+        temporary.Remember("comida favorita", "pizza");
+        try
+        {
+            ModelLanguage.Use(ProtocolLanguages.English);
+            JsonObject english = await temporary.RecallOpenedAsync(new JsonObject { ["version"] = 1, ["scope"] = "all" });
+            ModelLanguage.Use(null);
+            JsonObject spanish = await temporary.RecallOpenedAsync(new JsonObject { ["version"] = 1, ["scope"] = "all" });
+            JsonObject listed = await temporary.RunOpenedAsync("memory.list", new JsonObject
+            {
+                ["version"] = 1, ["limit"] = 20, ["offset"] = 0,
+            });
+            Assert.Multiple(() =>
+            {
+                Assert.That((string?)english["baxy"]!["about"], Does.Contain("Settings → Voice"));
+                Assert.That((string?)spanish["baxy"]!["about"], Does.Contain("Ajustes → Voz"));
+                Assert.That(listed.ContainsKey("baxy"), Is.False);
+            });
+        }
+        finally
+        {
+            ModelLanguage.Use(null);
+        }
     }
 
     // Uso real 2026-10-21: «¿cuál es mi comida favorita?» makes the model send scope exact with no selector, every time
@@ -228,9 +296,11 @@ public sealed class MemoryRecallScopeTests
         private readonly WindowsProtectedPayload _protector;
         private readonly LocalMemoryStore _store;
         private readonly BoundProtectedJsonCodec _codec;
+        private readonly BaxyOwnFacts? _baxy;
 
-        internal Temporary()
+        internal Temporary(BaxyOwnFacts? baxy = null)
         {
+            _baxy = baxy;
             Directory.CreateDirectory(_path);
             _protector = new WindowsProtectedPayload(Path.Combine(_path, "payload.key"));
             _store = new LocalMemoryStore(Path.Combine(_path, "memory-store"), _protector);
@@ -251,7 +321,7 @@ public sealed class MemoryRecallScopeTests
 
         internal async Task<OperationOutcome> RunAsync(string operation, JsonObject payload)
         {
-            IOperationHandler handler = MemoryHandlers.Create(_store, _codec)
+            IOperationHandler handler = MemoryHandlers.Create(_store, _codec, baxy: _baxy)
                 .Single(candidate => candidate.Definition.Name == operation);
             string mission = Guid.NewGuid().ToString("D");
             string invocation = Guid.NewGuid().ToString("D");
@@ -263,7 +333,7 @@ public sealed class MemoryRecallScopeTests
 
         internal async Task<JsonObject> RunOpenedAsync(string operation, JsonObject payload)
         {
-            IOperationHandler handler = MemoryHandlers.Create(_store, _codec)
+            IOperationHandler handler = MemoryHandlers.Create(_store, _codec, baxy: _baxy)
                 .Single(candidate => candidate.Definition.Name == operation);
             string mission = Guid.NewGuid().ToString("D");
             string invocation = Guid.NewGuid().ToString("D");
@@ -291,7 +361,7 @@ public sealed class MemoryRecallScopeTests
         private async Task<(OperationOutcome Outcome, string Mission, string Invocation)> RecallSealedAsync(
             JsonObject payload)
         {
-            IOperationHandler recall = MemoryHandlers.Create(_store, _codec)
+            IOperationHandler recall = MemoryHandlers.Create(_store, _codec, baxy: _baxy)
                 .Single(static handler => handler.Definition.Name == "memory.recall");
             string mission = Guid.NewGuid().ToString("D");
             string invocation = Guid.NewGuid().ToString("D");

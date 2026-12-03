@@ -98,6 +98,12 @@ The rules, each kept narrow (a false finding costs a regeneration and a worse se
   diciembre de 2026» on 3 November 2026), in a turn with a completed result. Only the date against the clock and the form
   of the verb are compared, never which verb: not one that tells the date through «que» or that the date follows «hasta»,
   «para» or «al» («anunció que saldrá el…», «se retrasó hasta marzo»). A date with no year takes it from a result.
+- ``ring_day`` (ALAR7): «puesta para mañana a las 16:55» (hoy, mañana, pasado mañana after the words that give a day to a
+  time) when no completed schedule.alarms create of the turn says its dueLocal is that day from the clock's date: the 4B wrote
+  «mañana a las 16:45» as at "16:55" and «pasado mañana» as inMinutes 1440, and told the day it was asked.
+- ``ring_clock`` (ALAR7H, N1 s1): «mañana a las siete y cuarto de la mañana» when the clock times told are none of the HH:MM
+  of the dueLocal the turn's completed schedule.alarms creates say (the 4B set at "07:45" and told the hour it was asked); a
+  time without the half of the day agrees with both 12-hour readings.
 - ``weekday_date`` (VER1, PR-03 «en siete días es el viernes 12»): a weekday told of a date that falls on another one.
   Only the calendar is compared: the weekday right before its date («viernes 12», «viernes 12 de noviembre», «Friday,
   November 13th») or after it as what it is («el 27 de noviembre es un jueves»). A date with no year is the nearest one
@@ -151,6 +157,7 @@ from typing import Any, Callable, Iterable
 
 from .answer_grounding import unmatched as _unmatched
 from .harness_language import ENGLISH as _ENGLISH, current as _language, t as _t
+from .routine_guide import NUMBERS as _NUMBER_WORDS, said_clock as _said_clock, spoken as _spoken
 from .wire import operation_of, plain
 
 # How a completed call ended, in mind._outcome's words (mind.COMPLETED_OUTCOMES): passed in by the mind, so this module
@@ -257,7 +264,10 @@ KINDS: dict[str, dict[str, Any]] = {
     # Generic acts and looks: contradicted only when nothing at all completed.
     "hacer": {"said": r"puse|cambie|ajuste|configure|programe|he puesto|he cambiado|he ajustado|he configurado|"
                       r"he programado",
-              "passive": "",
+              # ALAR7 (VOZ10): the forms that tell the same act as a state, «la alarma está puesta», «quedó programada»,
+              # «recordatorio programado», as «crear» reads «creada» (TPV7): only against a call of the turn that failed.
+              "passive": r"(?:esta|queda|quedo) (?:ya )?(?:puest[oa]s?|programad[oa]s?)|"
+                         r"(?:alarma|recordatorio|aviso|temporizador|timer) (?:puest[oa]|programad[oa])",
               "asked": r"pusiste|cambiaste|ajustaste|configuraste|programaste|hiciste",
               "ops": ANY},
     # «Revisé», «miré» and «leí» are left out: they also tell a reading of the person's own pasted text.
@@ -832,6 +842,12 @@ def check(answer: str, request: str, receipts: list[Receipt], session: list[Call
                 done = _done(kind, receipts, []) if now else kind in done_kinds
                 if _negated(folded, start, hit.start(), text) or done or _in_the_answer(folded, hit, end):
                     continue
+                # ALAR7: «Si quieres, la pongo para mañana y queda programada»: a state that follows a condition of its own
+                # sentence («si», «cuando») is what would be, not what is told done.
+                if is_passive and kind == "hacer" and any(
+                        not (m.group(0) == "si" and text[m.start():m.start() + 2].lower() == "sí")
+                        for m in _PRESENT_OFF.finditer(folded, start, hit.start())):
+                    continue
                 fact = _act_fact(kind, receipts, ([] if session is not None else None) if now else session,
                                  passive=is_passive,
                                  unsure_said=_UNSURE.search(folded, start, end) is not None)
@@ -1026,6 +1042,10 @@ def check(answer: str, request: str, receipts: list[Receipt], session: list[Call
     findings.extend(f for f in _past_future(answer, text, folded, statements, receipts, today) if f not in findings)
     # «En siete días es el viernes 12» when the 12th is a Thursday (VER1, PR-03).
     findings.extend(f for f in _weekday_date(answer, folded, statements, receipts, request, today) if f not in findings)
+    # «Puesta para mañana a las 16:55» when the call's result says it rings today (ALAR7, banco del 30-11-2026).
+    findings.extend(f for f in _ring_day(answer, text, folded, statements, receipts, today) if f not in findings)
+    # «Puesta para mañana a las siete y cuarto» when the call's result says it rings at 07:45 (ALAR7H, N1 s1).
+    findings.extend(f for f in _ring_clock(answer, text, folded, statements, receipts) if f not in findings)
     # «Lo pegaste en lista.txt» of what this turn's clipboard_paste did (INT36B, a11-P1-dp).
     findings.extend(f for f in _given_act(text, folded, statements, receipts, request) if f not in findings)
 
@@ -2856,6 +2876,126 @@ def _future_past(answer: str, text: str, folded: str, statements: list[tuple[int
     return []
 
 
+# ---- the day told for an alarm against the day its result says it rings ----------------------------------------------------
+# The day words of the clock that give a day to a time: «para mañana», «de hoy», «pasado mañana» (always a day), «for tomorrow».
+# «mañana» as the part of the day («por la mañana», «esta mañana») is never after these words, and a day word of another
+# clause (a title: «para que llames mañana a Marisa») is not before «a las» either.
+_RING_DAY = re.compile(
+    r"\b(?:(?:para|de|desde|queda|quedo|suena|sonara)\s+(?:el\s+dia\s+de\s+)?(?P<a>pasado manana|manana(?!\s+pasado manana)|hoy)\b|"
+    r"(?P<b>pasado manana|manana(?!\s+pasado manana)|hoy)\s+a\s+las?\b|"
+    r"(?P<e>pasado manana)\b|"
+    r"(?:for|rings?)\s+(?P<c>the day after tomorrow|tomorrow|today)\b|"
+    r"(?P<d>the day after tomorrow|tomorrow|today)\s+at\b)")
+# «mañana» that is the part of the day («esta mañana a las 8», «la mañana a las 8»), not the day after
+_MORNING_NOUN = re.compile(r"\b(?:esta|la|cada|una|toda la)\s+$")
+_RING_DAY_OFFSET = {"hoy": 0, "today": 0, "manana": 1, "tomorrow": 1, "pasado manana": 2, "the day after tomorrow": 2}
+
+
+def _ring_day(answer: str, text: str, folded: str, statements: list[tuple[int, int]], receipts: list[Receipt],
+              today: dt.date | None) -> list[dict]:
+    """Rule ``ring_day`` (ALAR7): a statement that tells, for an alarm or reminder, a day of the clock (hoy, mañana, pasado
+    mañana) that is none of the days the results of the turn's completed schedule.alarms creates say they ring (dueLocal
+    against the clock's date). Not a day the clause denies, nor one in a question; one that agrees with any created is
+    right. Nothing is read without the clock's date or a completed create that says its day."""
+    if today is None:
+        return []
+    rings: list[tuple[int, str]] = []
+    for due in _ring_dues(receipts):
+        try:
+            rings.append(((dt.date.fromisoformat(due[:10]) - today).days, due))
+        except ValueError:
+            continue
+    if not rings:
+        return []
+    for start, end in statements:
+        told = [(_RING_DAY_OFFSET[next(g for g in hit.groups() if g)], hit) for hit in _RING_DAY.finditer(folded, start, end)
+                if not _negated(folded, start, hit.start(), text) and not (hit.group("b") and _MORNING_NOUN.search(folded[:hit.start()]))]
+        if told and not {day for day, _hit in told} & {day for day, _due in rings}:
+            day, hit = told[0]
+            real = rings[-1]
+            where = {0: _t("hoy"), 1: _t("mañana")}.get(real[0], _t("el {0}").format(real[1][:10]))
+            return [{"rule": "ring_day", "said": _quote(answer, _clause_start(folded, start, hit.start()), end),
+                     "fact": _t("el resultado de la llamada dice que suena {0} ({1}); hoy es {2}").format(
+                         where, real[1], today.isoformat())}]
+    return []
+
+
+def _ring_dues(receipts: list[Receipt]) -> list[str]:
+    """The dueLocal of each alarm or reminder the turn's completed schedule.alarms calls set (not one snoozed or stopped)."""
+    dues: list[str] = []
+    for receipt in receipts:
+        if not receipt.get("completed") or operation_of(str(receipt.get("op"))) != "schedule.alarms":
+            continue
+        shown = _parsed(receipt).get("observed")
+        if not isinstance(shown, dict) or not isinstance(shown.get("dueLocal"), str) or shown.get("snoozed") or shown.get("stopped"):
+            continue
+        dues.append(shown["dueLocal"])
+    return dues
+
+
+# ---- the clock told for an alarm against the clock its result says it rings (ALAR7H, N1 s1) ---------------------------------
+# Where a clock time is told: after «a las», «a la», «para las», «hasta las», «desde las», «sobre las» or «at», a time written
+# with a colon anywhere, and noon or midnight in words. What the words after it say is read by routine_guide.spoken, Spanish or
+# English, words or digits; what it does not understand is no time («las 3 alarmas» is never after these words).
+_RING_CLOCK = re.compile(
+    r"\b(?:a|para|hasta|desde|sobre)\s+las?\s+|\bat\s+|(?<![\w:.])(?=\d{1,2}:\d{2}(?![\d:]))|"
+    r"\b(?=medio\s?dia|media\s?noche|noon|midday|midnight)")
+_TOLD_WORD = re.compile(r"\S+")
+
+
+def _clock_readings(text: str, folded: str, at: int, end: int) -> set[str]:
+    """The HH:MM the words from ``at`` say, the longest run of up to ten words that ``spoken`` reads as one hour (a clause
+    mark ends it); a time without the half of the day («7:45», «siete cuarenta y cinco») is both of its 12-hour readings."""
+    found = None
+    words = list(_TOLD_WORD.finditer(folded, at, end))
+    for count, word in enumerate(words):
+        # «y», «o», «and» join a minute («siete y cuarto», «7 y 20») or start another clause («a las 7:45 y mañana por la
+        # tarde te aviso»): the half of the day after another clause is not this time's.
+        after = words[count + 1].group().strip(",;:!?.") if count + 1 < len(words) else ""
+        if count >= 10 or word.group() in ("y", "e", "o", "u", "pero", "and", "or", "but") and not (
+                after[:1].isdigit() or after in _NUMBER_WORDS or after in ("media", "cuarto", "half", "quarter")):
+            break
+        when = _spoken(text[at:word.end()])
+        if when is not None and when.hour is not None:
+            found = when
+        if word.group()[-1] in ",;:!?.":
+            break
+    if found is None:
+        return set()
+    hour = found.hour24()
+    if hour is not None:
+        return {f"{hour:02d}:{found.minute:02d}"}
+    if found.meridiem is None and 1 <= found.hour <= 12:
+        return {f"{found.hour % 12:02d}:{found.minute:02d}", f"{found.hour % 12 + 12:02d}:{found.minute:02d}"}
+    return set()
+
+
+def _ring_clock(answer: str, text: str, folded: str, statements: list[tuple[int, int]], receipts: list[Receipt]) -> list[dict]:
+    """Rule ``ring_clock`` (ALAR7H, sister of ``ring_day``): the answer tells one or more clock times and none is the HH:MM of
+    the dueLocal of an alarm or reminder the turn's completed schedule.alarms calls set. Not a time the clause denies, nor
+    one in a question; any that agrees with any set is right. Nothing is read without a completed create that says when."""
+    dues = _ring_dues(receipts)
+    if not dues:
+        return []
+    told: list[tuple[int, int, int, set[str]]] = []
+    for start, end in statements:
+        for hit in _RING_CLOCK.finditer(folded, start, end):
+            readings = _clock_readings(text, folded, hit.end(), end)
+            # As _negated, but «para» gives the time its day («para mañana a las 7»), it does not turn it off.
+            if readings and not any(m.group(0) != "para" and not (m.group(0) == "si" and text[m.start():m.start() + 2].lower()
+                                                                   == "sí")
+                                    for m in _NEGATED.finditer(folded, _clause_start(folded, start, hit.start()), hit.start())):
+                told.append((start, end, hit.start(), readings))
+    if not told or any(readings & {due[11:16] for due in dues} for *_where, readings in told):
+        return []
+    start, end, at, _readings = told[0]
+    due = dues[-1]
+    clock = _said_clock(due[11:16], _language())
+    when = (f"at {clock}" if _language() == _ENGLISH else f"{'a la' if clock.startswith('1:') else 'a las'} {clock}")
+    return [{"rule": "ring_clock", "said": _quote(answer, _clause_start(folded, start, at), end),
+             "fact": _t("el resultado de la llamada dice que suena {0} ({1})").format(when, due)}]
+
+
 # ---- a weekday told of a date that falls on another --------------------------------------------------------------------
 _WEEKDAYS = {name: number for number, names in enumerate((
     ("lunes", "monday"), ("martes", "tuesday"), ("miercoles", "wednesday"), ("jueves", "thursday"), ("viernes", "friday"),
@@ -3088,7 +3228,9 @@ def _empty_lookup(answer: str, receipts: list[Receipt], wire_of: Callable[[str],
     op, facts = operation_of(str(last.get("op") or "")), _parsed(last)
     observed = facts.get("observed") if isinstance(facts.get("observed"), dict) else {}
     tool = last.get("tool") or wire_of(op)
-    if op == "memory.recall" and facts.get("error") == "memory_none":
+    # memoria-baxy: a recall that found none of the person's memories still brings what BAXY knows of itself; then it
+    # did bring something, and «no trae nada» would be false.
+    if op == "memory.recall" and facts.get("error") == "memory_none" and not facts.get("baxy"):
         fact = _t("{0} sólo lee lo que la persona le contó a BAXY, y no trae nada de eso; no dice nada de lo que hay "
                   "en internet").format(tool)
     elif op == "game.installed.named" and observed.get("state") == "no_steam_or_epic_manifest_with_that_name":
@@ -3591,6 +3733,9 @@ def _english_forms() -> dict[str, Any]:
     for kind, participles in _EN_PASSIVE.items():
         passive[kind] = _also(passive[kind], rf"\b(?:(?:has|have)(?: now| just| already| successfully)? been|was|were|"
                                              rf"(?:is|are) now|got)(?: successfully)? (?:{participles})\b")
+    # ALAR7: the English of «está puesta», «quedó programada», «alarma puesta»: only against a call that did not complete.
+    passive["hacer"] = _also(passive["hacer"], r"\b(?:(?:is|are|was|were|has been|have been)(?: now| already)? (?:set|scheduled)|"
+                                              r"(?:alarm|reminder|timer) (?:set|scheduled))\b")
     asked = []
     for kind, spec in KINDS.items():
         done_en = "|".join(part for part in _EN_DONE.get(kind, ("searched|checked|looked|verified", "")) if part)

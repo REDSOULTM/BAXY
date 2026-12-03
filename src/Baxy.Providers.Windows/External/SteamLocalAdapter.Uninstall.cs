@@ -46,7 +46,7 @@ internal sealed partial class SteamLocalAdapter
         if (UninstallTarget(operation, arguments, out string appId, out SteamLocalGame before) is { } refused)
             return refused;
 
-        if (await ActAsync(operation, "uninstall", appId, effectBoundary, cancellationToken).ConfigureAwait(false)
+        if ((await ActAsync(operation, "uninstall", appId, effectBoundary, cancellationToken).ConfigureAwait(false)).Failed
             is { } failed)
         {
             return failed;

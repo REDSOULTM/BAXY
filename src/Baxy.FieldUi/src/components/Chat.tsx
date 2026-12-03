@@ -180,11 +180,13 @@ interface ChatProps {
   onNew: () => void;
   /** the conversations kept before (SessionsPanel) */
   onHistory: () => void;
+  /** how to talk to BAXY in the microphone's mode (VoiceInput.talkHint), said by an empty conversation */
+  hint: string;
   /** Personalización: «Cómo lo comprobé» open on every reply */
   stepsOpen?: boolean;
 }
 
-function ChatView({ items, title, meta, busy, onAnswer, onRing, onCollapse, onNew, onHistory, stepsOpen = false }: ChatProps) {
+function ChatView({ items, title, meta, busy, onAnswer, onRing, onCollapse, onNew, onHistory, hint, stepsOpen = false }: ChatProps) {
   const t = useT();
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -226,7 +228,7 @@ function ChatView({ items, title, meta, busy, onAnswer, onRing, onCollapse, onNe
         </div>
       </div>
       <div className="bx-c4-list" ref={ref}>
-        {items.length === 0 ? <div className="bx-c4-empty">{t('Conversación nueva. Escribe o di «BAXY».', 'New conversation. Type, or say “BAXY”.')}</div> : null}
+        {items.length === 0 ? <div className="bx-c4-empty">{t('Conversación nueva.', 'New conversation.')} {hint}.</div> : null}
         {items.map((h, i) => {
           if (h.who === 'you') return <div key={h.id} className="bx-c4-you">{h.text}</div>;
           if (h.who === 'sys') return <div key={h.id} className="bx-c4-sys">{h.text}</div>;

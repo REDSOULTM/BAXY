@@ -15,7 +15,7 @@ internal sealed class MicrosoftAccountAdapter : IExternalOperationAdapter
         $input=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($args[0]))|ConvertFrom-Json
         $effect=$false
         try {
-          $outlook=New-Object -ComObject Outlook.Application
+          if($input.attachOnly){$outlook=[Runtime.InteropServices.Marshal]::GetActiveObject('Outlook.Application')}else{$outlook=New-Object -ComObject Outlook.Application}
           $session=$outlook.GetNamespace('MAPI')
           $calendar=$session.GetDefaultFolder(9)
           $start=[DateTimeOffset]::Parse($input.startUtc).UtcDateTime
@@ -130,6 +130,7 @@ internal sealed class MicrosoftAccountAdapter : IExternalOperationAdapter
     private readonly IExternalProcessRunner _runner;
     private readonly bool _requireOutlookProfileProbe;
     private readonly Func<string, string?> _associatedCommand;
+    private readonly Func<bool> _outlookOpen;
 
     internal MicrosoftAccountAdapter()
         : this(
@@ -140,16 +141,19 @@ internal sealed class MicrosoftAccountAdapter : IExternalOperationAdapter
     }
 
     // associatedCommand: the open command Windows has for a file extension (AssocQueryString), null with none.
+    // outlookOpen: whether Outlook is running now (StartsNothing), its process by default.
     internal MicrosoftAccountAdapter(
         string documentsRoot,
         IExternalProcessRunner runner,
         bool requireOutlookProfileProbe = false,
-        Func<string, string?>? associatedCommand = null)
+        Func<string, string?>? associatedCommand = null,
+        Func<bool>? outlookOpen = null)
     {
         _documentsRoot = Path.GetFullPath(documentsRoot);
         _runner = runner ?? throw new ArgumentNullException(nameof(runner));
         _requireOutlookProfileProbe = requireOutlookProfileProbe;
         _associatedCommand = associatedCommand ?? Applications.InvokerLaunch.AssociatedCommand;
+        _outlookOpen = outlookOpen ?? OutlookIsRunning;
     }
 
     public bool CanHandle(string operation) => operation is
@@ -521,11 +525,19 @@ internal sealed class MicrosoftAccountAdapter : IExternalOperationAdapter
             return CalendarRefusal(operation, "calendar_range_invalid", create, "endUtc",
                 "the range is longer than 366 days; a shorter one, or several, is read");
         }
+        // Feria 02-12 (causa 5): a request that starts nothing (the start greeting's read) never starts Outlook: closed, it
+        // answers at once without PowerShell; open, the script only attaches to that one.
+        bool attachOnly = StartsNothing.IsAsked;
+        if (attachOnly && !_outlookOpen())
+        {
+            return ExternalJson.Failure(operation, "outlook_not_open");
+        }
         string? title = create ? ExternalJson.RequiredString(arguments, "title") : null;
         string input = ExternalJson.Create(writer =>
         {
             writer.WriteStartObject();
             writer.WriteString("action", create ? "create" : "list");
+            if (attachOnly) writer.WriteBoolean("attachOnly", true);
             writer.WriteString("startUtc", start.ToString("O"));
             writer.WriteString("endUtc", end.ToString("O"));
             if (title is not null) writer.WriteString("title", title);
@@ -591,6 +603,16 @@ internal sealed class MicrosoftAccountAdapter : IExternalOperationAdapter
             }
         }
         return true;
+    }
+
+    private static bool OutlookIsRunning()
+    {
+        Process[] running = Process.GetProcessesByName("OUTLOOK");
+        foreach (Process process in running)
+        {
+            process.Dispose();
+        }
+        return running.Length > 0;
     }
 
     private async ValueTask<ExternalCapabilityReceipt> CreateDocumentAsync(

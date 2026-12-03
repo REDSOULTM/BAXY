@@ -1,4 +1,5 @@
 import type { T, Words } from './i18n';
+import type { MicMode } from './types';
 import { num } from './numbers';
 
 /* Uso 95 (F9): why the model did not start, as the host says it (MainWindowViewModel.MindFailureCause, from the mind's
@@ -299,3 +300,11 @@ export const apiSaid = (a: Answers, t: T) => a.where === 'here'
 
 /** the first line of the start card, and the fixed badge: which model, and in two words where. */
 export const answersShort = (a: Answers, t: T) => a.where === 'here' ? t(' · servidor de este PC', ' · server on this PC') : t(' · por API', ' · by API');
+
+/** How to talk to BAXY with the microphone in this mode: the box's placeholder and the empty conversation say the same
+ *  (VIVO159: «di «BAXY»» stood in a new conversation with the microphone «Al pulsar»). */
+export function talkHint(t: (es: string, en: string) => string, mic: MicMode, noWake: boolean): string {
+  return mic === 'ptt' ? t('Escribe o mantén espacio', 'Type, or hold space')
+    : mic === 'off' || noWake ? t('Escribe a BAXY', 'Message BAXY')
+      : t('Escribe o di «BAXY»', 'Type, or say “BAXY”');
+}

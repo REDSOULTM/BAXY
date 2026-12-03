@@ -212,6 +212,7 @@ export interface GeneralSettings {
   screen: boolean;
   /** «Avisar de versiones nuevas»: one check at each start where BAXY was published (Settings › General) */
   updateNotice?: boolean;
+  startGreeting?: boolean;
   /** the interface's language as the person chose it (Settings); «auto» follows Windows */
   language?: 'auto' | 'es' | 'en';
   /** the language in use, resolved by the host (from Windows when the choice is «auto») */

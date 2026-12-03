@@ -126,6 +126,10 @@ internal sealed class FieldSettings
     /// until the person switches it off. It only tells: nothing updates without their «Actualizar».</summary>
     internal bool UpdateNotice => Flag("updateNotice", true);
 
+    /// <summary>SAL1 «Saludar al arrancar» (orden del dueño, 01-12-2026): once per start BAXY greets with its model
+    /// (StartGreeting); on until the person switches it off.</summary>
+    internal bool StartGreeting => Flag("startGreeting", true);
+
     internal bool WeatherAllowed => Flag("weather", true);
 
     internal bool ScreenAllowed => Flag("screen", true);
@@ -247,7 +251,7 @@ internal sealed class FieldSettings
         lock (_gate)
         {
             ReadFile();
-            foreach (string key in (string[])["autostart", "closeToTray", "minimizeToTray", "voiceMuted", "wakeSound", "waitNotice", "echoCancel", "web", "weather", "screen", "updateNotice"])
+            foreach (string key in (string[])["autostart", "closeToTray", "minimizeToTray", "voiceMuted", "wakeSound", "waitNotice", "echoCancel", "web", "weather", "screen", "updateNotice", "startGreeting"])
             {
                 if (body[key] is JsonValue value && value.TryGetValue(out bool on))
                 {
@@ -430,6 +434,7 @@ internal sealed class FieldSettings
         ["weather"] = WeatherAllowed,
         ["screen"] = ScreenAllowed,
         ["updateNotice"] = UpdateNotice,
+        ["startGreeting"] = StartGreeting,
         ["language"] = Language,
         ["languageInUse"] = UiLanguage.Resolve(Language),
         ["unsaved"] = Unsaved,

@@ -527,12 +527,6 @@ class LlmServer:
             self._told = now
             self.advanced()
 
-    def new_window(self) -> None:
-        """APP13: a question apart that found no answer in its window leaves the request none for the decision that reads
-        what it held (VIVO16: the question took 24.2 s of 24 s). The window starts again, within the request's ceiling
-        and the App told, as at an advance (_advance)."""
-        self._advance()
-
     def _card_free(self) -> int | None:
         """The VRAM free for this server, MiB; None when the server does not say. VRAM4B: a test of this process alone
         may say it instead (CARD_FREE_TEST_VARIABLE), to walk a 4 GB card's start on a larger one."""

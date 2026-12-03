@@ -1627,12 +1627,10 @@ public sealed class NativeTurnLoopTests
     }
 
     // PROC1 (LIMITES fila 6, RET2 A2): the ear wrote a name with other first letters; the model searched it as it is
-    // spelled, it went back once (query_not_said), and the same call made again went out unasked. Made again, it waits
-    // for the person's «sí» to that exact call, with the value in what the model reads and on the card; their «sí» runs
-    // it, their «no» does not.
-    [TestCase(true)]
-    [TestCase(false)]
-    public async Task ASearchTheyDidNotSayMadeAgainWaitsForTheirYesToThatValue(bool yes)
+    // spelled, it went back once (query_not_said). PROC1 held the same call made again for the person's «sí»; CONF1 4
+    // (AUDITORIA_CONF1 fila 4: buscar va directo): made again, it runs, with no card.
+    [Test]
+    public async Task ASearchTheyDidNotSayMadeAgainRuns()
     {
         using var fake = new FakeMind();
         JsonObject Calls() => new()
@@ -1644,11 +1642,8 @@ public sealed class NativeTurnLoopTests
         {
             ["replies"] = new JsonObject
             {
-                ["turn.decide"] = new JsonArray(Calls(), Answer(yes ? "yes" : "no")),
-                ["turn.continue"] = new JsonArray(
-                    Calls(),
-                    new JsonObject { ["type"] = "turn.result", ["kind"] = "clarify", ["question"] = "¿Busco «Quelentaro»?" },
-                    Reply(yes ? "Puse Quelentaro." : "Vale, no lo busco.")),
+                ["turn.decide"] = new JsonArray(Calls()),
+                ["turn.continue"] = new JsonArray(Calls(), Reply("Puse Quelentaro.")),
             },
         });
         await using MindSidecarClient mind = await FakeMind.StartClientAsync();
@@ -1662,7 +1657,6 @@ public sealed class NativeTurnLoopTests
         };
         var steps = new List<NativeTurnStep>();
         var asked = new List<NativeTurnConfirmation>();
-        var outcomes = new List<string>();
         var loop = new NativeTurnLoop(new NativeTurnLoop.Host
         {
             Core = () => core,
@@ -1675,38 +1669,18 @@ public sealed class NativeTurnLoopTests
             NoticeHeard = static () => false,
             StepCompleted = steps.Add,
             ConfirmationAsked = asked.Add,
-            ConfirmationResolved = outcomes.Add,
         });
         Baxy.Kernel.Policy.ConfirmationModeStore.Write(MemoryOperationProtector.ResolveDataRoot(),
             Baxy.Kernel.Policy.ConfirmationMode.Normal);
 
         await loop.RunAsync("pon algo de Jelentaro", Stopwatch.GetTimestamp(), CancellationToken.None);
-        JsonNode? held = JsonNode.Parse(steps[^1].Observation);
         Assert.Multiple(() =>
         {
-            Assert.That(steps.Select(static step => (step.Operation, step.Status, step.Sent)), Is.EqualTo(new[]
-            {
-                ("media.play.youtube", "rejected", false),
-                ("media.play.youtube", "needs_confirmation", false),
-            }));
-            Assert.That((string?)held?["cause"], Is.EqualTo("query_not_said"));
-            Assert.That((string?)held?["arguments"]?["query"], Is.EqualTo("Quelentaro"));
-            Assert.That((string?)held?["next"], Does.Contain("until they approve it nothing ran and nothing failed")
-                .And.EndsWith("with «Quelentaro» exactly as this call has it, whether to run it"));
-            Assert.That(asked.Select(static call => (call.Operation, call.Cause)),
-                Is.EqualTo(new[] { ("media.play.youtube", (string?)"query_not_said") }));
-            Assert.That(sent, Is.Empty);
-            Assert.That(loop.HasPendingConfirmation, Is.True);
-        });
-
-        await loop.RunAsync(yes ? "sí" : "no", Stopwatch.GetTimestamp(), CancellationToken.None);
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(sent, Has.Count.EqualTo(yes ? 1 : 0));
-            Assert.That(sent.All(static call => call.StartsWith("media.play.youtube ", StringComparison.Ordinal)
-                && call.Contains("\"query\":\"Quelentaro\"", StringComparison.Ordinal)), Is.True);
-            Assert.That(outcomes, Is.EqualTo(new[] { yes ? "approved" : "declined" }));
+            Assert.That(steps[0].Status, Is.EqualTo("rejected"));
+            Assert.That((string?)JsonNode.Parse(steps[0].Observation)?["error"], Is.EqualTo("query_not_said"));
+            Assert.That(asked, Is.Empty);
+            Assert.That(sent, Has.Count.EqualTo(1));
+            Assert.That(sent[0], Does.StartWith("media.play.youtube ").And.Contain("\"query\":\"Quelentaro\""));
             Assert.That(loop.HasPendingConfirmation, Is.False);
         });
     }

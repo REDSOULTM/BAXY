@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
+using Baxy.Core.Operations;
+using Baxy.Kernel.Operations;
 using Baxy.Providers.Windows.External;
 using NUnit.Framework;
 
@@ -201,6 +203,30 @@ public sealed class SpotifyFrontRetryTests
         });
     }
 
+    // Feria 02-12 (media.play.query played after 24-34 s and nothing said in which stage): a verified search keeps the
+    // script's stage times for the journal, as a failure keeps its «timings»; they are bookkeeping, never the model's.
+    [Test]
+    public async Task AVerifiedSearchKeepsItsStageTimingsForTheJournalAndNotForTheModel()
+    {
+        const string timings = "discovered=1180;started=1420;results=9310;searched=9800;verified=11020;";
+        var runner = new Runner(Played[..^1] + ",\"stageTimings\":\"" + timings + "\"}");
+        var adapter = new SpotifyDesktopAdapter(runner, clientWindow: () => Client) { InputLease = new BringingLease(runner) };
+        JsonElement arguments = Json("""{"provider":"spotify","query":"los bunkers"}""");
+
+        ExternalCapabilityReceipt receipt = await adapter.InvokeAsync("media.play.query", arguments, CancellationToken.None);
+        string model = OperationVisibleFacts.FromOutcome("media.play.query", await new ExternalCapabilityHandler(
+                "media.play.query", new FixedProvider(receipt))
+            .ExecuteAsync(new OperationInvocation("request", "mission", "invocation", arguments), CancellationToken.None));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(receipt.Verified, Is.True);
+            Assert.That(receipt.Result?.GetProperty("stageTimings").GetString(), Is.EqualTo(timings));
+            Assert.That(model, Does.Contain("Llueve sobre la ciudad"));
+            Assert.That(model, Does.Not.Contain("stageTimings"));
+        });
+    }
+
     // Ronda B: the script's last catch, past the press, also says what it pressed and what the client showed playing
     // (the adapter's FailureFields), and only once the press happened ($effect).
     [Test]
@@ -233,6 +259,13 @@ public sealed class SpotifyFrontRetryTests
             Calls++;
             return ValueTask.FromResult(new ExternalProcessResult(0, output, ""));
         }
+    }
+
+    private sealed class FixedProvider(ExternalCapabilityReceipt receipt) : IExternalCapabilityProvider
+    {
+        public ValueTask<ExternalCapabilityReceipt> InvokeAsync(
+            string operation, JsonElement arguments, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(receipt);
     }
 
     private sealed class BringingLease(Runner runner) : IForegroundLease

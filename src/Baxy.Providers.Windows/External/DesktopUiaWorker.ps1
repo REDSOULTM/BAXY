@@ -5112,15 +5112,23 @@ function Do-Interaction($request){
   }
   # Uso real 2026-11-05: donde estan los campos editables que se ven (su identidad, su rectangulo y si tienen el foco, nunca
   # su texto), para pulsar el que es y no un punto fijo que el diseno del cliente mueve.
+  # Feria 2026-12-02: y la columna en que esta cada campo (Get-FieldColumn), para que la conversacion se mida donde empieza
+  # y no a una distancia fija que cambia con el ancho de la ventana.
   $fieldsOut=@()
   if([bool]$request.fields){
     try {
+      $rootBox=Get-InteractionBox $root
       $edit=New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty,[System.Windows.Automation.ControlType]::Edit)
       foreach($field in @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$edit))){
         if($fieldsOut.Count -ge 8){ break }
         if($field.Current.IsOffscreen -or -not $field.Current.IsEnabled){ continue }
         $fieldBox=Get-InteractionBox $field
-        if($null -ne $fieldBox){ $fieldsOut+=@{ id=(Get-InteractionId $field); box=$fieldBox; focused=[bool]$field.Current.HasKeyboardFocus } }
+        if($null -ne $fieldBox){
+          $entry=@{ id=(Get-InteractionId $field); box=$fieldBox; focused=[bool]$field.Current.HasKeyboardFocus }
+          $column=Get-FieldColumn $field $root $rootBox
+          if($null -ne $column){ $entry.column=$column }
+          $fieldsOut+=$entry
+        }
       }
     } catch { $fieldsOut=@() }
   }
@@ -5216,6 +5224,33 @@ function Get-InteractionBox($element){
     if($rect.IsEmpty -or $rect.Width -le 0 -or $rect.Height -le 0){ return $null }
     return @{ x=[int]$rect.X; y=[int]$rect.Y; w=[int]$rect.Width; h=[int]$rect.Height }
   } catch { return $null }
+}
+# Feria 2026-12-02: la columna de un campo es su ancestro mas cercano tan alto como media ventana y mas angosto que ella
+# (medido: el buscador 364x26 -> 424x56 -> 474x56 -> 474x893, la columna de la lista, -> 475x973 -> 1920x973, ya todo el
+# ancho). $chain va del mas cercano al mas lejano; sin ninguno que cumpla, nada.
+function Select-FieldColumn($rootBox,$chain){
+  if($null -eq $rootBox){ return $null }
+  foreach($box in @($chain)){
+    if($null -eq $box){ continue }
+    if([int]$box.h -ge ([int]$rootBox.h / 2) -and [int]$box.w -le ([int]$rootBox.w * 0.95)){ return $box }
+  }
+  return $null
+}
+# La subida va por la vista cruda: los grupos intermedios solo estan en ella (con ControlViewWalker la columna no sale).
+# Como mucho 30 niveles, hasta la raiz, y se deja de subir en el primero que cumple (cada nivel son dos llamadas entre
+# procesos); un fallo de lectura da que no hay columna.
+function Get-FieldColumn($field,$root,$rootBox){
+  try {
+    $walker=[System.Windows.Automation.TreeWalker]::RawViewWalker
+    $node=$walker.GetParent($field)
+    for($up=0;$up -lt 30 -and $null -ne $node;$up++){
+      if([System.Windows.Automation.Automation]::Compare($node,$root)){ break }
+      $column=Select-FieldColumn $rootBox @(,(Get-InteractionBox $node))
+      if($null -ne $column){ return $column }
+      $node=$walker.GetParent($node)
+    }
+  } catch {}
+  return $null
 }
 # input.text.type dirigido (CONTRATO_VISTA_ACCION.md §2, arreglo 1 del goal v3): el campo de la ultima vista recibe el
 # texto sin teclado ni primer plano. ValuePattern.SetValue reemplaza todo el contenido, asi que solo se usa donde

@@ -37,6 +37,7 @@ internal sealed class FieldProductChannel : IAsyncDisposable
     private readonly FieldTelemetrySampler _telemetry;
     private readonly CancellationToken _lifetimeCancellation;
     private readonly FieldTranscript _transcript = new();
+    private readonly StartGreeting _greeting = new();
     private readonly FieldSessionStore _sessions = FieldSessionStore.CreateDefault();
     private string _sessionId = NewSessionId();
     private string? _sessionLabel;
@@ -113,6 +114,7 @@ internal sealed class FieldProductChannel : IAsyncDisposable
             _viewModel.SendPanelOperationAsync(RoutinesOperation, arguments, cancellationToken);
         _updates.InstallEnded += OnInstallEnded;
         _ = WatchForUpdatesAsync(_lifetimeCancellation);
+        UnhandledFailures.Watch(GreetAtStartAsync(_lifetimeCancellation), "start.greeting");
         // A mind that starts again gets back the conversation this view shows (2026-10-22, review of the App).
         _viewModel.KeptConversation = () => _sessions.Load(_sessionId)?.Mind;
         // ...and keeps it with the mind that serves before a relaunch ends that mind (NTN2: a profile changed mid-turn).
@@ -397,6 +399,67 @@ internal sealed class FieldProductChannel : IAsyncDisposable
         Publish(ItemEvent(_transcript.System(line)));
         told();
         _ = await _viewModel.SayWhenFreeAsync(line, TimeSpan.FromMinutes(5), cancellationToken).ConfigureAwait(true);
+    }
+
+    // SAL1 (orden del dueño, 01-12-2026): once per start, with the model ready, BAXY greets: the App gathers today's data
+    // (what the memory keeps, the alarms and reminders still to ring, open tasks and today's calendar; one that cannot be read is left
+    // out) and the model writes the greeting from it, not checked. Shown and said as the update's line is (LastUpdate).
+    private async Task GreetAtStartAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (!_viewModel.Settings.StartGreeting
+                || !await _viewModel.UntilMindReadyAsync(TimeSpan.FromMinutes(10), cancellationToken).ConfigureAwait(true)
+                || !_viewModel.Settings.StartGreeting || !_greeting.Take())
+            {
+                return;
+            }
+
+            DateTime now = DateTime.Now;
+            IReadOnlyList<string> remembered = await _viewModel.RememberedAsync(cancellationToken).ConfigureAwait(true);
+            bool english = UiLanguage.IsEnglish;
+            List<string> reminders = [.. StartGreeting.Items(await _viewModel.PendingRemindersAsync(cancellationToken).ConfigureAwait(true), now, english)];
+            List<string> tasks = [.. StartGreeting.Items(await ListedAsync("task.list", new JsonObject { ["limit"] = StartGreeting.PerList }).ConfigureAwait(true) is JsonObject listed
+                ? listed["tasks"] : null, now, english)];
+            DateTimeOffset dayStart = new(now.Date);
+            List<string> events = [.. StartGreeting.Items(await ListedAsync("calendar.event.list", new JsonObject
+            {
+                ["startUtc"] = dayStart.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture),
+                ["endUtc"] = dayStart.AddDays(1).ToUniversalTime().ToString("O", CultureInfo.InvariantCulture),
+            }).ConfigureAwait(true), now, english)];
+            if (await _viewModel.StartGreetingAsync(StartGreeting.Prompt(now, remembered, reminders, tasks, events, english), cancellationToken)
+                    .ConfigureAwait(true) is not { } line)
+            {
+                return;
+            }
+
+            Publish(ItemEvent(_transcript.System(line)));
+            _ = await _viewModel.SayWhenFreeAsync(line, TimeSpan.FromMinutes(2), cancellationToken).ConfigureAwait(true);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // BAXY is closing: there is no one to greet.
+        }
+
+        async Task<JsonNode?> ListedAsync(string operation, JsonObject arguments)
+        {
+            try
+            {
+                // Feria 02-12 (causa 5): starting nothing; a calendar read with Outlook closed started it (16-25 s) and the
+                // person's first request waited behind it in the core: with it closed, the greeting goes without.
+                return await _viewModel.SendPanelOperationAsync(operation, arguments, cancellationToken, startsNothing: true)
+                    .ConfigureAwait(true) is
+                    { Status: OperationStatuses.Completed, Result: { ValueKind: JsonValueKind.Object } result }
+                    ? JsonNode.Parse(result.GetRawText())
+                    : null;
+            }
+            catch (Exception unread) when (unread is IOException or InvalidDataException or JsonException or TimeoutException
+                or InvalidOperationException or ArgumentException)
+            {
+                // Not there today (no calendar account, a store that cannot be read): the greeting goes without it.
+                return null;
+            }
+        }
     }
 
     // QWB2: the tuned model's state for Settings → Model, and whether the mind is being relaunched for a change.

@@ -246,7 +246,7 @@ internal sealed class WebBrowserAdapter : IExternalOperationAdapter, IDisposable
         ExternalEffectBoundary effectBoundary,
         CancellationToken cancellationToken)
     {
-        Uri target = RequireWebUri(ExternalJson.RequiredString(arguments, "url"));
+        Uri target = RequireWebUri(WithWebScheme(ExternalJson.RequiredString(arguments, "url")));
         // NAV1 (VIVO30 PROP 13, «búscalo en Google en Edge»: Edge opened by name, the next navigation with no browser went to
         // the person's default one, Opera GX, which nobody asked for, while the page read and the tabs listed were Edge's):
         // a navigation that names no browser goes where the last page BAXY opened is when that is a browser a call named,
@@ -388,11 +388,7 @@ internal sealed class WebBrowserAdapter : IExternalOperationAdapter, IDisposable
         int maximumCharacters = Math.Clamp(
             ExternalJson.OptionalInt(arguments, "maximumCharacters", 4_000), 500, 20_000);
         int offset = Math.Max(0, ExternalJson.OptionalInt(arguments, "offset", 0));
-        string url = ExternalJson.RequiredString(arguments, "url").Trim();
-        // Renew al máximo (auditoría de flujos): an address said without its scheme is read over https, as web.download
-        // reads it; it was refused as not public.
-        if (!url.Contains("://", StringComparison.Ordinal))
-            url = "https://" + url;
+        string url = WithWebScheme(ExternalJson.RequiredString(arguments, "url"));
         if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? address)
             || !SearchPageReader.IsPublicPageAddress(address))
             return ExternalJson.Failure(operation, "web_fetch_address_not_public");
@@ -1485,6 +1481,32 @@ internal sealed class WebBrowserAdapter : IExternalOperationAdapter, IDisposable
             writer.WriteString("authority", authority);
             writer.WriteEndObject();
         });
+
+    // Renew al máximo (auditoría de flujos): an address said without its scheme is read over https, as web.download
+    // reads it; it was refused as not public. Feria 02-12: browser.navigate and browser.navigate.named complete it too.
+    // Revisión, punto 9: an address of this machine or of the local network (an IP literal that is not public,
+    // «localhost», a name without a dot) is a development server or a device that serves http, so it goes over http, as
+    // Chrome's HTTPS-Upgrades skip IP addresses and non-unique names. web.fetch still refuses those as not public.
+    internal static string WithWebScheme(string url)
+    {
+        url = url.Trim();
+        if (HasScheme(url))
+            return url;
+        bool local = Uri.TryCreate("http://" + url, UriKind.Absolute, out Uri? parsed)
+            && (parsed.HostNameType is UriHostNameType.IPv4 or UriHostNameType.IPv6
+                ? System.Net.IPAddress.TryParse(parsed.DnsSafeHost, out System.Net.IPAddress? literal)
+                    && !SearchPageReader.IsPublicAddress(literal)
+                : parsed.HostNameType == UriHostNameType.Dns && !parsed.Host.Contains('.', StringComparison.Ordinal));
+        return (local ? "http://" : "https://") + url;
+    }
+
+    // NAV1: a «://» counts as the scheme only at the start; one inside the path or the query (a «?continue=https://…») is
+    // part of an address said without its scheme. The one place this rule lives.
+    internal static bool HasScheme(string value)
+    {
+        int scheme = value.IndexOf("://", StringComparison.Ordinal);
+        return scheme >= 0 && value.AsSpan(0, scheme).IndexOfAny('/', '?', '#') < 0;
+    }
 
     // The one rule for an address BAXY opens in a browser: http(s), a host and no user info (https://bank@evil.example/
     // reads as «bank» and goes to evil.example); browser.navigate.named applies it too.

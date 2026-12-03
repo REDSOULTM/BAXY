@@ -704,12 +704,12 @@ public static class OperationVisibleFacts
     // («<name>Count»).
     // Bookkeeping of a provider's receipt that no operation takes and the model never needs to tell (round 1, results
     // agent: endpoint hashes, the adapter's cascade stage, SendInput counters, Win32 error numbers, the evidence's
-    // authority): the receipt keeps them for the journal; the model reads what happened.
+    // authority; feria 02-12: Spotify's stage times): the receipt keeps them for the journal; the model reads what happened.
     private static readonly HashSet<string> OpaqueKeys = new(StringComparer.Ordinal)
     {
         "endpointIdHash", "cascadeStage", "waitedMs", "acceptedEvents", "expectedEvents", "inputSize",
         "lastWin32Error", "foregroundProcessIdBefore", "foregroundProcessIdAfter", "sequenceNumber", "executablePath",
-        "authority", "taskName",
+        "authority", "taskName", "stageTimings",
     };
 
     // A routine's step arguments are a tool's typed arguments under routines[i].steps[j].arguments (five levels down

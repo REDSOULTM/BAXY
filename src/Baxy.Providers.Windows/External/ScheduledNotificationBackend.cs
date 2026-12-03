@@ -11,6 +11,8 @@ internal sealed record ScheduledNotificationRequest(string Mode, string Kind)
     public string? RingScriptPath { get; init; }
     public string? AlarmRoot { get; init; }
     public string? Recurrence { get; init; }
+    // resolve-at: with a date, only the one whose next run is that local day at Hour:Minute.
+    public DateOnly? Date { get; init; }
     public int Hour { get; init; } = -1;
     public int Minute { get; init; }
 }

@@ -1375,12 +1375,50 @@ test('modelo por API: la clave se envía una vez, no se muestra de vuelta, y un 
   await expect(key).toHaveAttribute('type', 'password');
   await key.fill('sk-secreta');
   await p.getByRole('button', { name: 'Guardar' }).click();
-  await expect(key).toHaveValue('');
+  await expect(key).toHaveCount(0);
+  await expect(p.getByText('Clave guardada')).toBeVisible();
   await expect(p.getByText('Guardada y protegida en este PC')).toBeVisible();
   expect(h.calls.filter((c) => c.method === 'PUT' && (c.body as { key?: string }).key === 'sk-secreta')).toHaveLength(1);
 
   await use.click();
   await expect(p.locator('.bx-tag.on', { hasText: 'En uso' })).toBeVisible();
+});
+
+test('modelo por API: la clave guardada sigue ahí al volver de otro modelo y sólo «Borrar clave» la quita', async () => {
+  h = await openView();
+  const keys = new Set<string>();
+  let host: Record<string, unknown> = { ...EXTERNAL };
+  const shown = () => ({ ...host, hasKey: keys.has(host.provider as string), providers: EXTERNAL.providers.map((q) => ({ ...q, hasKey: keys.has(q.id) })) });
+  h.reply('/settings/external-model', (c) => {
+    if (c.method === 'PUT') {
+      const body = c.body as Record<string, unknown>;
+      if (typeof body.provider === 'string' && body.provider !== host.provider) host = { ...host, provider: body.provider, enabled: false };
+      if (typeof body.key === 'string') keys.add(host.provider as string);
+      if (body.forgetKey === true) keys.delete(host.provider as string);
+      if (typeof body.enabled === 'boolean') host = { ...host, enabled: body.enabled };
+    }
+    return { body: shown() };
+  });
+  const forgets = () => h.calls.filter((c) => c.method === 'PUT' && (c.body as { forgetKey?: boolean }).forgetKey === true);
+  const p = h.page;
+  await p.locator('.bx-gear').click();
+  await p.locator('.settings-tab', { hasText: 'Modelo' }).click();
+  await pickWhere(p, /API/);
+  await p.getByLabel('Clave de la API').fill('sk-inventada');
+  await p.getByRole('button', { name: 'Guardar' }).click();
+  await expect(p.getByText('Clave guardada')).toBeVisible();
+  await expect(p.getByLabel('Clave de la API')).toHaveCount(0);
+  await pickWhere(p, /Local/);
+  await pickWhere(p, /De serie/);
+  await pickWhere(p, /API/);
+  await expect(p.getByText('Clave guardada')).toBeVisible();
+  await expect(p.getByRole('button', { name: 'Cambiar' })).toBeVisible();
+  expect(forgets()).toHaveLength(0);
+  await p.getByRole('button', { name: 'Borrar clave' }).click();
+  expect(forgets()).toHaveLength(0);
+  await p.getByRole('button', { name: 'Sí, borrar' }).click();
+  await expect(p.getByLabel('Clave de la API')).toBeVisible();
+  expect(forgets()).toHaveLength(1);
 });
 
 test('modelo por API: sin tope salvo que la persona escriba uno, y vaciarlo lo quita', async () => {
@@ -4960,7 +4998,7 @@ test('modelo: el contexto de BAXY se elige de la lista, vuelve a Automático, y 
   await expect.poll(() => puts()).toEqual([{ context: 131072 }, { context: 61440 }, { context: null }]);
 });
 
-test('modelo por API: «Borrar» quita la clave guardada, y sin lista el modelo se escribe a mano y se guarda al salir de la caja', async () => {
+test('modelo por API: «Borrar clave», confirmado, quita la clave guardada, y sin lista el modelo se escribe a mano y se guarda al salir de la caja', async () => {
   h = await openView();
   let host = { ...EXTERNAL, hasKey: true };
   h.reply('/settings/external-model', (c) => {
@@ -4980,14 +5018,15 @@ test('modelo por API: «Borrar» quita la clave guardada, y sin lista el modelo 
   await expect(model).toHaveValue('claude-opus-5-5');
   // leaving the box as it was writes nothing
   await model.focus();
-  await p.getByLabel('Clave de la API').focus();
+  await p.getByRole('button', { name: 'Cambiar' }).focus();
   await model.fill('claude-sonnet-5-5');
-  await p.getByLabel('Clave de la API').focus();
+  await p.getByRole('button', { name: 'Cambiar' }).focus();
   // INT21: with MOD1 (V-01) a model's name goes with its provider: alone, it went to the place chosen before.
   await expect.poll(puts).toEqual([{ provider: 'anthropic', model: 'claude-sonnet-5-5' }]);
-  await p.getByRole('button', { name: 'Borrar', exact: true }).click();
+  await p.getByRole('button', { name: 'Borrar clave' }).click();
+  await p.getByRole('button', { name: 'Sí, borrar' }).click();
   await expect(p.getByText('Se guarda protegida en este PC', { exact: true })).toBeVisible();
-  await expect(p.getByRole('button', { name: 'Borrar', exact: true })).toHaveCount(0);
+  await expect(p.getByRole('button', { name: 'Borrar clave' })).toHaveCount(0);
   await expect.poll(() => puts()).toEqual([{ provider: 'anthropic', model: 'claude-sonnet-5-5' }, { forgetKey: true }]);
 });
 

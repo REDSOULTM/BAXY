@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Icon, type IconName } from './Icon';
 import type { BaxyState, MicMode } from '../types';
 import { useT, type Words } from '../i18n';
-import { micBlockedText, noWakeText } from '../causes';
+import { micBlockedText, noWakeText, talkHint } from '../causes';
 
 /* The input bar (design parts.jsx BxInput): the voice button with its three modes, the text field and the send button.
    The design's attach button is not here: attaching files waits for a typed contract on the host (README: «adjuntos sin
@@ -71,9 +71,7 @@ export function VoiceInput({ mic, micAvailable, micWaiting = null, noRecognizer 
   };
   const ph = state === 'booting' ? t('Cargando el modelo… lo que escribas espera', 'Loading the model… what you type will wait')
     : state === 'confirm' ? t('↵ sí · esc no', '↵ yes · esc no')
-      : mic === 'ptt' ? t('Escribe o mantén espacio', 'Type, or hold space')
-        : mic === 'off' || noWake ? t('Escribe a BAXY', 'Message BAXY')
-          : t('Escribe o di «BAXY»', 'Type, or say “BAXY”');
+      : talkHint(t, mic, noWake);
   return (
     <div className="bx-line">
       <div className="bx-micwrap">

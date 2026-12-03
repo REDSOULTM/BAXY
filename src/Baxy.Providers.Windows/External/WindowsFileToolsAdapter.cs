@@ -198,8 +198,22 @@ internal sealed partial class WindowsFileToolsAdapter : IExternalOperationAdapte
             return target.Error == "file_not_found"
                 ? new ExternalCapabilityReceipt(operation, false, false, NotFoundResult(folder, name, target), target.Error)
                 : ExternalJson.FailureBeforeEffect(operation, target.Error ?? "file_not_found");
-        if (!SafeOpenExtensions.Contains(Path.GetExtension(path).ToLowerInvariant()))
-            return ExternalJson.FailureBeforeEffect(operation, "file_extension_not_openable");
+        string extension = Path.GetExtension(path).ToLowerInvariant();
+        if (!SafeOpenExtensions.Contains(extension))
+            return ExternalJson.FailureBeforeEffect(operation, "file_extension_not_openable") with
+            {
+                // Feria 02-12: the refusal says the extension and the ones that do open, from the gate's own list.
+                Result = ExternalJson.Create(writer =>
+                {
+                    writer.WriteStartObject();
+                    writer.WriteNumber("version", 1);
+                    writer.WriteString("extension", extension);
+                    writer.WriteStartArray("openableExtensions");
+                    foreach (string openable in SafeOpenExtensions) writer.WriteStringValue(openable);
+                    writer.WriteEndArray();
+                    writer.WriteEndObject();
+                }),
+            };
         if (arguments.TryGetProperty("application", out JsonElement named) && named.ValueKind == JsonValueKind.String
             && named.GetString()?.Trim() is { Length: > 0 } application)
         {

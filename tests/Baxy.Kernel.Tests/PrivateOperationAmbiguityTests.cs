@@ -111,9 +111,9 @@ public sealed class PrivateOperationAmbiguityTests
         });
     }
 
-    // Al máximo 11.1 (e2e, USO_REAL fila 24): a recall of everything with a selector failed with its own code
-    // (MemoryHandlers), and the model read memory_operation_failed and said the memory did not work. The code names the
-    // call's shape, never what is remembered.
+    // Al máximo 11.1 (e2e, USO_REAL fila 24): a memory failure with its own code (MemoryHandlers) read as
+    // memory_operation_failed, and the model said the memory did not work. The code names the call's shape or the
+    // store's state, never what is remembered.
     [Test]
     public async Task AMemoryCodeThatTellsNoContentReachesTheModel()
     {
@@ -121,7 +121,7 @@ public sealed class PrivateOperationAmbiguityTests
         var handler = new AmbiguousMemoryHandler(
             retryable: false,
             ambiguous: false,
-            errorCode: "memory_recall_all_takes_no_selector");
+            errorCode: "memory_capacity_reached");
         using var engine = new MissionEngine(
             new OperationRegistry([handler]),
             journal,
@@ -133,8 +133,8 @@ public sealed class PrivateOperationAmbiguityTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(response.ErrorCode, Is.EqualTo("memory_recall_all_takes_no_selector"));
-            Assert.That(response.Message, Does.Contain("memory_recall_all_takes_no_selector"));
+            Assert.That(response.ErrorCode, Is.EqualTo("memory_capacity_reached"));
+            Assert.That(response.Message, Does.Contain("memory_capacity_reached"));
             Assert.That(response.CauseCode, Is.Null);
         });
     }

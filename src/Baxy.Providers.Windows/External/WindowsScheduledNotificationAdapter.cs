@@ -67,11 +67,19 @@ internal sealed class WindowsScheduledNotificationAdapter : IExternalOperationAd
             return await AnswerRingAsync(operation, action, arguments, namedKind, cancellationToken).ConfigureAwait(false);
 
         string? at = OptionalString(arguments, "at");
+        // A clock time names the ones at that hour and minute on any day; a local date and time (the form create takes)
+        // names the one of several at the same clock whose next run is that day (real use: five reminders on five days
+        // at one time, and only one of them was to move). An instant with its offset (the nextRunUtc the list returns)
+        // is the same as its local date and time.
         if (action == "cancel" && at is not null)
         {
-            return TryLocalClock(at, out int hour, out int minute)
-                ? await CancelAtAsync(operation, namedKind is null ? ["alarm", "reminder"] : [kind], hour, minute,
-                    cancellationToken).ConfigureAwait(false)
+            DateOnly? date = null;
+            if (!TryLocalClock(at, out int hour, out int minute)
+                && (TryLocalDateTime(at, out DateTime dated) || TryInstantAsLocal(at, out dated)))
+                (date, hour, minute) = (DateOnly.FromDateTime(dated), dated.Hour, dated.Minute);
+            return hour >= 0
+                ? await CancelAtAsync(operation, namedKind is null ? ["alarm", "reminder"] : [kind], date, hour,
+                    minute, cancellationToken).ConfigureAwait(false)
                 : ExternalJson.FailureBeforeEffect(operation, "notification_clock_selector_invalid");
         }
 
@@ -161,15 +169,31 @@ internal sealed class WindowsScheduledNotificationAdapter : IExternalOperationAd
             movedToNextDay = today <= now.LocalDateTime.AddSeconds(5);
             local = movedToNextDay ? today.AddDays(1) : today;
         }
-        else if (!DateTime.TryParseExact(
-                at, ["yyyy-MM-ddTHH:mm", "yyyy-MM-dd HH:mm", "yyyy-MM-ddTHH:mm:ss"],
-                System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None,
-                out local))
+        else if (!TryLocalDateTime(at, out local))
         {
             return false;
         }
         due = new DateTimeOffset(local, TimeZoneInfo.Local.GetUtcOffset(local));
         return true;
+    }
+
+    // A local date and time, «2026-10-16T08:00».
+    private static bool TryLocalDateTime(string at, out DateTime local) => DateTime.TryParseExact(
+        at, ["yyyy-MM-ddTHH:mm", "yyyy-MM-dd HH:mm", "yyyy-MM-ddTHH:mm:ss"],
+        System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out local);
+
+    // An instant with an explicit offset, «2026-12-09T11:30:00.0000000+00:00», «...Z» or «...-03:00», read in local
+    // time. With no offset the text is a local date and time (TryLocalDateTime), not this.
+    private static bool TryInstantAsLocal(string at, out DateTime local)
+    {
+        bool parsed = DateTimeOffset.TryParseExact(
+            at,
+            ["yyyy-MM-dd'T'HH:mm:ss.FFFFFFFzzz", "yyyy-MM-dd'T'HH:mmzzz",
+                "yyyy-MM-dd'T'HH:mm:ss.FFFFFFF'Z'", "yyyy-MM-dd'T'HH:mm'Z'"],
+            System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal,
+            out DateTimeOffset instant);
+        local = parsed ? instant.ToLocalTime().DateTime : default;
+        return parsed;
     }
 
     // A 24-hour local clock time, «7:05» or «19:30».
@@ -190,6 +214,7 @@ internal sealed class WindowsScheduledNotificationAdapter : IExternalOperationAd
     private async ValueTask<ExternalCapabilityReceipt> CancelAtAsync(
         string operation,
         string[] kinds,
+        DateOnly? date,
         int hour,
         int minute,
         CancellationToken cancellationToken)
@@ -206,6 +231,7 @@ internal sealed class WindowsScheduledNotificationAdapter : IExternalOperationAd
                 resolved = await _backend.RunAsync(
                     new ScheduledNotificationRequest("resolve-at", candidate)
                     {
+                        Date = date,
                         Hour = hour,
                         Minute = minute,
                         // M80: only the notifications this data root set are candidates.
@@ -240,12 +266,16 @@ internal sealed class WindowsScheduledNotificationAdapter : IExternalOperationAd
         if (found != 1)
         {
             string error = found == 0 ? resolutionError : "notification_clock_ambiguous";
+            string named = FormattableString.Invariant($"{date:yyyy-MM-dd'T'}{hour:00}:{minute:00}");
             // ALR5 (B4): while something rings, a cancel that found none at that time says that nothing was deleted
             // nor set and that it rings on (the words after it were «te lo recordaré a las once», with nothing set).
-            return error != "notification_clock_not_found" || ringing.Count == 0
-                ? ExternalJson.FailureBeforeEffect(operation, error)
-                : CancelWhileItRings(operation, ringing, FormattableString.Invariant(
-                    $"nothing was canceled and nothing was set: none is set for {hour:00}:{minute:00}. What rings now ")
+            if (error != "notification_clock_not_found")
+                return ExternalJson.FailureBeforeEffect(operation, error);
+            return ringing.Count == 0
+                ? await CancelFoundNoneAsync(operation, kinds, date, hour, minute, cancellationToken)
+                    .ConfigureAwait(false)
+                : CancelWhileItRings(operation, ringing,
+                    $"nothing was canceled and nothing was set: none is set for {named}. What rings now "
                     + "(ringingNow) still rings: stop silences it, snooze rings it again later (inMinutes or at)", error);
         }
 
@@ -262,6 +292,11 @@ internal sealed class WindowsScheduledNotificationAdapter : IExternalOperationAd
             return await CancelExactAsync(operation, kind, taskName!, nextRunUtc!, effectBoundary, writer =>
             {
                 writer.WriteString("kind", kind);
+                if (date is not null)
+                {
+                    writer.WriteString("date", date.Value.ToString(
+                        "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture));
+                }
                 writer.WriteNumber("hour", hour);
                 writer.WriteNumber("minute", minute);
                 writer.WriteString("expectedNextRunUtc", nextRunUtc);
@@ -278,6 +313,90 @@ internal sealed class WindowsScheduledNotificationAdapter : IExternalOperationAd
             return effectBoundary.Failure(operation, "notification_scheduler_failed");
         }
     }
+
+    // Live use (02-12): a cancel with kind alarm at a time where the one set was a reminder; the bare not found said
+    // neither which kinds were looked at nor what was set, and the model told the person there was none. Held-out feria
+    // 02-12: listing every one set as «set» made the model read it as what was left after deleting, and say the one
+    // asked for was already deleted (3/3). Nothing is deleted; the answer says so (canceled false, and next: none was
+    // deleted), the kinds looked at, which other kind is set at that very time, and the three set nearest that time of
+    // any kind (closest), which still ring.
+    private async ValueTask<ExternalCapabilityReceipt> CancelFoundNoneAsync(
+        string operation,
+        string[] kindsSearched,
+        DateOnly? date,
+        int hour,
+        int minute,
+        CancellationToken cancellationToken)
+    {
+        List<PendingNotification>? items;
+        try
+        {
+            (items, _, _) = await ReadPendingAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is IOException or JsonException
+            or UnauthorizedAccessException or TimeoutException)
+        {
+            items = null;
+        }
+
+        if (items is null)
+            return ExternalJson.FailureBeforeEffect(operation, "notification_clock_not_found");
+
+        int asked = hour * 60 + minute;
+        DateTime? askedLocal = date?.ToDateTime(new TimeOnly(hour, minute));
+        var timed = items
+            .Select(item => (Item: item, Local: LocalOf(item.NextRunUtc)))
+            .Where(entry => entry.Local is not null)
+            .Select(entry => (entry.Item, Local: entry.Local!.Value))
+            .ToArray();
+        double Distance(DateTime local)
+        {
+            if (askedLocal is not null) return Math.Abs((local - askedLocal.Value).TotalMinutes);
+            int apart = Math.Abs(local.Hour * 60 + local.Minute - asked);
+            return Math.Min(apart, 1440 - apart);
+        }
+        var closest = timed
+            .OrderBy(entry => Distance(entry.Local))
+            .ThenBy(entry => entry.Item.NextRunUtc, StringComparer.Ordinal)
+            .Take(3)
+            .Select(entry => entry.Item)
+            .ToArray();
+        string[] otherAtThatTime = [.. timed
+            .Where(entry => Distance(entry.Local) == 0 && !kindsSearched.Contains(entry.Item.Kind))
+            .Select(entry => entry.Item.Kind)
+            .Distinct(StringComparer.Ordinal)];
+
+        string named = date is null
+            ? FormattableString.Invariant($"{hour:00}:{minute:00}")
+            : FormattableString.Invariant($"{date:yyyy-MM-dd} {hour:00}:{minute:00}");
+        static string Article(string kind) => kind == "alarm" ? "an alarm" : "a reminder";
+        string sameTime = otherAtThatTime.Length == 0 || kindsSearched.Length != 1
+            ? ""
+            : $" At {named} there is {string.Join(" and ", otherAtThatTime.Select(Article))}, "
+                + $"not {Article(kindsSearched[0])}.";
+        JsonElement result = ExternalJson.Create(writer =>
+        {
+            writer.WriteStartObject(); writer.WriteNumber("version", 1);
+            writer.WriteBoolean("canceled", false);
+            writer.WriteStartArray("kindsSearched");
+            foreach (string kind in kindsSearched) writer.WriteStringValue(kind);
+            writer.WriteEndArray();
+            writer.WriteStartArray("closest");
+            foreach (var item in closest) WritePending(writer, item);
+            writer.WriteEndArray();
+            writer.WriteString("next", $"nothing was canceled: no {string.Join(" or ", kindsSearched)} is set at "
+                + $"{named}, so none was deleted.{sameTime} closest are the ones set nearest that time, and they are all "
+                + "still set; to cancel one of them, ask the person first whether it is the one they meant");
+            writer.WriteEndObject();
+        });
+        return new ExternalCapabilityReceipt(operation, false, false, result, "notification_clock_not_found");
+    }
+
+    private static DateTime? LocalOf(string? nextRunUtc) =>
+        DateTimeOffset.TryParse(nextRunUtc, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.RoundtripKind, out DateTimeOffset next)
+            ? next.ToLocalTime().DateTime
+            : null;
 
     // ALR5 (B4, held-out bench on the base: asked to be reminded later of the one ringing, the model wrote a cancel in
     // 4 of 45 samples and said «te lo recordaré»; a cancel deletes, and with another reminder pending it deleted that
@@ -480,6 +599,10 @@ internal sealed class WindowsScheduledNotificationAdapter : IExternalOperationAd
             1 => "tomorrow",
             _ => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"in {days} days"),
         });
+        // p9alarma2 (24 blind phrases x 3 seeds, Qwen3.5-4B): the model did not go from a said weekday («el del
+        // miércoles») to the date; with it written, cancel one of several at one time by its day 9/48 -> 14/48, and
+        // others canceled instead 4 -> 0.
+        writer.WriteString("nextRunWeekday", next.ToLocalTime().DayOfWeek.ToString());
     }
 
     private static void WriteLocal(Utf8JsonWriter writer, string nextRunUtc)

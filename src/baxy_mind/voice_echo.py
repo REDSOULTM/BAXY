@@ -95,18 +95,29 @@ class Loopback:
         self._samples = 0
         self._rate = rate
         self._resample: Resampler | None = None
+        self._source = 0
         self.trimmed = 0                # samples dropped to keep the lead (SLACK_HIGH_S); measured, never used to decide
-        self._reader = WasapiLoopback(self._heard)
+        self._reader = WasapiLoopback(self._heard, self._switched)
         self.name = self._reader.name
 
     def _heard(self, audio: np.ndarray, source: int) -> None:
-        """One packet of the loopback (frames × channels at ``source`` Hz), on the reader's thread."""
-        if self._resample is None:
-            self._resample = Resampler(source, self._rate)
+        """One packet of the loopback (frames × channels at ``source`` Hz), on the reader's thread; a new default
+        output can mix at another rate, and its packets get a resampler of their own."""
+        if self._resample is None or source != self._source:
+            self._resample, self._source = Resampler(source, self._rate), source
         out = self._resample(audio.mean(axis=1))
         with self._lock:
             self._held.append(out)
             self._samples += len(out)
+
+    def _switched(self, name: str) -> None:
+        """The reader moved to a new default output (voice_loopback, AEC-SIGUE), on its thread: what the old device
+        left held is not what plays now, and the resampler's history is the old stream's."""
+        with self._lock:
+            self._held.clear()
+            self._samples = 0
+        self._resample = None
+        self.name = name
 
     def take(self, count: int) -> np.ndarray:
         """The ``count`` oldest samples held, after dropping what makes the lead too long; zeros before what came when

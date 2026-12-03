@@ -53,7 +53,8 @@ internal sealed record MemoryRecordWireResult(
     DateTimeOffset CapturedAtUtc,
     string? SessionId);
 
-// ExactMatch: only an exact recall's, whether its records are the ones it named (al máximo 11.2).
+// ExactMatch: only an exact recall's, whether its records are the ones it named (al máximo 11.2). Baxy: only a recall's,
+// what BAXY knows of itself (BaxyOwnFacts), never one of the records nor counted with them.
 internal sealed record MemoryRecordsWireResult(
     int Version,
     IReadOnlyList<MemoryRecordWireResult> Records,
@@ -61,7 +62,15 @@ internal sealed record MemoryRecordsWireResult(
     int TotalCount,
     int Offset,
     int Limit,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ExactMatch = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ExactMatch = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] BaxyFactsWireResult? Baxy = null);
+
+// Repository: only when distribution.json names one.
+internal sealed record BaxyFactsWireResult(
+    string Version,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Repository,
+    string Website,
+    string About);
 
 internal sealed record MemoryStatusWireResult(
     int Version,
@@ -84,5 +93,6 @@ internal sealed record MemoryStatusWireResult(
 [JsonSerializable(typeof(MemoryRecordWireResult))]
 [JsonSerializable(typeof(MemoryRecordWireResult[]))]
 [JsonSerializable(typeof(MemoryRecordsWireResult))]
+[JsonSerializable(typeof(BaxyFactsWireResult))]
 [JsonSerializable(typeof(MemoryStatusWireResult))]
 internal sealed partial class MemoryHandlersJsonContext : JsonSerializerContext;

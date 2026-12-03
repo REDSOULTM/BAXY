@@ -149,6 +149,27 @@ public sealed class WindowsFileToolsAdapterTests
         });
     }
 
+    // Feria 02-12: a file the gate does not open says its extension and the ones file.open does open, so the model
+    // need not guess a second way in.
+    [Test]
+    public async Task AFileNotOpenedForItsExtensionSaysWhichExtensionsOpen()
+    {
+        File.WriteAllText(Path.Combine(_root, "nota.xyz"), "x");
+        ExternalCapabilityReceipt refused = await Adapter().InvokeAsync(
+            "file.open", JsonSerializer.SerializeToElement(new { path = "desktop/nota.xyz" }), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused.ErrorCode, Is.EqualTo("file_extension_not_openable"));
+            Assert.That(refused.EffectMayHaveOccurred, Is.False);
+            Assert.That(refused.Result, Is.Not.Null);
+            Assert.That(refused.Result?.GetProperty("extension").GetString(), Is.EqualTo(".xyz"));
+            Assert.That(
+                refused.Result?.GetProperty("openableExtensions").EnumerateArray().Select(static item => item.GetString()),
+                Does.Contain(".pdf").And.Not.Contain(".xyz"));
+        });
+    }
+
     // v3 ronda 3 (lugar M6): v3-15 «paisaje.jpg que está en Documentos\baxy-prueba-v3» terminó en file_not_found y
     // v3-18 lo buscó sólo en Imágenes. Se resuelve sin abrir nada: la ubicación es una lectura del disco.
     private static WindowsFileToolsAdapter TwoFolders(string documents, string pictures) =>

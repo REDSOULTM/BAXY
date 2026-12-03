@@ -1704,10 +1704,8 @@ internal sealed partial class UserBrowserSurface
         string value = text.Trim();
         if (value.Any(char.IsWhiteSpace))
             return false;
-        // NAV1: a «://» counts as the scheme only at the start; one inside the path or the query (the block page's
-        // «?continue=https://…») is part of an address the field shows without its scheme.
-        int scheme = value.IndexOf("://", StringComparison.Ordinal);
-        if (scheme < 0 || value.AsSpan(0, scheme).IndexOfAny('/', '?', '#') >= 0)
+        // NAV1: the block page's «?continue=https://…» is part of an address the field shows without its scheme.
+        if (!WebBrowserAdapter.HasScheme(value))
             value = "https://" + value;
         if (!Uri.TryCreate(value, UriKind.Absolute, out Uri? parsed)
             || parsed.Scheme is not ("http" or "https")

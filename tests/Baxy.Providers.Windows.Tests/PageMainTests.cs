@@ -94,6 +94,55 @@ public sealed class PageMainTests
         });
     }
 
+    // Feria 02-12: a page whose <head> carries thousands of characters of style and script and whose <body> class names
+    // a menu came back with no text (web_fetch_no_text): the code it carries is not text of the page.
+    [Test]
+    public void StyleAndScriptInTheHeadDoNotOutweighTheBody()
+    {
+        string html = "<html><head><title>Evento de prueba</title><style>"
+            + string.Concat(Enumerable.Repeat(".bloque-a { margin: 0 auto; padding: 4px; color: #333; } ", 120))
+            + "</style><script>"
+            + string.Concat(Enumerable.Repeat("var dato = { clave: 'valor', lista: [1, 2, 3] }; ", 120))
+            + "</script></head><body class=\"pagina menu-fade ancho-completo\">"
+            + "<h1>Evento de prueba</h1><p>La muestra abre el martes a las diez en el salón principal.</p>"
+            + "</body></html>";
+
+        (_, string text, _) = PageText.Prose(html);
+
+        Assert.That(text, Does.Contain("La muestra abre el martes a las diez en el salón principal."));
+    }
+
+    // Feria 02-12: control bytes written where «\b» and «\1» belonged left PageMain's code rule matching nothing.
+    [Test]
+    public void NoSourceFileCarriesControlBytesWhereEscapesBelong()
+    {
+        string separator = Path.DirectorySeparatorChar.ToString();
+        var offenders = new List<string>();
+        foreach (string path in Directory.EnumerateFiles(
+                     Path.Combine(RepositoryRoot(), "src"), "*.cs", SearchOption.AllDirectories))
+        {
+            if (path.Contains(separator + "bin" + separator, StringComparison.Ordinal)
+                || path.Contains(separator + "obj" + separator, StringComparison.Ordinal))
+                continue;
+            string[] lines = File.ReadAllLines(path);
+            for (int index = 0; index < lines.Length; index++)
+            {
+                if (lines[index].Any(static character => character is >= '\u0001' and <= '\u0008'))
+                    offenders.Add(path + ":" + (index + 1));
+            }
+        }
+
+        Assert.That(offenders, Is.Empty);
+    }
+
+    private static string RepositoryRoot()
+    {
+        DirectoryInfo? directory = new(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Baxy.slnx")))
+            directory = directory.Parent;
+        return directory?.FullName ?? throw new DirectoryNotFoundException("Baxy.slnx was not found.");
+    }
+
     [Test]
     public void AMarkedElementNeverClosedLeavesNothingOut()
     {

@@ -35,6 +35,8 @@ internal static class CoreRequest
         // ING6: the language of the setting comes with the request, and what its handler and the providers write for the
         // model is in it. The core runs one request at a time, so each is written whole in its own.
         ModelLanguage.Use(request.Language);
+        // Feria 02-12 (causa 5): whether the request is served only from what is already open, for this request only.
+        StartsNothing.Use(request.StartsNothing);
         try
         {
             return await engine.ExecuteAsync(request, cancellationToken).ConfigureAwait(false);

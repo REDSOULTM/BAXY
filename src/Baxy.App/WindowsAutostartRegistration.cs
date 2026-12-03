@@ -9,7 +9,8 @@ namespace Baxy.App;
 /// HKCU Run registration that makes BAXY start with Windows. Tests inject
 /// <see cref="IWindowsRunKey"/> so they never write the live Run key.
 /// Only the owner's own BAXY registers (auditoría de estabilidad r19, hallazgo 5):
-/// the installed binary, or the build of the owner's own checkout (the folder whose
+/// the installed binary (in the setup's folder or in the one an «Installed apps» entry
+/// names), or the build of the owner's own checkout (the folder whose
 /// <c>.git</c> is the repository itself), on the default profile. A linked git
 /// worktree (its <c>.git</c> is a file), a binary anywhere else, a UI probe, the
 /// conductor or a test profile (<c>BAXY_DATA_DIR</c>) never does, because at the
@@ -25,16 +26,20 @@ internal sealed class WindowsAutostartRegistration
     private readonly string _installationRoot;
     private readonly string _defaultDataRoot;
     private readonly Func<string?> _configuredDataRoot;
+    private readonly Func<IEnumerable<string>> _installedFolders;
 
     internal WindowsAutostartRegistration(
         IWindowsRunKey runKey,
         Func<string>? executablePath = null,
         string? installationRoot = null,
         string? defaultDataRoot = null,
-        Func<string?>? configuredDataRoot = null)
+        Func<string?>? configuredDataRoot = null,
+        Func<IEnumerable<string>>? installedFolders = null)
     {
         _runKey = runKey ?? throw new ArgumentNullException(nameof(runKey));
         _executablePath = executablePath ?? ResolveCurrentExecutable;
+        _installedFolders = installedFolders
+            ?? (static () => InstalledBaxyEntries.All().Select(static entry => entry.Root));
         string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         _installationRoot = NormalizeDirectory(
             installationRoot ?? Path.Combine(localAppData, "Programs", "BAXY"));
@@ -250,6 +255,9 @@ internal sealed class WindowsAutostartRegistration
 
     // The nearest .git above the binary says whose build it is: a directory is the
     // repository's own checkout, a file is a linked worktree pointing back at it.
+    // Reaching first the folder an «Installed apps» entry names (the GitHub installer's
+    // --dir, src/Baxy.Installer/CommandLine.cs) makes it an installation: what is above
+    // that folder is not the installation's.
     private BuildLocation LocationOf(string executable)
     {
         if (IsUnderInstallationRoot(executable))
@@ -262,7 +270,9 @@ internal sealed class WindowsAutostartRegistration
             return BuildLocation.Elsewhere;
         }
 
-        for (DirectoryInfo? directory = new FileInfo(Path.GetFullPath(executable)).Directory;
+        string full = Path.GetFullPath(executable);
+        string? installedFolder = InstalledFolderHolding(full);
+        for (DirectoryInfo? directory = new FileInfo(full).Directory;
              directory is not null;
              directory = directory.Parent)
         {
@@ -276,10 +286,24 @@ internal sealed class WindowsAutostartRegistration
             {
                 return BuildLocation.Worktree;
             }
+
+            if (installedFolder is not null
+                && string.Equals(NormalizeDirectory(directory.FullName), installedFolder, StringComparison.OrdinalIgnoreCase))
+            {
+                return BuildLocation.Installed;
+            }
         }
 
         return BuildLocation.Elsewhere;
     }
+
+    // UNI2: the innermost folder an installation's entry names (InstallLocation) that holds the file.
+    private string? InstalledFolderHolding(string full) =>
+        _installedFolders()
+            .Where(static folder => !string.IsNullOrWhiteSpace(folder) && Path.IsPathFullyQualified(folder))
+            .Select(NormalizeDirectory)
+            .Where(folder => full.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            .MaxBy(static folder => folder.Length);
 
     // The executable a Run command starts: the quoted path BuildCommand writes,
     // or the command up to its first space when it carries no quotes.

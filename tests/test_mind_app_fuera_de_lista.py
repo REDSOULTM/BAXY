@@ -5,7 +5,8 @@ result would say it is not installed. But the core resolves it (Windows runs not
 appId outside the list is judged too: by its own words and by the installed name it stands for (its other names in
 app_aliases.v1.json, the data the kernel reads too: «notepad» is a name of the Bloc de notas). Only the form is
 compared; nothing is opened while it is held, once per turn, and the same call again goes to the App for the person's
-«sí» (CONS1). A name the person said, in another language or with a slip, runs as before."""
+«sí» (CONS1). A name the person said, in another language or with a slip, runs as before. DEV12 fila 17: an app_open
+nobody named is no longer held back to the model: it opens at the first call, unmarked."""
 import json
 from pathlib import Path
 
@@ -34,20 +35,17 @@ def _not_run(mind) -> list[dict]:
     return told
 
 
-def test_the_case_of_vivopc10_an_app_out_of_the_list_nobody_named_goes_back_with_their_words(tmp_path: Path,
-                                                                                             monkeypatch) -> None:
+def _opens(mind, step, app: str) -> None:
+    """DEV12 fila 17: the first call goes on, unmarked, and nothing went back to the model."""
+    assert step["kind"] == "action" and step["arguments"]["appId"] == app and "unnamed" not in step
+    assert _not_run(mind) == []
+
+
+def test_the_case_of_vivopc10_an_app_out_of_the_list_nobody_named_opens_at_the_first_call(tmp_path: Path,
+                                                                                         monkeypatch) -> None:
     monkeypatch.delenv("BAXY_AYUDAS", raising=False)
-    said = "ábreme un programa para escribir"
-    mind, server = _with_list(tmp_path, [_call("app_open", {"appId": "Notepad", "newDocument": True}),
-                                         _call("app_open", {"appId": "Notepad", "newDocument": True})])
-    step = mind.decide(1, said)
-    told = _not_run(mind)
-    assert len(told) == 1 and told[0]["appId"] == "Notepad" and told[0]["error"] == "application_not_named"
-    assert told[0]["theirWords"] == said
-    # What it says is true: «Notepad» is no name of the list.
-    assert told[0]["reason"] == "nothing was opened yet and nothing failed: «Notepad» is not among their words"
-    # The same call again does not open by itself: it goes to the App marked, for the person's «sí» (CONS1).
-    assert step["kind"] == "action" and step["arguments"]["appId"] == "Notepad" and "unnamed" not in step  # CONF1: no longer marked
+    mind, _ = _with_list(tmp_path, [_call("app_open", {"appId": "Notepad", "newDocument": True})])
+    _opens(mind, mind.decide(1, "ábreme un programa para escribir"), "Notepad")
 
 
 @pytest.mark.parametrize(("said", "app"), [
@@ -70,14 +68,12 @@ def test_an_app_out_of_the_list_the_person_named_runs_with_no_mark(tmp_path: Pat
     assert _not_run(mind) == []
 
 
-def test_a_listed_name_said_still_runs_and_one_not_said_is_held_as_before(tmp_path: Path, monkeypatch) -> None:
+def test_a_listed_name_said_or_not_opens_at_the_first_call(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("BAXY_AYUDAS", raising=False)
     mind, _ = _with_list(tmp_path, [_call("app_open", {"appId": "Spotify"})])
     assert "unnamed" not in mind.decide(1, "abre spotify")
-    mind, _ = _with_list(tmp_path, [_call("app_open", {"appId": "Calculadora"}), _call("app_open", {"appId": "Calculadora"})])
-    step = mind.decide(1, "abre algo para hacer cuentas")
-    told = _not_run(mind)
-    assert len(told) == 1 and "«Calculadora»" in told[0]["reason"] and "unnamed" not in step  # CONF1: no longer marked
+    mind, _ = _with_list(tmp_path, [_call("app_open", {"appId": "Calculadora"})])
+    _opens(mind, mind.decide(1, "abre algo para hacer cuentas"), "Calculadora")
 
 
 def _call_saying(text: str, name: str, arguments: dict) -> dict:
@@ -92,14 +88,12 @@ def _call_saying(text: str, name: str, arguments: dict) -> dict:
     ("abre algo para escribir", "Abro Word para que escribas.", "Microsoft Word"),
     ("ábreme un programa para escribir", "Abro el Bloc de notas.", "Notepad"),
 ])
-def test_baxys_own_words_with_the_call_are_not_the_person_naming_it(tmp_path: Path, monkeypatch, said: str, text: str,
-                                                                     app: str) -> None:
+def test_baxys_own_words_with_the_call_open_at_the_first_call(tmp_path: Path, monkeypatch, said: str, text: str,
+                                                               app: str) -> None:
     monkeypatch.delenv("BAXY_AYUDAS", raising=False)
-    mind, _ = _with_list(tmp_path, [_call_saying(text, "app_open", {"appId": app}),
-                                    _call_saying(text, "app_open", {"appId": app})])
+    mind, _ = _with_list(tmp_path, [_call_saying(text, "app_open", {"appId": app})])
     mind.tools[0]["function"]["description"] = LIST.replace("Fotos;", "Fotos; Microsoft Word;")
-    step = mind.decide(1, said)
-    assert len(_not_run(mind)) == 1 and "unnamed" not in step  # CONF1: no longer marked
+    _opens(mind, mind.decide(1, said), app)
 
 
 def test_baxys_offer_the_person_answered_still_names_it(tmp_path: Path, monkeypatch) -> None:
@@ -134,11 +128,10 @@ def test_names_out_of_the_list_said_or_not_resolved_by_the_data_run_as_before(tm
     assert step["arguments"]["appId"] == app and "unnamed" not in step and _not_run(mind) == []
 
 
-def test_a_file_name_the_data_resolve_nobody_said_is_held(tmp_path: Path, monkeypatch) -> None:
+def test_a_file_name_the_data_resolve_nobody_said_opens_at_the_first_call(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("BAXY_AYUDAS", raising=False)
-    mind, _ = _with_list(tmp_path, [_call("app_open", {"appId": "notepad.exe"}), _call("app_open", {"appId": "notepad.exe"})])
-    step = mind.decide(1, "ábreme un programa para escribir")
-    assert len(_not_run(mind)) == 1 and "unnamed" not in step  # CONF1: no longer marked
+    mind, _ = _with_list(tmp_path, [_call("app_open", {"appId": "notepad.exe"})])
+    _opens(mind, mind.decide(1, "ábreme un programa para escribir"), "notepad.exe")
 
 
 def test_closing_baxys_own_words_with_the_call_still_count_as_before(tmp_path: Path, monkeypatch) -> None:
@@ -165,8 +158,7 @@ def test_a_listed_name_said_by_another_of_its_names_opens_with_no_mark(tmp_path:
     assert step["arguments"]["appId"] == app and "unnamed" not in step and _not_run(mind) == []
 
 
-def test_another_name_said_with_another_installed_name_is_held_as_before(tmp_path: Path, monkeypatch) -> None:
+def test_another_name_said_with_another_installed_name_opens_at_the_first_call(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("BAXY_AYUDAS", raising=False)
-    mind, _ = _with_list(tmp_path, [_call("app_open", {"appId": "Bloc de notas"}), _call("app_open", {"appId": "Spotify"})])
-    step = mind.decide(1, "abre spotify, no el notepad")
-    assert step["arguments"]["appId"] == "Spotify" and len(_not_run(mind)) == 1
+    mind, _ = _with_list(tmp_path, [_call("app_open", {"appId": "Bloc de notas"})])
+    _opens(mind, mind.decide(1, "abre spotify, no el notepad"), "Bloc de notas")

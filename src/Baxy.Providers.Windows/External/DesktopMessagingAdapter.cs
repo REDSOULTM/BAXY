@@ -755,6 +755,9 @@ internal sealed class DesktopMessagingAdapter : IExternalOperationAdapter, IDisp
                     }
 
                     WriteOpened(writer, observation);
+                    // Feria 02-12-2026: the step of the lookup that stopped, for the receipt to tell where.
+                    if (observation.StoppedAt is { } step)
+                        writer.WriteString("stoppedAt", step);
                     writer.WriteEndObject();
                 }),
                 observation.ErrorCode ?? "recipient_identity_not_verified");
@@ -886,8 +889,11 @@ internal sealed class DesktopMessagingAdapter : IExternalOperationAdapter, IDisp
     }
 
     // A flow stopped at the person's own draft in the composer, before the message was typed: nothing written or sent.
+    // Feria 02-12-2026: it says the step that found the draft (stoppedAt), as every other stop before Enter does.
     private static ExternalCapabilityReceipt StoppedAtPersonDraft(string operation, DesktopMessageObservation observation) =>
-        new(operation, observation.EffectObserved, false, JsonObject(("version", 1), ("messageWritten", false), ("sent", false)),
+        new(operation, observation.EffectObserved, false, observation.StoppedBeforeEnter is { } step
+                ? JsonObject(("version", 1), ("messageWritten", false), ("sent", false), ("stoppedAt", step))
+                : JsonObject(("version", 1), ("messageWritten", false), ("sent", false)),
             WindowsDesktopMessagingAutomation.ComposerHasPersonDraft)
         { EffectMayHaveOccurred = observation.EffectMayHaveOccurred };
 
@@ -1017,6 +1023,10 @@ internal sealed record DesktopRecipientObservation(
 
     // Uso-128: names the window shows close to one no result holds.
     internal IReadOnlyList<string>? Alike { get; init; }
+
+    // Feria 02-12-2026: the step of the lookup that stopped (search_composer_check, switcher_composer_check, header_check,
+    // title_check, search_results, and Discord's switcher_focus_check and switcher_open); null when it is not known.
+    internal string? StoppedAt { get; init; }
 }
 
 // Read and Match (C4): the text read where the message was looked for, and «exact» or «tolerant» (TextMatch).
@@ -1060,6 +1070,14 @@ internal sealed record DesktopMessageObservation(
 // this PC, so a message request that finds the client closed opens it first.
 // Ready: the client's window is up (already, or after the open); Opened: the
 // product opened it in this turn; ErrorCode when it could not be made ready.
+// How a client's window is shown when a flow is about to place it (FlowPlacement).
+internal enum WindowShow
+{
+    Normal,
+    Minimized,
+    Maximized,
+}
+
 internal sealed record DesktopClientReadiness(bool Ready, bool Opened, string? ErrorCode)
 {
     internal static readonly DesktopClientReadiness AlreadyOpen = new(true, false, null);
@@ -1215,13 +1233,17 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
     // for a moment after the chat opens; a «before» taken while it moved made the select-all check see a change that
     // stayed (composer_has_person_draft with the composer empty). The band is read until two reads agree (a blinking
     // caret aside), for at most two seconds; the last read is the one used.
-    private static async ValueTask<byte[]> SettledComposerAsync(nint handle, string channel, CancellationToken cancellationToken)
+    private static async ValueTask<byte[]> SettledComposerAsync(
+        nint handle,
+        string channel,
+        CancellationToken cancellationToken,
+        ConversationLayout? layout = null)
     {
-        byte[] read = CaptureRegion(handle, CaptureArea.Composer, channel);
+        byte[] read = CaptureRegion(handle, CaptureArea.Composer, channel, layout: layout);
         for (int look = 0; look < 8; look++)
         {
             await Task.Delay(250, cancellationToken).ConfigureAwait(false);
-            byte[] next = CaptureRegion(handle, CaptureArea.Composer, channel);
+            byte[] next = CaptureRegion(handle, CaptureArea.Composer, channel, layout: layout);
             bool settled = !ContentChanged(read, next);
             read = next;
             if (settled)
@@ -1237,11 +1259,12 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
         nint handle,
         string channel,
         byte[] composer,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ConversationLayout? layout = null)
     {
         await SelectFocusedFieldAsync(probe, handle, cancellationToken).ConfigureAwait(false);
         await Task.Delay(150, cancellationToken).ConfigureAwait(false);
-        if (!ContentChanged(composer, CaptureRegion(handle, CaptureArea.Composer, channel)))
+        if (!ContentChanged(composer, CaptureRegion(handle, CaptureArea.Composer, channel, layout: layout)))
         {
             return false;
         }
@@ -1251,7 +1274,7 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
         for (int look = 0; look < 2; look++)
         {
             await Task.Delay(300, cancellationToken).ConfigureAwait(false);
-            if (!ContentChanged(composer, CaptureRegion(handle, CaptureArea.Composer, channel)))
+            if (!ContentChanged(composer, CaptureRegion(handle, CaptureArea.Composer, channel, layout: layout)))
             {
                 return false;
             }
@@ -1271,7 +1294,7 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
         bool composerChanged) =>
         composerChanged ? new LeasedInput.BurstStoppedException(DraftLeftAfterInterruption, stop) : stop;
 
-    private static bool ComposerChanged(nint handle, string channel, byte[]? composerBefore)
+    private static bool ComposerChanged(nint handle, string channel, byte[]? composerBefore, ConversationLayout? layout = null)
     {
         if (composerBefore is null)
         {
@@ -1283,7 +1306,7 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
         {
             // Uso real 2026-11-05 (G6, a name no chat has, on the real client): the focus coming back to the composer shows
             // its caret, and that was read as the name left there: «identity not verified» instead of «not found».
-            return ContentChanged(composerBefore, CaptureRegion(handle, CaptureArea.Composer, channel));
+            return ContentChanged(composerBefore, CaptureRegion(handle, CaptureArea.Composer, channel, layout: layout));
         }
         catch (Exception exception) when (exception is IOException or InvalidOperationException or ExternalException)
         {
@@ -1590,9 +1613,14 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
         // The header is read twice because the first frame after a resize or
         // focus change may still be transitional. (Escape must not be sent here:
         // in WhatsApp it closes the open conversation.)
+        // Feria 2026-12-02: WhatsApp's header is read from where its conversation starts (ConversationLayout).
+        bool whatsApp = string.Equals(channel, "whatsapp", StringComparison.Ordinal);
         for (int attempt = 0; attempt < 2; attempt++)
         {
-            if (await ShownRecipientAsync(handle, channel, recipient, cancellationToken, reread: false, target)
+            ConversationLayout? headerLayout = whatsApp
+                ? await ConversationLayoutAsync(probe, handle, channel, cancellationToken).ConfigureAwait(false)
+                : null;
+            if (await ShownRecipientAsync(handle, channel, recipient, cancellationToken, reread: false, target, headerLayout)
                     .ConfigureAwait(false)
                 is { } shownAlready)
             {
@@ -1614,8 +1642,12 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
             // Uso real 2026-11-05 (G6): the search was clicked at a fixed point, and this client's design has moved it
             // (UI Automation: its field at 97-114 logical px down, the filter chips from 126, the point at 124). The field
             // is found where it is and the name goes on only with that field holding the focus; otherwise nothing is typed.
-            if (ChatSearchField(await probe.EditableFieldsAsync(handle, cancellationToken).ConfigureAwait(false), WindowBox(handle))
-                is not { } search)
+            // Feria 2026-12-02: the same read gives where the conversation and the chat list are (ConversationLayout); every
+            // capture of this search uses that one layout, so the composer's pictures compare.
+            IReadOnlyList<ClientField> fields = await probe.EditableFieldsAsync(handle, cancellationToken).ConfigureAwait(false);
+            ScreenBox window = WindowBox(handle);
+            ConversationLayout layout = ConversationLayoutOf(channel, window, GetDpiForWindow(handle) / 96.0, fields);
+            if (ChatSearchField(fields, window) is not { } search)
             {
                 return new(false, true, handle, processId, SearchFocusNotVerified);
             }
@@ -1630,21 +1662,21 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
                 return new(false, true, handle, processId, SearchFocusNotVerified);
             }
 
-            byte[] composerBefore = CaptureRegion(handle, CaptureArea.Composer, channel);
+            byte[] composerBefore = CaptureRegion(handle, CaptureArea.Composer, channel, layout: layout);
             try
             {
                 // C5: the search's old query is cleared only when the selection did not land on text in the
                 // conversation's composer (the search not focused, the person's draft there).
-                if (await ComposerHoldsTextAsync(probe, handle, channel, composerBefore, cancellationToken).ConfigureAwait(false))
+                if (await ComposerHoldsTextAsync(probe, handle, channel, composerBefore, cancellationToken, layout).ConfigureAwait(false))
                 {
                     // Ronda final 12 (regla 3): the clicks and the selection already reached the client: an effect.
-                return new(false, true, handle, processId, ComposerHasPersonDraft);
+                return new(false, true, handle, processId, ComposerHasPersonDraft) { StoppedAt = "search_composer_check" };
                 }
 
                 SendKey(VirtualKeyBack);
                 SendText(recipient);
                 await Task.Delay(350, cancellationToken).ConfigureAwait(false);
-                if (ContentChanged(composerBefore, CaptureRegion(handle, CaptureArea.Composer, channel)))
+                if (ContentChanged(composerBefore, CaptureRegion(handle, CaptureArea.Composer, channel, layout: layout)))
                 {
                     // The composer held no text before (C5), so this clears only the name typed into it.
                     await SelectFocusedFieldAsync(probe, handle, cancellationToken).ConfigureAwait(false);
@@ -1655,7 +1687,7 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
                 // Auditoría final: the result is not taken blind with Enter. The chat list under the search box is
                 // read, and only the one row that is the recipient is clicked; none, or several, and the search is
                 // emptied again (the name went only into it) and the rows read come back as candidates.
-                ChatListRead rows = await ReadChatListAsync(handle, recipient, cancellationToken).ConfigureAwait(false);
+                ChatListRead rows = await ReadChatListAsync(handle, recipient, layout, cancellationToken).ConfigureAwait(false);
                 if (rows.Hits.Count != 1)
                 {
                     await SelectFocusedFieldAsync(probe, handle, cancellationToken).ConfigureAwait(false);
@@ -1669,7 +1701,7 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
             catch (LeasedInput.BurstStoppedException stop)
             {
                 // MSGSEND1845's cleanup did not run: if the name went into the open chat's composer, it is still there.
-                throw ComposerAfterStop(stop, ComposerChanged(handle, channel, composerBefore));
+                throw ComposerAfterStop(stop, ComposerChanged(handle, channel, composerBefore, layout));
             }
         }
         else
@@ -1695,7 +1727,8 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
             // toggle the switcher).
             if (!before.Answered || SearchStateUnknown(before.Focused))
             {
-                return UnverifiedChat(handle, processId, composerUntouched: true);
+                return UnverifiedChat(handle, processId, composerUntouched: true)
+                    with { StoppedAt = "switcher_focus_check" };
             }
 
             SwitcherLeftOpen[handle] = Environment.TickCount64;
@@ -1715,7 +1748,8 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
             {
                 // Ronda final 12 (regla 3): Ctrl+K reached the client: an effect, though nothing was typed (ronda final
                 // 26: no Escape onto a focus not read as the switcher's).
-                return UnverifiedChat(handle, processId, composerUntouched: true) with { EffectObserved = true };
+                return UnverifiedChat(handle, processId, composerUntouched: true)
+                    with { EffectObserved = true, StoppedAt = "switcher_open" };
             }
 
             // C5: the switcher opens with an empty input, so nothing is deleted before the name; a selection that
@@ -1729,7 +1763,7 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
                 .ConfigureAwait(false))
             {
                 // Ronda final 12 (regla 3): the clicks and the selection already reached the client: an effect.
-                return new(false, true, handle, processId, ComposerHasPersonDraft);
+                return new(false, true, handle, processId, ComposerHasPersonDraft) { StoppedAt = "switcher_composer_check" };
             }
 
             SendText(recipient);
@@ -1863,12 +1897,18 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
                     EffectObserved = true,
                     HeaderRead = WindowTitle(handle) is { Length: > 0 } title ? [title] : null,
                     OpenedRow = row,
+                    StoppedAt = "title_check",
                 }
-                : NotNamedInSearch(unverified, row);
+                : NotNamedInSearch(unverified, row) with { StoppedAt = "search_results" };
         }
 
         await Task.Delay(900, cancellationToken).ConfigureAwait(false);
-        (string? header, OcrText read) = await ReadWhatsAppHeaderAsync(handle, recipient, cancellationToken).ConfigureAwait(false);
+        (string? header, OcrText read) = await ReadWhatsAppHeaderAsync(
+            handle,
+            recipient,
+            cancellationToken,
+            layout: await ConversationLayoutAsync(probe, handle, channel, cancellationToken).ConfigureAwait(false))
+            .ConfigureAwait(false);
         return header is not null
             ? new(true, true, handle, processId, null, header)
             : NotNamedInHeader(handle, processId, read, openedRow);
@@ -1888,6 +1928,7 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
                 .Select(group => group.Key)
                 .Take(4)],
             OpenedRow = openedRow,
+            StoppedAt = "header_check",
         };
 
     public async ValueTask<DesktopMessageObservation> SendAsync(
@@ -1918,13 +1959,17 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
         string text,
         CancellationToken cancellationToken)
     {
-        bool targetVerified = await StillShownAsync(recipient, cancellationToken).ConfigureAwait(false);
+        // Feria 2026-12-02: where the conversation and its composer are, read once; every capture compared with another
+        // below uses this one layout.
+        ConversationLayout layout = await ConversationLayoutAsync(
+            probe, recipient.WindowHandle, recipient.Channel, cancellationToken).ConfigureAwait(false);
+        bool targetVerified = await StillShownAsync(recipient, cancellationToken, layout).ConfigureAwait(false);
         if (!targetVerified)
         {
             return new(false, false, string.Empty, "recipient_identity_changed") { StoppedBeforeEnter = "chat_check" };
         }
 
-        if (!FocusComposer(recipient.WindowHandle, recipient.Channel))
+        if (!FocusComposer(recipient.WindowHandle, layout))
         {
             // Ronda final 18 (regla 3): part of the click may have reached the window before the focus failed.
             return new(false, false, string.Empty, "message_composer_not_focused")
@@ -1936,18 +1981,18 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
 
         await Task.Delay(200, cancellationToken).ConfigureAwait(false);
         // C5: the composer is read before anything is typed; the person's draft there is never cleared.
-        byte[] before = await SettledComposerAsync(recipient.WindowHandle, recipient.Channel, cancellationToken).ConfigureAwait(false);
-        if (await ComposerHoldsTextAsync(probe, recipient.WindowHandle, recipient.Channel, before, cancellationToken)
+        byte[] before = await SettledComposerAsync(recipient.WindowHandle, recipient.Channel, cancellationToken, layout).ConfigureAwait(false);
+        if (await ComposerHoldsTextAsync(probe, recipient.WindowHandle, recipient.Channel, before, cancellationToken, layout)
                 .ConfigureAwait(false))
         {
             // Ronda final 18 (regla 3): the composer was already clicked into (FocusComposer): an effect, though
             // nothing was typed over the person's draft.
-            return new(false, false, string.Empty, ComposerHasPersonDraft) { EffectMayHaveOccurred = true };
+            return new(false, false, string.Empty, ComposerHasPersonDraft) { EffectMayHaveOccurred = true, StoppedBeforeEnter = "composer_check" };
         }
 
         // F1 (2026-11-03): the typed text is read from its own band (ComposerBandLeft), compared with that band now.
-        byte[] textBefore = CaptureRegion(recipient.WindowHandle, CaptureArea.ComposerText, recipient.Channel);
-        int inChatBefore = await MessagesInChatAsync(probe, recipient, text, cancellationToken).ConfigureAwait(false);
+        byte[] textBefore = CaptureRegion(recipient.WindowHandle, CaptureArea.ComposerText, recipient.Channel, layout: layout);
+        int inChatBefore = await MessagesInChatAsync(probe, recipient, text, layout, cancellationToken).ConfigureAwait(false);
         byte[] beforeSend;
         byte[] beforePane;
         try
@@ -1955,7 +2000,7 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
             SendText(text);
 
             MessageVisualObservation draftObservation = await ObserveTypedDraftAsync(
-                recipient, text, textBefore, cancellationToken).ConfigureAwait(false);
+                recipient, text, textBefore, layout, cancellationToken).ConfigureAwait(false);
             if (!draftObservation.Verified)
             {
                 // The composer was empty before (C5): only the text typed here is cleared.
@@ -1967,12 +2012,12 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
             // The delivery is read from the band of last messages just above the
             // composer, where the new outgoing bubble appears; the whole pane never
             // reads it (MSGSEND1845: «hola» sent and visible, pane OCR without it).
-            beforeSend = CaptureRegion(recipient.WindowHandle, CaptureArea.LastMessages, recipient.Channel);
+            beforeSend = CaptureRegion(recipient.WindowHandle, CaptureArea.LastMessages, recipient.Channel, layout: layout);
             // The same rows over the whole pane, the widest read below: an old bubble with these words anywhere there
             // before Enter is not the delivery.
-            beforePane = CaptureRegion(recipient.WindowHandle, CaptureArea.LastMessages, recipient.Channel, 0);
+            beforePane = CaptureRegion(recipient.WindowHandle, CaptureArea.LastMessages, recipient.Channel, 0, layout);
             if (!await PressEnterInVerifiedChatAsync(
-                    token => StillShownAsync(recipient, token),
+                    token => StillShownAsync(recipient, token, layout),
                     () => SendKey(VirtualKeyReturn),
                     cancellationToken).ConfigureAwait(false))
             {
@@ -1987,7 +2032,7 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
         {
             // Stopped between the first character and Enter: the message, whole or in part, may sit in the composer.
             throw ComposerAfterStop(
-                stop, ComposerChanged(recipient.WindowHandle, recipient.Channel, before));
+                stop, ComposerChanged(recipient.WindowHandle, recipient.Channel, before, layout));
         }
         catch (Exception failure) when (failure is IOException or InvalidOperationException or ExternalException
             or OperationCanceledException)
@@ -1995,13 +2040,13 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
             // FT/proveedores goal (review of receipts): a capture, a read or a key that failed mid-way (a black capture
             // with the PC locked, the window gone, the OCR not starting, a cancel) left the text in the composer
             // unsaid, and the person's next Enter would send it; when the composer changed, that is what is said.
-            if (ComposerChanged(recipient.WindowHandle, recipient.Channel, before))
+            if (ComposerChanged(recipient.WindowHandle, recipient.Channel, before, layout))
                 throw new LeasedInput.BurstStoppedException(DraftLeftAfterInterruption, failure);
             throw;
         }
 
         return await SentReadBackAsync(
-            token => ReadBackAfterEnterAsync(probe, recipient, text, inChatBefore, beforeSend, beforePane, token),
+            token => ReadBackAfterEnterAsync(probe, recipient, text, inChatBefore, beforeSend, beforePane, layout, token),
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -2058,14 +2103,12 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
         ContentWindowProbe probe,
         ResolvedRecipient recipient,
         string text,
-        CancellationToken cancellationToken)
-    {
-        double scale = GetDpiForWindow(recipient.WindowHandle) / 96.0;
-        return InConversationPane(
+        ConversationLayout layout,
+        CancellationToken cancellationToken) =>
+        InConversationPane(
             await probe.ShownNameBoxesAsync(recipient.WindowHandle, text.Trim(), cancellationToken).ConfigureAwait(false),
             WindowBox(recipient.WindowHandle),
-            (int)(ConversationPaneOffsetAt96Dpi(recipient.Channel) * scale));
-    }
+            layout.PaneLeft);
 
     internal static int InConversationPane(IReadOnlyList<ScreenBox> places, ScreenBox window, int paneOffset) =>
         places.Count(place => place.Left >= window.Left + paneOffset);
@@ -2077,17 +2120,18 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
         int inChatBefore,
         byte[] beforeSend,
         byte[] beforePane,
+        ConversationLayout layout,
         CancellationToken cancellationToken)
     {
         await Task.Delay(900, cancellationToken).ConfigureAwait(false);
-        byte[] after = CaptureRegion(recipient.WindowHandle, CaptureArea.LastMessages, recipient.Channel);
+        byte[] after = CaptureRegion(recipient.WindowHandle, CaptureArea.LastMessages, recipient.Channel, layout: layout);
         if (await PollUntilAsync(
-                async token => await MessagesInChatAsync(probe, recipient, text, token).ConfigureAwait(false) > inChatBefore,
+                async token => await MessagesInChatAsync(probe, recipient, text, layout, token).ConfigureAwait(false) > inChatBefore,
                 MessageInChatBudget,
                 InteractionPoll,
                 cancellationToken).ConfigureAwait(false))
         {
-            bool inRecipientsChat = await StillShownAsync(recipient, cancellationToken).ConfigureAwait(false);
+            bool inRecipientsChat = await StillShownAsync(recipient, cancellationToken, layout).ConfigureAwait(false);
             return new(
                 inRecipientsChat,
                 true,
@@ -2120,7 +2164,7 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
             foreach (int bandWidth in new[] { OutgoingBubbleBandWidthAt96Dpi * 2, 0 })
             {
                 byte[] wider = CaptureRegion(
-                    recipient.WindowHandle, CaptureArea.LastMessages, recipient.Channel, bandWidth);
+                    recipient.WindowHandle, CaptureArea.LastMessages, recipient.Channel, bandWidth, layout);
                 OcrText widerText = await ReadTextAsync(wider, cancellationToken).ConfigureAwait(false);
                 match = TextMatch(widerText, text);
                 if (match is not null)
@@ -2132,7 +2176,7 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
             }
         }
 
-        bool stillTarget = await StillShownAsync(recipient, cancellationToken).ConfigureAwait(false);
+        bool stillTarget = await StillShownAsync(recipient, cancellationToken, layout).ConfigureAwait(false);
         // Ronda final: a band that already showed the text before Enter (an old bubble with the same words) proves
         // nothing by showing it after: only text that was not there is the delivery.
         bool shownBefore = match is not null
@@ -2177,13 +2221,16 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
         string text,
         CancellationToken cancellationToken)
     {
-        bool targetVerified = await StillShownAsync(recipient, cancellationToken).ConfigureAwait(false);
+        // Feria 2026-12-02: one layout for every capture of this draft (see SendInBurstAsync).
+        ConversationLayout layout = await ConversationLayoutAsync(
+            probe, recipient.WindowHandle, recipient.Channel, cancellationToken).ConfigureAwait(false);
+        bool targetVerified = await StillShownAsync(recipient, cancellationToken, layout).ConfigureAwait(false);
         if (!targetVerified)
         {
             return new(false, false, string.Empty, "recipient_identity_changed");
         }
 
-        if (!FocusComposer(recipient.WindowHandle, recipient.Channel))
+        if (!FocusComposer(recipient.WindowHandle, layout))
         {
             // Ronda final 18 (regla 3): part of the click may have reached the window before the focus failed.
             return new(false, false, string.Empty, "message_composer_not_focused") { EffectMayHaveOccurred = true };
@@ -2191,24 +2238,24 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
 
         await Task.Delay(200, cancellationToken).ConfigureAwait(false);
         // C5: the composer is read before anything is typed; the person's draft there is never cleared.
-        byte[] before = await SettledComposerAsync(recipient.WindowHandle, recipient.Channel, cancellationToken).ConfigureAwait(false);
-        if (await ComposerHoldsTextAsync(probe, recipient.WindowHandle, recipient.Channel, before, cancellationToken)
+        byte[] before = await SettledComposerAsync(recipient.WindowHandle, recipient.Channel, cancellationToken, layout).ConfigureAwait(false);
+        if (await ComposerHoldsTextAsync(probe, recipient.WindowHandle, recipient.Channel, before, cancellationToken, layout)
                 .ConfigureAwait(false))
         {
             // Ronda final 18 (regla 3): the composer was already clicked into (FocusComposer): an effect, though
             // nothing was typed over the person's draft.
-            return new(false, false, string.Empty, ComposerHasPersonDraft) { EffectMayHaveOccurred = true };
+            return new(false, false, string.Empty, ComposerHasPersonDraft) { EffectMayHaveOccurred = true, StoppedBeforeEnter = "draft_composer_check" };
         }
 
         // F1 (2026-11-03): the typed text is read from its own band (ComposerBandLeft), compared with that band now.
-        byte[] textBefore = CaptureRegion(recipient.WindowHandle, CaptureArea.ComposerText, recipient.Channel);
+        byte[] textBefore = CaptureRegion(recipient.WindowHandle, CaptureArea.ComposerText, recipient.Channel, layout: layout);
         MessageVisualObservation draftObservation;
         try
         {
             SendText(text);
 
             draftObservation = await ObserveTypedDraftAsync(
-                recipient, text, textBefore, cancellationToken).ConfigureAwait(false);
+                recipient, text, textBefore, layout, cancellationToken).ConfigureAwait(false);
             if (!draftObservation.Verified)
             {
                 // The composer was empty before (C5): only the text typed here is cleared.
@@ -2221,7 +2268,7 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
         {
             // A draft stopped while being typed, or while its unverified text was being cleared: part of it may remain.
             throw ComposerAfterStop(
-                stop, ComposerChanged(recipient.WindowHandle, recipient.Channel, before));
+                stop, ComposerChanged(recipient.WindowHandle, recipient.Channel, before, layout));
         }
         catch (Exception failure) when (failure is IOException or InvalidOperationException or ExternalException
             or OperationCanceledException)
@@ -2229,7 +2276,7 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
             // FT/proveedores goal (review of receipts): a capture, a read or a key that failed mid-way (a black capture
             // with the PC locked, the window gone, the OCR not starting, a cancel) left the text in the composer
             // unsaid, and the person's next Enter would send it; when the composer changed, that is what is said.
-            if (ComposerChanged(recipient.WindowHandle, recipient.Channel, before))
+            if (ComposerChanged(recipient.WindowHandle, recipient.Channel, before, layout))
                 throw new LeasedInput.BurstStoppedException(DraftLeftAfterInterruption, failure);
             throw;
         }
@@ -2254,6 +2301,7 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
         ResolvedRecipient recipient,
         string text,
         byte[] before,
+        ConversationLayout layout,
         CancellationToken cancellationToken)
     {
         Stopwatch clock = Stopwatch.StartNew();
@@ -2261,7 +2309,7 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
         byte[]? read = null;
         while (true)
         {
-            byte[] bitmap = CaptureRegion(recipient.WindowHandle, CaptureArea.ComposerText, recipient.Channel);
+            byte[] bitmap = CaptureRegion(recipient.WindowHandle, CaptureArea.ComposerText, recipient.Channel, layout: layout);
             // Past the horizon the frame is read once more whether or not it held still: a read that outlasted the
             // horizon must not leave the text that landed meanwhile unseen.
             bool expired = clock.ElapsedMilliseconds >= TypedDraftHorizonMs;
@@ -2334,7 +2382,8 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
         string recipient,
         CancellationToken cancellationToken,
         bool reread = true,
-        ChatTarget? target = null)
+        ChatTarget? target = null,
+        ConversationLayout? layout = null)
     {
         if (string.Equals(channel, "discord", StringComparison.Ordinal))
         {
@@ -2342,15 +2391,18 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
             return (target ?? new ChatTarget(recipient)).TitleNames(title) ? title : null;
         }
 
-        return (await ReadWhatsAppHeaderAsync(handle, recipient, cancellationToken, reread).ConfigureAwait(false)).Named;
+        return (await ReadWhatsAppHeaderAsync(handle, recipient, cancellationToken, reread, layout).ConfigureAwait(false)).Named;
     }
 
     // Whether the chat a recipient was resolved to is still the one open: what ShownRecipientAsync reads, or the very title
     // it was resolved with (a person under two names, whose title never holds the name asked for: see the switcher's row).
-    private static async ValueTask<bool> StillShownAsync(ResolvedRecipient recipient, CancellationToken cancellationToken) =>
+    private static async ValueTask<bool> StillShownAsync(
+        ResolvedRecipient recipient,
+        CancellationToken cancellationToken,
+        ConversationLayout? layout = null) =>
         (string.Equals(recipient.Channel, "discord", StringComparison.Ordinal)
             && string.Equals(WindowTitle(recipient.WindowHandle), recipient.Shown, StringComparison.Ordinal))
-        || await ShownRecipientAsync(recipient.WindowHandle, recipient.Channel, recipient.Name, cancellationToken)
+        || await ShownRecipientAsync(recipient.WindowHandle, recipient.Channel, recipient.Name, cancellationToken, layout: layout)
             .ConfigureAwait(false) is not null;
 
     // Uso real 2026-11-05 (G6, a name no chat has, on the real client): with a query typed, the first Escape only took the
@@ -2377,9 +2429,10 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
         nint handle,
         string recipient,
         CancellationToken cancellationToken,
-        bool reread = true)
+        bool reread = true,
+        ConversationLayout? layout = null)
     {
-        byte[] header = CaptureRegion(handle, CaptureArea.Header, "whatsapp");
+        byte[] header = CaptureRegion(handle, CaptureArea.Header, "whatsapp", layout: layout);
         return await HeaderNameAsync(header, recipient, cancellationToken, reread).ConfigureAwait(false);
     }
 
@@ -2575,6 +2628,7 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
     private static async ValueTask<ChatListRead> ReadChatListAsync(
         nint handle,
         string recipient,
+        ConversationLayout layout,
         CancellationToken cancellationToken)
     {
         ChatListRead read = new(null, []);
@@ -2582,7 +2636,7 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
             async token =>
             {
                 double scale = GetDpiForWindow(handle) / 96.0;
-                byte[] capture = CaptureRegion(handle, CaptureArea.ChatList, "whatsapp");
+                byte[] capture = CaptureRegion(handle, CaptureArea.ChatList, "whatsapp", layout: layout);
                 IReadOnlyList<WindowsVisibleOcrLocator.LayoutLine>? lines =
                     await WindowsVisibleOcrLocator.ReadLayoutAsync(capture, 80, token, placed: true).ConfigureAwait(false);
                 IReadOnlyList<(double X, double Y)> points = lines is null ? [] : RowsNamingRecipient(lines, recipient);
@@ -3408,8 +3462,8 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
     // once the owner moved the window), which makes the layout deterministic:
     // the chat list ends at about 395 px and the header title starts at about
     // 465 px, so the crop starts between them and excludes the search box and
-    // the list item that both show the searched name. The person's size comes
-    // back when the flow ends (C7, InNormalizedWindowAsync).
+    // the list item that both show the searched name. The person's size and
+    // place come back when the flow ends (C7, InNormalizedWindowAsync).
     private const int WhatsAppWindowLogicalWidth = 1280;
     private const int WhatsAppWindowLogicalHeight = 800;
     // 400 rather than the 430 midpoint: right after a send the list narrowed by
@@ -3445,16 +3499,21 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
     // and no draft verified. The typed text (typedText) is read from the conversation pane's edge; a read for text
     // only needs the message's words to be there, and the list's foot beside them adds words, never takes any. The
     // band that looks for a change of picture (a person's draft, a selection) keeps the third, past that foot.
+    // Uso real 2026-12-01 (el PC, WhatsApp at 125 %): WhatsApp's list there ended at about 336 logical px and its typed
+    // text started at about 440, short of the 470 its picture band starts at: the start of every message was cut off
+    // the read in the same way, and its typed text is read from the pane's edge too.
     internal static int ComposerBandLeft(string channel, bool typedText, int windowWidth, double scale)
     {
         int last = Math.Max(0, windowWidth - 1);
-        if (string.Equals(channel, "whatsapp", StringComparison.Ordinal))
+        int pane = Math.Min(last, (int)(ConversationPaneOffsetAt96Dpi(channel) * scale));
+        if (typedText)
         {
-            return Math.Min(last, (int)(WhatsAppComposerBandLeftAt96Dpi * scale));
+            return pane;
         }
 
-        int pane = Math.Min(last, (int)(ConversationPaneOffsetAt96Dpi(channel) * scale));
-        return typedText ? pane : Math.Min(last, Math.Max(pane, DiscordComposerBandLeft(windowWidth)));
+        return string.Equals(channel, "whatsapp", StringComparison.Ordinal)
+            ? Math.Min(last, (int)(WhatsAppComposerBandLeftAt96Dpi * scale))
+            : Math.Min(last, Math.Max(pane, DiscordComposerBandLeft(windowWidth)));
     }
 
     // Outgoing bubbles are right-aligned, so the delivery is read from the right
@@ -3476,15 +3535,100 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
     // input, past the attach and emoji buttons in both apps.
     private const int ComposerInputOffsetAt96Dpi = 200;
 
-    // C7: a flow that needs the normalized layout runs inside it, and the person's window gets its own size back
-    // afterwards, however the flow ends (its position, z-order and maximized state are never changed).
+    /// <summary>
+    /// Where the open conversation lies in a client's window, in physical pixels from the window's top-left: the pane's
+    /// left and right edges, where the composer bands start (<see cref="ComposerLeft"/>) and the point clicked into the
+    /// composer. Feria 2026-12-02 (a laptop at 125 %): the fixed offsets missed the pane as the window's width changed
+    /// (WhatsApp's list ended at about 440 logical px in a wide window and at about 326 at half the screen, one column
+    /// below about 700; Discord's resizable list at about 375, not 320), so the edges come from the fields UI Automation
+    /// reads and the column each one sits in (<see cref="ConversationLayoutOf"/>). Two captures compared with each other
+    /// are taken with the same value.
+    /// </summary>
+    internal readonly record struct ConversationLayout(
+        int PaneLeft,
+        int PaneRight,
+        int ComposerPictureLeft,
+        int ComposerTextLeft,
+        int ClickX,
+        int ClickY)
+    {
+        // The band that looks for a change of picture (typedText false) or the one the typed text is read from.
+        internal int ComposerLeft(bool typedText) => typedText ? ComposerTextLeft : ComposerPictureLeft;
+    }
+
+    /// <summary>
+    /// The conversation's layout from the editable fields the window shows (screen pixels, <paramref name="window"/> its
+    /// rectangle). With the composer's field: the pane is the composer's column (without one, it starts no further right
+    /// than the composer), the bands start at the composer's left edge and the click goes to its centre. Without it, in
+    /// WhatsApp, a chat search whose column was read puts the pane where that column (the chat list) ends. Without any
+    /// field read, every value is the fixed one (the offsets above).
+    /// </summary>
+    internal static ConversationLayout ConversationLayoutOf(
+        string channel,
+        ScreenBox window,
+        double scale,
+        IReadOnlyList<ClientField> fields)
+    {
+        int width = Math.Max(0, window.Width);
+        int last = Math.Max(0, width - 1);
+        int Inside(int x) => Math.Clamp(x, 0, last);
+        int fixedPane = Math.Min(last, (int)(ConversationPaneOffsetAt96Dpi(channel) * scale));
+        var fixedLayout = new ConversationLayout(
+            fixedPane,
+            width,
+            ComposerBandLeft(channel, typedText: false, width, scale),
+            ComposerBandLeft(channel, typedText: true, width, scale),
+            (int)((ConversationPaneOffsetAt96Dpi(channel) + ComposerInputOffsetAt96Dpi) * scale),
+            window.Height - (int)(ComposerBottomOffsetAt96Dpi * scale));
+        if (ComposerField(fields, window) is { } composer)
+        {
+            int composerLeft = Inside(composer.Box.Left - window.Left);
+            // A column that does not hold the composer across is some other box (clipped, displaced): not the conversation's.
+            ScreenBox? holds = composer.Column is { } read && read.Left <= composer.Box.Left
+                && read.Left + read.Width >= composer.Box.Left + composer.Box.Width ? read : null;
+            int paneLeft = holds is { } column ? Inside(column.Left - window.Left) : Math.Min(fixedPane, composerLeft);
+            int paneRight = holds is { } pane
+                ? Math.Clamp(pane.Left + pane.Width - window.Left, Math.Min(paneLeft + 1, width), width)
+                : width;
+            return new ConversationLayout(
+                paneLeft,
+                paneRight,
+                composerLeft,
+                composerLeft,
+                composer.Box.CentreX - window.Left,
+                composer.Box.CentreY - window.Top);
+        }
+
+        return string.Equals(channel, "whatsapp", StringComparison.Ordinal)
+            && ChatSearchField(fields, window) is { Column: { } list } search
+            && search.Box.CentreY < window.Top + window.Height / 2
+                ? fixedLayout with { PaneLeft = Inside(list.Left + list.Width - window.Left) }
+                : fixedLayout;
+    }
+
+    // The layout of the window as its fields are now (one read of the probe).
+    private static async ValueTask<ConversationLayout> ConversationLayoutAsync(
+        ContentWindowProbe probe,
+        nint handle,
+        string channel,
+        CancellationToken cancellationToken) =>
+        ConversationLayoutOf(
+            channel,
+            WindowBox(handle),
+            GetDpiForWindow(handle) / 96.0,
+            await probe.EditableFieldsAsync(handle, cancellationToken).ConfigureAwait(false));
+
+    // C7: a flow that needs the normalized layout runs inside it, and the person's window gets its own size and place
+    // back afterwards, however the flow ends (its z-order is never changed). Feria 2026-12-02: the place changes only when
+    // the normalized size would leave the monitor's work area (NormalizedPlacement); a client that is not normalized
+    // is moved only when its window leaves that area (FlowPlacement).
     private static async ValueTask<T> InNormalizedWindowAsync<T>(
         string channel,
         nint handle,
         Func<CancellationToken, ValueTask<T>> flow,
         CancellationToken cancellationToken)
     {
-        WindowSize? person = NormalizeWindow(channel, handle);
+        ScreenBox? person = NormalizeWindow(channel, handle);
         try
         {
             if (person is not null)
@@ -3503,30 +3647,90 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
         }
     }
 
-    private readonly record struct WindowSize(int Width, int Height);
-
-    // The window's size before it was normalized (physical pixels), or null when it already had the normalized size
-    // or is not WhatsApp's.
-    private static WindowSize? NormalizeWindow(string channel, nint handle)
+    /// <summary>
+    /// Where the normalized window goes (physical pixels): the normalized size, cut to the monitor's work area, at the
+    /// window's own place unless its right or bottom edge would leave that area; then it moves left or up just enough,
+    /// never past the area's left or top edge. Feria 2026-12-02: 1280×800 logical px at 150 % on a 1920×1080 screen (or
+    /// at 100 % on 1366×768) put the composer under the screen's edge, and every read below it was noise.
+    /// </summary>
+    internal static ScreenBox NormalizedPlacement(ScreenBox window, ScreenBox workArea, double scale)
     {
-        if (!string.Equals(channel, "whatsapp", StringComparison.Ordinal))
+        int width = Math.Min((int)(WhatsAppWindowLogicalWidth * scale), workArea.Width);
+        int height = Math.Min((int)(WhatsAppWindowLogicalHeight * scale), workArea.Height);
+        int areaRight = workArea.Left + workArea.Width;
+        int areaBottom = workArea.Top + workArea.Height;
+        // GetWindowRect counts the invisible resize border (about 7 logical px a side): past the area by no more than
+        // that, the window is inside it and keeps its place.
+        int border = (int)(8 * scale);
+        int left = window.Left + width > areaRight + border ? Math.Max(workArea.Left, areaRight - width) : window.Left;
+        int top = window.Top + height > areaBottom + border ? Math.Max(workArea.Top, areaBottom - height) : window.Top;
+        return new ScreenBox(left, top, width, height);
+    }
+
+    /// <summary>
+    /// Where a client's window goes while a flow reads and clicks in it (physical pixels): WhatsApp's is normalized
+    /// (NormalizedPlacement); any other keeps its own size and place while it lies inside the monitor's work area.
+    /// Feria 2026-12-02 (vivo, notebook): a Discord window whose lower part was under the screen's edge had its composer
+    /// there; the click meant for it fell on the taskbar and every read of the composer came back black. Across and down
+    /// apart, a window past the area moves inside it, cut to the area only when it is larger. A minimized window
+    /// (parked by Windows at -32000, drawing nothing) is never placed, and a maximized one that is not normalized
+    /// already fills the area whatever its rectangle says (a client blind to the monitor's scale reads its border wrong).
+    /// </summary>
+    internal static ScreenBox FlowPlacement(string channel, ScreenBox window, ScreenBox workArea, double scale, WindowShow show)
+    {
+        if (show == WindowShow.Minimized)
         {
-            return null;
+            return window;
         }
 
+        if (string.Equals(channel, "whatsapp", StringComparison.Ordinal))
+        {
+            return NormalizedPlacement(window, workArea, scale);
+        }
+
+        if (show == WindowShow.Maximized)
+        {
+            return window;
+        }
+
+        // The invisible resize border GetWindowRect counts (NormalizedPlacement): a maximized window is inside.
+        int border = (int)(8 * scale);
+        (int left, int width) = Inside(window.Left, window.Width, workArea.Left, workArea.Width, border);
+        (int top, int height) = Inside(window.Top, window.Height, workArea.Top, workArea.Height, border);
+        return new ScreenBox(left, top, width, height);
+
+        static (int Start, int Length) Inside(int start, int length, int areaStart, int areaLength, int border)
+        {
+            if (start >= areaStart - border && start + length <= areaStart + areaLength + border)
+            {
+                return (start, length);
+            }
+
+            int cut = Math.Min(length, areaLength);
+            return (Math.Clamp(start, areaStart, areaStart + areaLength - cut), cut);
+        }
+    }
+
+    // The window's place and size before the flow moved it (physical pixels), or null when it already was where the
+    // flow needs it (FlowPlacement).
+    private static ScreenBox? NormalizeWindow(string channel, nint handle)
+    {
         nint previousDpi = SetThreadDpiAwarenessContext((nint)(-4));
         try
         {
             double scale = GetDpiForWindow(handle) / 96.0;
-            var normalized = new WindowSize(
-                (int)(WhatsAppWindowLogicalWidth * scale),
-                (int)(WhatsAppWindowLogicalHeight * scale));
             if (!GetWindowRect(handle, out Rect rectangle))
             {
                 return null;
             }
 
-            var person = new WindowSize(rectangle.Right - rectangle.Left, rectangle.Bottom - rectangle.Top);
+            var person = new ScreenBox(
+                rectangle.Left, rectangle.Top, rectangle.Right - rectangle.Left, rectangle.Bottom - rectangle.Top);
+            ScreenBox workArea = WorkArea(handle) ?? NoWorkArea(person);
+            WindowShow show = IsIconic(handle) ? WindowShow.Minimized
+                : IsZoomed(handle) ? WindowShow.Maximized
+                : WindowShow.Normal;
+            ScreenBox normalized = FlowPlacement(channel, person, workArea, scale, show);
             if (person == normalized)
             {
                 return null;
@@ -3541,13 +3745,27 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
         }
     }
 
-    private static void ResizeWindow(nint handle, WindowSize size)
+    // Without the monitor's work area the window keeps its place, as before it was read.
+    internal static ScreenBox NoWorkArea(ScreenBox window) =>
+        new(window.Left, window.Top, int.MaxValue / 4, int.MaxValue / 4);
+
+    // The work area (the screen without the taskbar) of the monitor the window is on, physical pixels.
+    private static ScreenBox? WorkArea(nint handle)
+    {
+        nint monitor = MonitorFromWindow(handle, 0x00000002);
+        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        return monitor != 0 && GetMonitorInfo(monitor, ref info)
+            ? new ScreenBox(info.Work.Left, info.Work.Top, info.Work.Right - info.Work.Left, info.Work.Bottom - info.Work.Top)
+            : null;
+    }
+
+    private static void ResizeWindow(nint handle, ScreenBox size)
     {
         nint previousDpi = SetThreadDpiAwarenessContext((nint)(-4));
         try
         {
-            // SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE: only the size changes.
-            _ = SetWindowPos(handle, 0, 0, 0, size.Width, size.Height, 0x0002 | 0x0004 | 0x0010);
+            // SWP_NOZORDER | SWP_NOACTIVATE: place and size change, never the z-order or the focus.
+            _ = SetWindowPos(handle, 0, size.Left, size.Top, size.Width, size.Height, 0x0004 | 0x0010);
         }
         finally
         {
@@ -3567,7 +3785,7 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
     // bubbles' bulk (a one-line bubble is about 40 px, two lines about 60 px).
     private const int LastMessagesBandHeightAt96Dpi = 80;
 
-    private enum CaptureArea
+    internal enum CaptureArea
     {
         Header,
         Body,
@@ -3578,11 +3796,87 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
         ChatList,
     }
 
+    /// <summary>
+    /// The rectangle of a window an area is read from (physical pixels from the window's top-left), the conversation's
+    /// edges taken from <paramref name="layout"/>. Across, nothing of the conversation is read past the pane's right edge;
+    /// down, the bands keep their fixed heights, anchored to the window's top or bottom (they measure the text's size).
+    /// </summary>
+    internal static ScreenBox CaptureBox(
+        CaptureArea area,
+        string channel,
+        int windowWidth,
+        int windowHeight,
+        double scale,
+        ConversationLayout layout,
+        int outgoingBandWidthAt96Dpi = OutgoingBubbleBandWidthAt96Dpi)
+    {
+        int last = Math.Max(0, windowWidth - 1);
+        // Discord: the server column (72 px) and the DM list (240 px) sit left of
+        // the conversation at 100 % zoom; a 42 % crop of a wide window started
+        // past the composer's text and the newest message's start.
+        int paneLeft = Math.Clamp(layout.PaneLeft, 0, last);
+        int paneRight = Math.Clamp(layout.PaneRight, Math.Min(paneLeft + 1, Math.Max(0, windowWidth)), Math.Max(0, windowWidth));
+        int sourceX = paneLeft;
+        if (area is CaptureArea.Composer or CaptureArea.ComposerText)
+        {
+            sourceX = Math.Clamp(layout.ComposerLeft(area == CaptureArea.ComposerText), 0, last);
+        }
+        // WhatsApp's chat list is what lies left of the conversation pane.
+        int listWidth = paneLeft;
+        if (area == CaptureArea.ChatList)
+        {
+            sourceX = 0;
+        }
+        // Only WhatsApp right-aligns the outgoing bubble: narrowing the band to
+        // the right end is what makes it readable there. Discord's messages run
+        // from the left of the conversation pane, so the band keeps its width
+        // (DISCORD1869: «hola» was really sent and the narrow band read nothing).
+        // Feria 2026-12-02: the right end is the pane's, not the window's (a panel may lie beside it).
+        if (area == CaptureArea.LastMessages && outgoingBandWidthAt96Dpi > 0
+            && string.Equals(channel, "whatsapp", StringComparison.Ordinal))
+        {
+            sourceX = Math.Max(sourceX, paneRight - (int)(outgoingBandWidthAt96Dpi * scale));
+        }
+
+        int composerBand = Math.Min(windowHeight, (int)(ComposerBandHeightAt96Dpi * scale));
+        int lastMessagesBand = Math.Min(
+            windowHeight - composerBand,
+            (int)(LastMessagesBandHeightAt96Dpi * scale));
+        int sourceY = area switch
+        {
+            CaptureArea.Header => Math.Min(windowHeight - 1, (int)(HeaderRowTopAt96Dpi * scale)),
+            CaptureArea.Composer or CaptureArea.ComposerText => windowHeight - composerBand,
+            CaptureArea.LastMessages => windowHeight - composerBand - lastMessagesBand,
+            CaptureArea.ChatList => Math.Min(windowHeight - 1, (int)(ChatListTopAt96Dpi * scale)),
+            _ => Math.Min(80, windowHeight / 8),
+        };
+        int width = Math.Max(1, area == CaptureArea.ChatList ? listWidth : paneRight - sourceX);
+        if (area == CaptureArea.Header)
+        {
+            // The title row alone: with the window's own title bar, the avatar
+            // and the header icons in the crop, Tesseract read the open chat's
+            // name as «po y» or dropped it (MSGSEND1845 audit); the row reads
+            // «Musica» in every mode.
+            width = Math.Min(width, (int)(HeaderRowWidthAt96Dpi * scale));
+        }
+
+        int height = area switch
+        {
+            CaptureArea.Header => Math.Max(1, Math.Min(windowHeight - sourceY, (int)(HeaderRowHeightAt96Dpi * scale))),
+            CaptureArea.Composer or CaptureArea.ComposerText => Math.Max(1, composerBand),
+            CaptureArea.LastMessages => Math.Max(1, lastMessagesBand),
+            _ => Math.Max(1, windowHeight - sourceY),
+        };
+        return new ScreenBox(sourceX, sourceY, width, height);
+    }
+
+    // Without a layout the fixed one of the window as it is now (ConversationLayoutOf with no field read).
     private static byte[] CaptureRegion(
         nint handle,
         CaptureArea area,
         string channel,
-        int outgoingBandWidthAt96Dpi = OutgoingBubbleBandWidthAt96Dpi)
+        int outgoingBandWidthAt96Dpi = OutgoingBubbleBandWidthAt96Dpi,
+        ConversationLayout? layout = null)
     {
         nint previousDpi = SetThreadDpiAwarenessContext((nint)(-4));
         try
@@ -3595,59 +3889,10 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
             int windowWidth = rectangle.Right - rectangle.Left;
             int windowHeight = rectangle.Bottom - rectangle.Top;
             double scale = GetDpiForWindow(handle) / 96.0;
-            // Discord: the server column (72 px) and the DM list (240 px) sit left of
-            // the conversation at 100 % zoom; a 42 % crop of a wide window started
-            // past the composer's text and the newest message's start.
-            int sourceX = Math.Min(Math.Max(0, windowWidth - 1), (int)(ConversationPaneOffsetAt96Dpi(channel) * scale));
-            if (area is CaptureArea.Composer or CaptureArea.ComposerText)
-            {
-                sourceX = ComposerBandLeft(channel, area == CaptureArea.ComposerText, windowWidth, scale);
-            }
-            // WhatsApp's chat list is what lies left of the conversation pane.
-            int listWidth = sourceX;
-            if (area == CaptureArea.ChatList)
-            {
-                sourceX = 0;
-            }
-            // Only WhatsApp right-aligns the outgoing bubble: narrowing the band to
-            // the right end is what makes it readable there. Discord's messages run
-            // from the left of the conversation pane, so the band keeps its width
-            // (DISCORD1869: «hola» was really sent and the narrow band read nothing).
-            if (area == CaptureArea.LastMessages && outgoingBandWidthAt96Dpi > 0
-                && string.Equals(channel, "whatsapp", StringComparison.Ordinal))
-            {
-                sourceX = Math.Max(sourceX, windowWidth - (int)(outgoingBandWidthAt96Dpi * scale));
-            }
-
-            int composerBand = Math.Min(windowHeight, (int)(ComposerBandHeightAt96Dpi * scale));
-            int lastMessagesBand = Math.Min(
-                windowHeight - composerBand,
-                (int)(LastMessagesBandHeightAt96Dpi * scale));
-            int sourceY = area switch
-            {
-                CaptureArea.Header => Math.Min(windowHeight - 1, (int)(HeaderRowTopAt96Dpi * scale)),
-                CaptureArea.Composer or CaptureArea.ComposerText => windowHeight - composerBand,
-                CaptureArea.LastMessages => windowHeight - composerBand - lastMessagesBand,
-                CaptureArea.ChatList => Math.Min(windowHeight - 1, (int)(ChatListTopAt96Dpi * scale)),
-                _ => Math.Min(80, windowHeight / 8),
-            };
-            int width = Math.Max(1, area == CaptureArea.ChatList ? listWidth : windowWidth - sourceX);
-            if (area == CaptureArea.Header)
-            {
-                // The title row alone: with the window's own title bar, the avatar
-                // and the header icons in the crop, Tesseract read the open chat's
-                // name as «po y» or dropped it (MSGSEND1845 audit); the row reads
-                // «Musica» in every mode.
-                width = Math.Min(width, (int)(HeaderRowWidthAt96Dpi * scale));
-            }
-
-            int height = area switch
-            {
-                CaptureArea.Header => Math.Max(1, Math.Min(windowHeight - sourceY, (int)(HeaderRowHeightAt96Dpi * scale))),
-                CaptureArea.Composer or CaptureArea.ComposerText => Math.Max(1, composerBand),
-                CaptureArea.LastMessages => Math.Max(1, lastMessagesBand),
-                _ => Math.Max(1, windowHeight - sourceY),
-            };
+            ConversationLayout used = layout ?? ConversationLayoutOf(
+                channel, new ScreenBox(rectangle.Left, rectangle.Top, windowWidth, windowHeight), scale, []);
+            (int sourceX, int sourceY, int width, int height) =
+                CaptureBox(area, channel, windowWidth, windowHeight, scale, used, outgoingBandWidthAt96Dpi);
             nint screenDc = GetDC(0);
             if (screenDc == 0)
             {
@@ -3810,7 +4055,7 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
         }
     }
 
-    private static bool FocusComposer(nint handle, string channel)
+    private static bool FocusComposer(nint handle, ConversationLayout layout)
     {
         LeasedInput.EnsureMayMovePointer();
         nint previousDpi = SetThreadDpiAwarenessContext((nint)(-4));
@@ -3821,7 +4066,8 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
                 return false;
             }
 
-            double scale = GetDpiForWindow(handle) / 96.0;
+            // Feria 2026-12-02: the point is the layout's, the centre of the composer's field when UI Automation read it;
+            // without it, the fixed point below (ConversationLayoutOf).
             // The composer bar has a constant height at the bottom of the window,
             // so its input is a fixed distance above the bottom edge; a fraction of
             // the window height landed on the bar's top edge once the window was
@@ -3830,9 +4076,7 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
             // Across, the input starts a fixed distance into the conversation pane;
             // 76 % of a 1296 px Discord window fell on the profile panel at the
             // right and the typed text went nowhere (G1, notebook, 2026-10-11).
-            if (!SetCursorPos(
-                    rectangle.Left + (int)((ConversationPaneOffsetAt96Dpi(channel) + ComposerInputOffsetAt96Dpi) * scale),
-                    rectangle.Bottom - (int)(ComposerBottomOffsetAt96Dpi * scale)))
+            if (!SetCursorPos(rectangle.Left + layout.ClickX, rectangle.Top + layout.ClickY))
             {
                 return false;
             }
@@ -3888,6 +4132,15 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
         public int Top;
         public int Right;
         public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MonitorInfo
+    {
+        public int Size;
+        public Rect Monitor;
+        public Rect Work;
+        public uint Flags;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -3957,6 +4210,10 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool IsIconic(nint handle);
 
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool IsZoomed(nint handle);
+
     [LibraryImport("user32.dll", EntryPoint = "GetWindowTextW")]
     private static unsafe partial int GetWindowText(
         nint handle,
@@ -3966,6 +4223,13 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool GetWindowRect(nint handle, out Rect rectangle);
+
+    [LibraryImport("user32.dll")]
+    private static partial nint MonitorFromWindow(nint handle, uint flags);
+
+    [LibraryImport("user32.dll", EntryPoint = "GetMonitorInfoW")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetMonitorInfo(nint monitor, ref MonitorInfo info);
 
     [LibraryImport("user32.dll")]
     private static partial nint SetThreadDpiAwarenessContext(nint context);

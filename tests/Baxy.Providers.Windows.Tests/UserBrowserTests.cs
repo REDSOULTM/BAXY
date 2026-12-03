@@ -116,6 +116,47 @@ public sealed class UserBrowserTests
         Assert.That((await search).ErrorCode, Is.EqualTo("youtube_search_timeout"));
     }
 
+    // Feria 02-12: the one results request ran out its 20 s and the same request came back later; a request that stalls
+    // is tried once more under its own shorter bound.
+    [Test]
+    public async Task AYouTubeSearchWhoseFirstRequestStallsIsTriedOnceMore()
+    {
+        var handler = new StallingOnceHttpHandler(YouTubePage("abcdefghijk", "Video de prueba"));
+        using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(1) };
+
+        Task<YouTubeSearchResult> search = YouTubeSearch.FirstVideoAsync(
+            http, "video de prueba", CancellationToken.None, attemptBound: TimeSpan.FromMilliseconds(200)).AsTask();
+        Task finished = await Task.WhenAny(search, Task.Delay(TimeSpan.FromSeconds(10)));
+
+        Assert.That(finished, Is.SameAs(search), "the stalled request ends at its own bound");
+        YouTubeSearchResult video = await search;
+        Assert.Multiple(() =>
+        {
+            Assert.That(video.ErrorCode, Is.Empty);
+            Assert.That(video.VideoId, Is.EqualTo("abcdefghijk"));
+            Assert.That(handler.Requests, Is.EqualTo(2));
+        });
+    }
+
+    // The per-attempt bound covers the wait for the headers only; a page whose headers came and whose body is slow to
+    // download is read under the client's whole bound, not cut and asked again.
+    [Test]
+    public async Task AYouTubeResultsPageWhoseBodyIsSlowIsReadUnderTheWholeBound()
+    {
+        var handler = new SlowBodyHttpHandler(YouTubePage("abcdefghijk", "Video de prueba"), TimeSpan.FromMilliseconds(600));
+        using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(5) };
+
+        YouTubeSearchResult video = await YouTubeSearch.FirstVideoAsync(
+            http, "video de prueba", CancellationToken.None, attemptBound: TimeSpan.FromMilliseconds(200));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(video.ErrorCode, Is.Empty);
+            Assert.That(video.VideoId, Is.EqualTo("abcdefghijk"));
+            Assert.That(handler.Requests, Is.EqualTo(1));
+        });
+    }
+
     [Test]
     public void YouTubeResultsPageGivesTheFirstVideoAndItsOwnTitle()
     {
@@ -4609,6 +4650,68 @@ public sealed class UserBrowserTests
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken cancellationToken) => Task.FromResult(
                 new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(body) });
+    }
+
+    // The first request never answers until it is cancelled; the next ones answer with «page».
+    private sealed class StallingOnceHttpHandler(string page) : HttpMessageHandler
+    {
+        private int _requests;
+
+        internal int Requests => Volatile.Read(ref _requests);
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (Interlocked.Increment(ref _requests) == 1)
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(page) };
+        }
+    }
+
+    // The headers answer at once; the body arrives whole after «delay».
+    private sealed class SlowBodyHttpHandler(string page, TimeSpan delay) : HttpMessageHandler
+    {
+        private int _requests;
+
+        internal int Requests => Volatile.Read(ref _requests);
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _requests);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(new DelayedStream(System.Text.Encoding.UTF8.GetBytes(page), delay)),
+            });
+        }
+    }
+
+    private sealed class DelayedStream(byte[] bytes, TimeSpan delay) : Stream
+    {
+        private int _position;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => _position; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override int Read(byte[] buffer, int offset, int count) =>
+            ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_position == 0)
+                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+            int count = Math.Min(buffer.Length, bytes.Length - _position);
+            bytes.AsMemory(_position, count).CopyTo(buffer);
+            _position += count;
+            return count;
+        }
     }
 
     // A body of «length» bytes of markup that never carries a result; with «stallAfter», it stops answering there.

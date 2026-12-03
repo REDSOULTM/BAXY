@@ -480,4 +480,50 @@ public sealed class MemoryRecallProjectionTests
 
         return JsonDocument.Parse(payload.ToJsonString()).RootElement.Clone();
     }
+
+    // Uso real 2026-12-01: every recall carries what BAXY knows of itself (the core's BaxyOwnFacts); the model reads it
+    // beside the records, and also when nothing is remembered.
+    [Test]
+    public void ARecallGivesTheModelBaxysOwnFacts()
+    {
+        JsonObject payload = JsonNode.Parse(Recall(exactMatch: null).GetRawText())!.AsObject();
+        payload["baxy"] = Facts();
+        Assert.That(MemoryOperationResponseProjection.TryCreateCompleted("memory.recall",
+            JsonDocument.Parse(payload.ToJsonString()).RootElement.Clone(),
+            out MemoryOperationResponseProjection? projection), Is.True);
+        JsonObject observed = JsonNode.Parse(projection!.Message)!["observed"]!.AsObject();
+        Assert.Multiple(() =>
+        {
+            Assert.That((string?)observed["baxy"]!["repository"], Is.EqualTo("https://github.com/REDSOULTM/BAXY"));
+            Assert.That((string?)observed["baxy"]!["about"], Is.EqualTo("Manual de BAXY."));
+            Assert.That((string?)observed["records"]![0]!["value"], Is.EqualTo("pizza"));
+        });
+    }
+
+    [Test]
+    public void ARecallOfAnEmptyMemoryStillGivesBaxysOwnFacts()
+    {
+        var payload = new JsonObject
+        {
+            ["version"] = 1, ["records"] = new JsonArray(), ["count"] = 0, ["totalCount"] = 0, ["offset"] = 0,
+            ["limit"] = 5, ["baxy"] = Facts(),
+        };
+        Assert.That(MemoryOperationResponseProjection.TryCreateCompleted("memory.recall",
+            JsonDocument.Parse(payload.ToJsonString()).RootElement.Clone(),
+            out MemoryOperationResponseProjection? projection), Is.True);
+        JsonObject message = JsonNode.Parse(projection!.Message)!.AsObject();
+        Assert.Multiple(() =>
+        {
+            Assert.That((string?)message["error"], Is.EqualTo("memory_none"));
+            Assert.That((string?)message["baxy"]!["website"], Is.EqualTo("https://baxy.app"));
+        });
+    }
+
+    private static JsonObject Facts() => new()
+    {
+        ["version"] = "1.5.9",
+        ["repository"] = "https://github.com/REDSOULTM/BAXY",
+        ["website"] = "https://baxy.app",
+        ["about"] = "Manual de BAXY.",
+    };
 }

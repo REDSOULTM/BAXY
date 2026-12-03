@@ -1616,6 +1616,90 @@ public sealed class ExternalAdaptersTests
         });
     }
 
+    // Feria 02-12: an address said without its scheme was refused (web_argument_invalid) while web.fetch reads it over
+    // https; both navigations now complete it as web.fetch does.
+    [Test]
+    public async Task ANavigationToAnAddressWithoutSchemeOpensItOverHttps()
+    {
+        using TemporaryDirectory temporary = new();
+        var context = new CdpBrowserSessionContext();
+        using var edge = new StubBrowserChainSession(
+            temporary.Path,
+            new(true, true, "https://portal.ejemplo.test/", "https://portal.ejemplo.test/", "edge-page", ""),
+            new(true, "edge-page", "https://portal.ejemplo.test/", "Portal", "Portal de prueba", false, ""));
+        using var http = new HttpClient(new StubHttpHandler("<rss><channel></channel></rss>"));
+        using var web = new WebBrowserAdapter(edge, http, context);
+
+        ExternalCapabilityReceipt navigation = await web.InvokeAsync(
+            "browser.navigate",
+            Json("""{"url":"portal.ejemplo.test"}"""),
+            CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(navigation.Verified, Is.True, navigation.ErrorCode);
+            Assert.That(edge.NavigatedTo, Is.EqualTo(new Uri("https://portal.ejemplo.test/")));
+        });
+    }
+
+    // An «://» inside the path or the query (a «?continue=https://…») is part of the address, not its scheme.
+    [Test]
+    public void AnAddressWithoutSchemeThatCarriesAnotherInItsQueryIsCompletedOverHttps()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(WebBrowserAdapter.WithWebScheme("ejemplo.test/entrar?continue=https://ejemplo.test/inicio"),
+                Is.EqualTo("https://ejemplo.test/entrar?continue=https://ejemplo.test/inicio"));
+            Assert.That(WebBrowserAdapter.WithWebScheme("ejemplo.test/ir#https://example.com/"),
+                Is.EqualTo("https://ejemplo.test/ir#https://example.com/"));
+            Assert.That(WebBrowserAdapter.WithWebScheme(" https://example.com/a?b=http://example.com "),
+                Is.EqualTo("https://example.com/a?b=http://example.com"));
+            Assert.That(WebBrowserAdapter.WithWebScheme("http://example.com/"), Is.EqualTo("http://example.com/"));
+        });
+    }
+
+    // Revisión, punto 9: a development server or a machine of the local network serves http; Chrome's HTTPS-Upgrades
+    // skip IP addresses and non-unique names too. A public name still goes over https.
+    [Test]
+    public void AnAddressWithoutSchemeToTheLocalNetworkIsCompletedOverHttp()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(WebBrowserAdapter.WithWebScheme("localhost:3000"), Is.EqualTo("http://localhost:3000"));
+            Assert.That(WebBrowserAdapter.WithWebScheme("127.0.0.1:8080"), Is.EqualTo("http://127.0.0.1:8080"));
+            Assert.That(WebBrowserAdapter.WithWebScheme("[::1]:5000"), Is.EqualTo("http://[::1]:5000"));
+            Assert.That(WebBrowserAdapter.WithWebScheme("192.168.1.20/panel"), Is.EqualTo("http://192.168.1.20/panel"));
+            Assert.That(WebBrowserAdapter.WithWebScheme("impresora/estado"), Is.EqualTo("http://impresora/estado"));
+            Assert.That(WebBrowserAdapter.WithWebScheme("example.com"), Is.EqualTo("https://example.com"));
+            Assert.That(WebBrowserAdapter.WithWebScheme("www.ejemplo.cl/ruta?continue=https://x.y"),
+                Is.EqualTo("https://www.ejemplo.cl/ruta?continue=https://x.y"));
+            Assert.That(WebBrowserAdapter.WithWebScheme("https://localhost:3000/"), Is.EqualTo("https://localhost:3000/"));
+            Assert.That(WebBrowserAdapter.WithWebScheme("http://example.com/"), Is.EqualTo("http://example.com/"));
+        });
+    }
+
+    [Test]
+    public async Task ANamedNavigationToAnAddressWithoutSchemeOpensItOverHttps()
+    {
+        using TemporaryDirectory temporary = new();
+        var context = new CdpBrowserSessionContext();
+        var opera = new StubBrowserChainSession(
+            temporary.Path,
+            new(true, true, "https://portal.ejemplo.test/", "https://portal.ejemplo.test/", "opera-page", ""),
+            new(true, "opera-page", "https://portal.ejemplo.test/", "Portal", "Portal de prueba", false, ""),
+            observedExecutablePath: Path.Combine(temporary.Path, "opera.exe"));
+        using var named = new NamedBrowserAdapter(temporary.Path, context, opera, userBrowser: null);
+
+        ExternalCapabilityReceipt receipt = await named.InvokeAsync(
+            "browser.navigate.named", Json("""{"browser":"opera","url":"portal.ejemplo.test"}"""), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(receipt.Verified, Is.True, receipt.ErrorCode);
+            Assert.That(opera.NavigatedTo, Is.EqualTo(new Uri("https://portal.ejemplo.test/")));
+        });
+    }
+
     [Test]
     public void BrowserPageSnapshotIsConsumableOnlyAfterDocumentReadiness()
     {
@@ -6561,6 +6645,48 @@ public sealed class ExternalAdaptersTests
         });
     }
 
+    // Feria 02-12 (causa 5): the start greeting read the calendar on every start, and with Outlook closed that read started
+    // it (16-25 s, once outlook_calendar_com_failed) while the person's first request waited behind it in the core. A read
+    // that starts nothing answers at once with Outlook closed, running no PowerShell, and with it open only attaches to
+    // that one; a read that does not ask (the person's, the model's) runs as always.
+    [Test]
+    public async Task ACalendarReadThatStartsNothingAnswersAtOnceWithOutlookClosedAndAttachesOnlyToAnOpenOne()
+    {
+        const string output = """{"ok":true,"effectObserved":false,"events":[]}""";
+        JsonElement today = Json("""{"startUtc":"2026-12-02T03:00:00Z","endUtc":"2026-12-03T03:00:00Z"}""");
+        using TemporaryDirectory temporary = new();
+        var closedRunner = new StubProcessRunner(output);
+        var openRunner = new StubProcessRunner(output);
+        var personRunner = new StubProcessRunner(output);
+
+        StartsNothing.Use(true);
+        ExternalCapabilityReceipt closed = await new MicrosoftAccountAdapter(
+            temporary.Path, closedRunner, outlookOpen: static () => false).InvokeAsync(
+            "calendar.event.list", today, CancellationToken.None);
+        ExternalCapabilityReceipt open = await new MicrosoftAccountAdapter(
+            temporary.Path, openRunner, outlookOpen: static () => true).InvokeAsync(
+            "calendar.event.list", today, CancellationToken.None);
+        StartsNothing.Use(null);
+        ExternalCapabilityReceipt person = await new MicrosoftAccountAdapter(
+            temporary.Path, personRunner, outlookOpen: static () => false).InvokeAsync(
+            "calendar.event.list", today, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(closed.ErrorCode, Is.EqualTo("outlook_not_open"));
+            Assert.That(closed.EffectObserved || closed.EffectMayHaveOccurred, Is.False);
+            Assert.That(closedRunner.LastArguments, Is.Empty, "no PowerShell with Outlook closed");
+            Assert.That(open.Verified, Is.True, open.ErrorCode);
+            Assert.That(Sent(openRunner).TryGetProperty("attachOnly", out JsonElement attach) && attach.GetBoolean(), Is.True,
+                "with Outlook open it only attaches to that one");
+            Assert.That(person.Verified, Is.True, person.ErrorCode);
+            Assert.That(Sent(personRunner).TryGetProperty("attachOnly", out _), Is.False, "the person's read runs as always");
+        });
+
+        static JsonElement Sent(StubProcessRunner runner) =>
+            JsonDocument.Parse(Encoding.UTF8.GetString(Convert.FromBase64String(runner.LastArguments[^1]))).RootElement;
+    }
+
     // Renew al máximo (w8): Outlook keeps an event's times to the minute: a create with seconds is refused before
     // anything runs; and an event saved whose read-back differs is named by the failure, so it is not made twice.
     [Test]
@@ -7835,6 +7961,8 @@ public sealed class ExternalAdaptersTests
 
         internal int NavigateCalls { get; private set; }
 
+        internal Uri? NavigatedTo { get; private set; }
+
         // APP_MISSING952 (d2cf40e0c): a named navigation verifies the browser's
         // identity by the observed executable; a stub without one stays unverified.
         internal override string? ObservedExecutablePath => observedExecutablePath;
@@ -7845,6 +7973,7 @@ public sealed class ExternalAdaptersTests
         {
             cancellationToken.ThrowIfCancellationRequested();
             NavigateCalls++;
+            NavigatedTo = target;
             return ValueTask.FromResult(navigation);
         }
 

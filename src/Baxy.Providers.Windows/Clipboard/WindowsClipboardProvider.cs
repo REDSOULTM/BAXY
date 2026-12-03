@@ -219,7 +219,7 @@ internal sealed partial class Win32ClipboardPlatform : IClipboardPlatform
     public bool OwnerResponds(CancellationToken cancellationToken)
     {
         nint owner = GetClipboardOwner();
-        return owner == 0 || !External.VisibleControlSurface.NotResponding(owner, cancellationToken);
+        return owner == 0 || !External.VisibleControlSurface.OwnerNotResponding(owner, cancellationToken);
     }
 
     // Undocumented, measured here (10.0.26300) against an owner hung on the render and one not pumping: with a thread

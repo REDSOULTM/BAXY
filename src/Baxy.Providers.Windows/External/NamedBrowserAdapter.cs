@@ -55,7 +55,8 @@ internal sealed class NamedBrowserAdapter : IExternalOperationAdapter, IDisposab
         Uri target;
         try
         {
-            target = WebBrowserAdapter.RequireWebUri(ExternalJson.RequiredString(arguments, "url"));
+            target = WebBrowserAdapter.RequireWebUri(
+                WebBrowserAdapter.WithWebScheme(ExternalJson.RequiredString(arguments, "url")));
         }
         catch (InvalidDataException)
         {

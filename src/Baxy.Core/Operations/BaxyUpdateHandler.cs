@@ -1013,7 +1013,7 @@ internal sealed class BaxyUpdateHandler : IOperationHandler, IInvocationPrefligh
             ? action.GetString()
             : null;
 
-    private static Version OwnVersion() =>
+    internal static Version OwnVersion() =>
         GitHubLatestRelease.ParseVersion(Assembly.GetEntryAssembly()?
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion)
         ?? new Version(0, 0, 0);

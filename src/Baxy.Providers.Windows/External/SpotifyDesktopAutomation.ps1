@@ -373,8 +373,15 @@ function Get-BaxySpotifySearchLook($Rows,$PageBefore,[string]$Mode,[string]$Titl
     $choice=Select-BaxySpotifySearchResult $Rows $PageBefore $Mode $Title $SearchRect $resultsRect
     # The play controls of this search it showed (Keys) and whether the one it would press is named as one of the page
     # before: a row of that page drawn again under another runtime id.
+    # Feria 02-12 (notebook, live: «Reproducir» of the card titled as asked, its results at 3 s, waited 20 s): a bare play
+    # control bound to the card titled as the request is of this search as the card is (X3), whatever bare «Reproducir»
+    # the page before had (another card's, the player's). Revisión a ciegas: only a card the page before did not show
+    # titled the same (Home drawn again under new ids shows its own card titled as the request: that bare control is
+    # of the page before, and is checked as any other).
     $namedBefore=$false
-    if($null -ne $choice.Play){foreach($key in $PageBefore){if($key.Substring($key.IndexOf('|')+1) -eq $choice.Play.Fold){$namedBefore=$true;break}}}
+    $cardsBare=$null -ne $choice.Play -and $null -ne $choice.Card -and $choice.Play.Fold -in @('reproducir','play')
+    if($cardsBare){foreach($key in $PageBefore){if($key.Substring($key.IndexOf('|')+1) -eq $choice.Card.Fold){$cardsBare=$false;break}}}
+    if($null -ne $choice.Play -and -not $cardsBare){foreach($key in $PageBefore){if($key.Substring($key.IndexOf('|')+1) -eq $choice.Play.Fold){$namedBefore=$true;break}}}
     # DIAX7B: the control it would press names the request, or it is the bare play control of the card titled as the
     # request (only Select-BaxySpotifySearchResult's binding to that card chooses a bare «reproducir» in query mode).
     $namesRequest=$null -ne $choice.Play -and (($null -ne $choice.Card -and $choice.Play.Fold -in @('reproducir','play')) -or (Test-BaxySpotifyResultNamesRequest $Title (Get-BaxySpotifyPressedResult $choice.Play.Fold '')))
@@ -533,6 +540,8 @@ try {
     if($null -eq $process){throw 'spotify_window_missing'}
     if($null -eq $search){throw 'spotify_search_box_missing'}
     if(-not (Confirm-BaxySpotifyForeground $process.MainWindowHandle)){throw 'spotify_foreground_not_verified'}
+    # Feria 02-12: discovery's end apart from the read of the page before (both were «started» until the search).
+    Add-BaxySpotifyMark 'discovered'
     # Spotify's search combo displays a transient suggestion overlay.  UIA may
     # still expose controls from the page behind that overlay, so clicking one
     # is not a verified selection.  Navigate to the canonical desktop search

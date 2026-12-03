@@ -96,7 +96,8 @@ public sealed class WindowNotRespondingTests
         });
     }
 
-    // Frozen: refused well under the 20 s of the host's budget, at about 5 s the first time and at once from then on.
+    // Frozen: refused well under the 20 s of the host's budget, within 6 s the first time and at once once marked: a window
+    // act checks its window at several steps, and only the clipboard's owner has its mark asked (blind review, 01-12).
     [Test]
     public void AFrozenWindowCostsItsWaitOnce()
     {
@@ -116,6 +117,124 @@ public sealed class WindowNotRespondingTests
             Assert.That(firstMs, Is.LessThan(7000));
             Assert.That(againMs, Is.LessThan(100));
         });
+    }
+
+    // A window act does not ask a window Windows marked hung, even one that would answer: its steps would add the waits up.
+    [Test]
+    public void AWindowActRefusesAMarkedWindowAtOnce()
+    {
+        var pump = new SlowPump(pumpEveryMs: 1500);
+        var watch = Stopwatch.StartNew();
+        bool refused = VisibleControlSurface.NotPumping(1, _ => true, pump.Ask, askMarked: false, CancellationToken.None);
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused, Is.True);
+            Assert.That(pump.Asked, Is.EqualTo(0));
+            Assert.That(watch.ElapsedMilliseconds, Is.LessThan(100));
+        });
+    }
+
+    // Live, 1.5.9 (01-12): a clipboard owner Windows marked hung (IsHungAppWindow true) answered a WM_NULL sent without
+    // SMTO_ABORTIFHUNG in about 1.45 s, and the clipboard took a write from it; the check refused it at once. Windows marks a
+    // thread not waiting for input that has not called PeekMessage for 5 s, not one that does not answer: a mark is asked before it is
+    // believed. Here a thread marked that pumps sent messages every 1.5 s, and asked with ABORTIFHUNG it gives up at once.
+    [Test]
+    public void AWindowMarkedHungThatAnswersASentMessageInTimeIsNotRefused()
+    {
+        var pump = new SlowPump(pumpEveryMs: 1500);
+        var watch = Stopwatch.StartNew();
+        bool refused = VisibleControlSurface.NotPumping(1, _ => true, pump.Ask, askMarked: true, CancellationToken.None);
+        long took = watch.ElapsedMilliseconds;
+        TestContext.Out.WriteLine($"marked, pumping every 1.5 s: refused={refused} in {took} ms");
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused, Is.False);
+            Assert.That(took, Is.InRange(1400, 2500));
+        });
+    }
+
+    // Live, 1.5.9 (01-12), measured again: that owner served sent messages about every 5 s (a 5 s wait answered at 4,997 ms,
+    // three times); asked for 3 s it was still refused. Marked, it is asked until the check's 6 s run out.
+    [Test]
+    public void AWindowMarkedHungThatAnswersEveryFiveSecondsIsNotRefused()
+    {
+        var pump = new SlowPump(pumpEveryMs: 5000);
+        var watch = Stopwatch.StartNew();
+        bool refused = VisibleControlSurface.NotPumping(1, _ => true, pump.Ask, askMarked: true, CancellationToken.None);
+        long took = watch.ElapsedMilliseconds;
+        TestContext.Out.WriteLine($"marked, pumping every 5 s: refused={refused} in {took} ms");
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused, Is.False);
+            Assert.That(took, Is.InRange(4900, 6100));
+        });
+    }
+
+    // A window marked that never answers is refused as before, within the check's 6 s.
+    [Test]
+    public void AWindowMarkedHungThatNeverAnswersIsStillRefusedWithinTheBound()
+    {
+        var pump = new SlowPump(pumpEveryMs: int.MaxValue);
+        var watch = Stopwatch.StartNew();
+        bool refused = VisibleControlSurface.NotPumping(1, _ => true, pump.Ask, askMarked: true, CancellationToken.None);
+        long took = watch.ElapsedMilliseconds;
+        TestContext.Out.WriteLine($"marked, never answering: refused={refused} in {took} ms, {pump.Asked} asked without ABORTIFHUNG");
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused, Is.True);
+            Assert.That(pump.Asked, Is.GreaterThan(0), "asked before the mark is believed");
+            Assert.That(took, Is.LessThan(6500));
+        });
+    }
+
+    // A window marked that may not be messaged (UIPI, access denied) cannot be asked: Windows' mark stands, at once, as before.
+    [Test]
+    public void AWindowMarkedHungThatMayNotBeMessagedIsRefusedAtOnce()
+    {
+        var watch = Stopwatch.StartNew();
+        bool refused = VisibleControlSurface.NotPumping(1, _ => true, (_, _, _) => VisibleControlSurface.Reply.NotAsked, askMarked: true, CancellationToken.None);
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused, Is.True);
+            Assert.That(watch.ElapsedMilliseconds, Is.LessThan(100));
+        });
+    }
+
+    // The wait on a window marked ends with the request too, within one probe.
+    [Test]
+    public void TheWaitOnAWindowMarkedHungHonoursItsCancellation()
+    {
+        var pump = new SlowPump(pumpEveryMs: int.MaxValue);
+        using var cancel = new CancellationTokenSource(800);
+        var watch = Stopwatch.StartNew();
+        Assert.Throws<OperationCanceledException>(() => VisibleControlSurface.NotPumping(1, _ => true, pump.Ask, askMarked: true, cancel.Token));
+        Assert.That(watch.ElapsedMilliseconds, Is.LessThan(1500));
+    }
+
+    // A thread Windows marked hung that services sent messages every so often: asked with SMTO_ABORTIFHUNG it gives up at
+    // once (Microsoft Learn, SendMessageTimeout); asked without, a message sent is answered at its next pump.
+    private sealed class SlowPump(int pumpEveryMs)
+    {
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
+
+        internal int Asked { get; private set; }
+
+        internal VisibleControlSurface.Reply Ask(nint window, bool abortIfHung, uint timeoutMs)
+        {
+            if (abortIfHung)
+                return VisibleControlSurface.Reply.NoAnswer;
+            Asked++;
+            long now = _clock.ElapsedMilliseconds;
+            long next = pumpEveryMs == int.MaxValue ? long.MaxValue : (now / pumpEveryMs + 1) * pumpEveryMs;
+            if (next - now <= timeoutMs)
+            {
+                Thread.Sleep((int)(next - now));
+                return VisibleControlSurface.Reply.Answered;
+            }
+
+            Thread.Sleep((int)timeoutMs);
+            return VisibleControlSurface.Reply.NoAnswer;
+        }
     }
 
     // Review of uso-108 (VA:981): the read after a verified act waits 3 s, and a window left busy over that (a document

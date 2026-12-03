@@ -57,7 +57,10 @@ internal sealed class PreparedOperation
 
     internal JsonElement Arguments => _arguments;
 
-    public static PreparedOperation Create(string operationName, JsonObject arguments)
+    /// <summary>Feria 02-12 (causa 5): served only from what is already open (OperationRequest.StartsNothing).</summary>
+    internal bool StartsNothing { get; private init; }
+
+    public static PreparedOperation Create(string operationName, JsonObject arguments, bool startsNothing = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(operationName);
         ArgumentNullException.ThrowIfNull(arguments);
@@ -68,7 +71,10 @@ internal sealed class PreparedOperation
             ownedArguments,
             Guid.NewGuid().ToString("D"),
             Guid.NewGuid().ToString("D"),
-            cloneArguments: false);
+            cloneArguments: false)
+        {
+            StartsNothing = startsNothing,
+        };
     }
 
     internal static PreparedOperation Restore(
@@ -87,7 +93,9 @@ internal sealed class PreparedOperation
         _arguments,
         confirmationToken,
         // ING6: baxy-core writes its own words for the model in the language in use; none says Spanish, the wire of always.
-        UiLanguage.IsEnglish ? ProtocolLanguages.English : null);
+        UiLanguage.IsEnglish ? ProtocolLanguages.English : null,
+        // Feria 02-12 (causa 5): served only from what is already open; left out otherwise, the wire of always.
+        StartsNothing ? true : null);
 
     private static string CreateIdentityKey(string operationName, JsonElement arguments)
     {

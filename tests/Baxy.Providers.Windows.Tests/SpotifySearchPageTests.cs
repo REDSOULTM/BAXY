@@ -188,6 +188,44 @@ public sealed class SpotifySearchPageTests
         Assert.That(at, Is.InRange(2.5, 2.5 + 1.8));
     }
 
+    // Feria 02-12 (notebook, measured live: a search whose top result card is titled as asked waited its whole 20 s and
+    // was issued again at 8 s, its results shown at 3 s): the page before also had a bare «Reproducir» (another card's,
+    // or the player's), so the card's bare play control counted as a row of that page drawn again. The card titled as the
+    // request is of this search (Select-BaxySpotifySearchResult, X3), and so is its bare control: pressed once it shows.
+    [Test]
+    public async Task ACardsBarePlayControlIsPressedOnceItShowsThoughThePageBeforeHadOne()
+    {
+        (double at, string pressed) = await LookUntilReadyAsync(titled: false, resultsAt: 2.5, lateHome: true, redrawnAt: 1.2,
+            bareCard: true, bareBefore: true);
+
+        Assert.That(pressed, Is.EqualTo("Reproducir"));
+        Assert.That(at, Is.InRange(2.5, 2.5 + 1.8));
+    }
+
+    // Revisión a ciegas de la feria 02-12: Home under the box shows a card titled as the request with its bare
+    // «Reproducir» and is drawn again under new ids before the results: that card is of the page before, not of this
+    // search, so its bare control is never taken early (the exemption above holds only for a card the page before did
+    // not show); with the results titled the same, the search waits the horizon as before.
+    [Test]
+    public async Task ACardOfThePageBeforeTitledAsTheRequestIsNeverTakenEarly()
+    {
+        (double at, string pressed) = await LookUntilReadyAsync(titled: false, resultsAt: 4.5, redrawnAt: 1.2, bareCard: true, cardBefore: true);
+
+        Assert.That(at, Is.GreaterThanOrEqualTo(4.5));
+        Assert.That(pressed, Is.EqualTo("Reproducir"));
+    }
+
+    // Control: a bare «Reproducir» bound to no card titled as the request is never taken for this search's result
+    // early, whatever the page before had.
+    [Test]
+    public async Task ABarePlayControlOfNoCardWaitsTheHorizonAsBefore()
+    {
+        (double at, _) = await LookUntilReadyAsync(titled: false, resultsAt: 2.5, lateHome: true, redrawnAt: 1.2,
+            bareBefore: true, query: "musica para estudiar", topResult: "Reproducir Enfoque profundo");
+
+        Assert.That(at, Is.EqualTo(20.0));
+    }
+
     // DIAX7B: a first result that does not carry the words asked tells nothing the late rows would not: the search waits
     // the horizon as the 1.5.5 does, and presses the result.
     [Test]
@@ -206,10 +244,10 @@ public sealed class SpotifySearchPageTests
     private static async Task<(double At, string Pressed)> LookUntilReadyAsync(
         bool titled, double resultsAt, bool lateHome = false, bool sameSearch = false, bool homeRows = true, double songsAt = 99,
         double redrawnAt = 99, double redrawnAgainAt = 99, bool sidebarLate = false, string query = "los andamios",
-        string topResult = "Reproducir Los Andamios", bool bareCard = false)
+        string topResult = "Reproducir Los Andamios", bool bareCard = false, bool bareBefore = false, bool cardBefore = false)
     {
         string flags = string.Create(CultureInfo.InvariantCulture,
-            $"$titled=${titled};$resultsAt={resultsAt};$lateHome=${lateHome};$sameSearch=${sameSearch};$homeRows=${homeRows};$songsAt={songsAt};$redrawnAt={redrawnAt};$redrawnAgainAt={redrawnAgainAt};$sidebarLate=${sidebarLate};$query='{query}';$topResult='{topResult}';$bareCard=${bareCard}");
+            $"$titled=${titled};$resultsAt={resultsAt};$lateHome=${lateHome};$sameSearch=${sameSearch};$homeRows=${homeRows};$songsAt={songsAt};$redrawnAt={redrawnAt};$redrawnAgainAt={redrawnAgainAt};$sidebarLate=${sidebarLate};$query='{query}';$topResult='{topResult}';$bareCard=${bareCard};$bareBefore=${bareBefore};$cardBefore=${cardBefore}");
         string simulation = flags + """
 
             function Row($id,$name,$type,$left,$top,$width=40,$height=40){[pscustomobject]@{Element=$null;Id=[string]$id;Name=$name;Fold=(Fold $name);Type=[Windows.Automation.ControlType]::$type;Rect=[pscustomobject]@{Left=$left;Top=$top;Width=$width;Height=$height;Right=$left+$width;Bottom=$top+$height};Offscreen=$false}}
@@ -230,6 +268,8 @@ public sealed class SpotifySearchPageTests
                     $drawn=if($t -ge $redrawnAgainAt){2}elseif($t -ge $redrawnAt){1}else{0}
                     if($homeRows){$rows+=Row (@(2,5,6)[$drawn]) 'Reproducir Mezcla Diaria 1' Button 400 300}
                     if($lateHome -and $t -ge 1.0){$rows+=Row (@(4,4,7)[$drawn]) 'Reproducir Descubrimiento Semanal' Button 350 420}
+                    if($bareBefore){$rows+=Row 8 'Reproducir' Button 700 300}
+                    if($cardBefore){$rows+=Row (@(13,15,17)[$drawn]) $query Group 800 240 200 200;$rows+=Row (@(14,16,18)[$drawn]) 'Reproducir' Button 820 300}
                 }
                 return ,$rows
             }

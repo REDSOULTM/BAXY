@@ -34,6 +34,7 @@ class Upstream:
         self.headers: list[dict] = []
         self.answers: list[dict] = []
         self.usage = USAGE
+        self.ends: list[str] = []  # per request: «whole», or «cut» when the translator closed it before the end
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -48,6 +49,7 @@ class Upstream:
                 if "status" in answer:
                     data = json.dumps({"type": "error", "error": {"type": answer.get("type", "invalid_request_error"), "message": answer["message"]}}).encode()
                     self.send_response(answer["status"])
+                    self.send_header("retry-after-ms", "1")  # a client that retries does so at once
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", str(len(data)))
                     self.end_headers()
@@ -55,7 +57,9 @@ class Upstream:
                     return
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
+                self.send_header("request-id", f"req_{len(outer.requests)}")
                 self.end_headers()
+                time.sleep(answer.get("first_after", 0))
 
                 def event(kind, value):
                     self.wfile.write(f"event: {kind}\ndata: {json.dumps({'type': kind, **value})}\n\n".encode())
@@ -63,6 +67,14 @@ class Upstream:
                 event("message_start", {"message": {
                     "id": "msg_1", "type": "message", "role": "assistant", "model": traductor.MODEL, "content": [],
                     "stop_reason": None, "stop_sequence": None, "usage": outer.usage}})
+                try:
+                    for _ in range(answer.get("pings", 0)):  # the API's ping events while the model thinks
+                        time.sleep(answer["every"])
+                        event("ping", {})
+                        self.wfile.flush()
+                except OSError:
+                    outer.ends.append("cut")
+                    return
                 stop = "end_turn"
                 for index, block in enumerate(answer["blocks"]):
                     if block["type"] == "text":
@@ -84,6 +96,7 @@ class Upstream:
                 event("message_delta", {"delta": {"stop_reason": answer.get("stop", stop), "stop_sequence": None},
                                         "usage": {"output_tokens": 50}})
                 event("message_stop", {})
+                outer.ends.append("whole")
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
@@ -149,8 +162,9 @@ def test_a_decision_becomes_a_messages_request_with_nothing_this_model_refuses(s
     assert not {"temperature", "top_p", "top_k", "min_p", "seed", "logprobs", "thinking", "id_slot"} & set(sent)
     assert sent["model"] == "claude-opus-5-5"
     assert sent["max_tokens"] == traductor.MIN_MAX_TOKENS
-    # EXT1 C: the mind's system text closes the prefix that never changes, with its own cache entry
-    assert sent["system"] == [{"type": "text", "text": "Eres BAXY", "cache_control": {"type": "ephemeral"}}]
+    # EXT1 C: the mind's system text closes the prefix that never changes, with its own cache entry. Feria 02-12 (6c): that
+    # entry lives an hour, so a person who speaks again after 5-60 min does not write the 69k-token prefix again.
+    assert sent["system"] == [{"type": "text", "text": "Eres BAXY", "cache_control": {"type": "ephemeral", "ttl": "1h"}}]
     assert sent["tools"][0]["input_schema"]["properties"] == {"query": {"type": "string"}}
     assert sent["output_config"] == {"effort": "medium"}
     assert sent["cache_control"] == {"type": "ephemeral"}
@@ -249,6 +263,50 @@ def test_the_ceiling_stops_the_calls_and_survives_a_restart_with_counts_only(sta
         post(url, "/v1/chat/completions", {"max_tokens": 768, "messages": [{"role": "user", "content": "x"}]})
     assert stopped.value.code == 402
     assert len(upstream.requests) == 1
+
+
+@pytest.mark.parametrize("streamed", [True, False])
+def test_a_request_the_mind_left_ends_the_call_to_the_api_and_its_spending_is_still_counted(stack, capfd, streamed):
+    """Feria 02-12, punto 16: a notice whose time ran out (or that gave way) leaves its request, and the translator went on
+    with the API's call to the end, paid whole, and then failed writing to a connection already closed."""
+    upstream, url, spend = stack
+    upstream.answers.append({"blocks": [{"type": "text", "text": "tarde"}], "pings": 40, "every": 0.1})
+    request = urllib.request.Request(url + "/v1/chat/completions", headers={"Content-Type": "application/json"},
+                                     data=json.dumps({"max_tokens": 768, "stream": streamed,
+                                                      "messages": [{"role": "user", "content": "x"}]}).encode())
+    with pytest.raises(OSError):
+        urllib.request.urlopen(request, timeout=0.5)
+    deadline = time.monotonic() + 6
+    while not upstream.ends and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert upstream.ends == ["cut"]  # 4 s of the model's work were not paid for nobody
+    deadline = time.monotonic() + 2
+    while not spend.total and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert spend.total > 0  # what the API read is paid, and the counter says it
+    assert "Traceback" not in capfd.readouterr().err
+
+
+def test_each_spending_row_says_the_wait_for_the_first_event_the_sdks_retries_and_the_request_id(tmp_path):
+    upstream = Upstream()
+    spend = traductor.Spend(tmp_path / "gasto.jsonl", 3.0)
+    client = anthropic.Anthropic(api_key="sk-prueba", base_url=upstream.url, max_retries=2)
+    server = traductor.serve(traductor.Translator(client, spend, "medium"), 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        upstream.answers += [{"status": 529, "type": "overloaded_error", "message": "busy"},
+                             {"blocks": [{"type": "text", "text": "secreto del modelo"}], "first_after": 0.2}]
+        post(f"http://127.0.0.1:{server.server_address[1]}", "/v1/chat/completions",
+             {"max_tokens": 768, "messages": [{"role": "user", "content": "secreto del dueño"}]})
+    finally:
+        server.shutdown()
+        upstream.server.shutdown()
+    text = (tmp_path / "gasto.jsonl").read_text(encoding="utf-8")
+    row = json.loads(text)
+    assert len(upstream.requests) == 2
+    assert row["retries"] == 1 and row["request_id"] == "req_2"
+    assert 0.2 <= row["first_s"] <= row["s"] + 0.05
+    assert "secreto" not in text
 
 
 class CompatibleUpstream:
@@ -1284,6 +1342,70 @@ def test_a_model_whose_prices_are_unknown_costs_nothing_on_the_counter_and_says_
     usage = type("U", (), {"input_tokens": 1000, "output_tokens": 1000})()
     assert traductor.cost(usage, "un-modelo") == 0.0
     assert traductor.cost(usage, "claude-opus-5-5") == pytest.approx(0.024)
+
+
+def test_a_cache_write_that_lives_an_hour_costs_twice_the_input_and_one_of_five_minutes_one_and_a_quarter():
+    """Prompt caching, «Economics»: a write costs 1.25x the input for 5 minutes and 2x for an hour."""
+    usage = type("U", (), {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0,
+                           "cache_creation_input_tokens": 1_000_000,
+                           "cache_creation": type("C", (), {"ephemeral_5m_input_tokens": 400_000,
+                                                            "ephemeral_1h_input_tokens": 600_000})()})()
+    assert traductor.cost(usage, "claude-opus-5-5") == pytest.approx(0.4 * 5.00 + 0.6 * 8.00)
+
+
+def _usage(written: int, hour: int) -> object:
+    return type("U", (), {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0,
+                          "cache_creation_input_tokens": written,
+                          "cache_creation": type("C", (), {"ephemeral_5m_input_tokens": 0,
+                                                           "ephemeral_1h_input_tokens": hour})()})()
+
+
+def test_every_cache_entry_of_an_hour_comes_before_every_entry_of_five_minutes():
+    """Prompt caching, «Mixing different TTLs»: an entry of an hour must come before one of 5 minutes (tools, then
+    system, then messages; the request's own cache_control is the last block). Feria 02-12, 6c reparo 5."""
+    sent = traductor.to_request({"tools": [TOOL], "messages": [
+        {"role": "system", "content": "Eres BAXY"}, {"role": "system", "content": "lectura aparte"},
+        {"role": "user", "content": [{"type": "text", "text": "mira"},
+                                     {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": TOOL["function"]["name"], "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "hecho"}, {"role": "user", "content": "y ahora"}]}, "medium")
+
+    def walk(blocks):
+        for block in blocks if isinstance(blocks, list) else []:
+            yield block
+            yield from walk(block.get("content"))
+
+    ttls = [block["cache_control"].get("ttl", "5m") for block in walk([*sent.get("tools", []), *sent["system"],
+                                                                        *sent["messages"]]) if "cache_control" in block]
+    ttls.append(sent["cache_control"].get("ttl", "5m"))
+    assert "1h" in ttls
+    assert ttls == sorted(ttls, key=lambda ttl: ttl != "1h")
+
+
+def test_after_a_fallback_mid_stream_the_hour_writes_are_never_more_than_all_the_writes():
+    """A message_delta after a mid-stream fallback replaces cache_creation_input_tokens, but the SDK keeps
+    message_start's cache_creation (anthropic/lib/streaming/_beta_messages.py): the hour then comes from the first model
+    and the total from the last. Feria 02-12, 6c reparo 4: no write is charged at less than nothing."""
+    assert traductor.cost(_usage(100_000, 600_000), "claude-opus-5-5") == pytest.approx(0.1 * 8.00)
+
+
+def test_the_spending_row_keeps_the_writes_that_live_an_hour(tmp_path):
+    spend = traductor.Spend(tmp_path / "gasto.jsonl", float("inf"))
+    message = type("M", (), {"model": "claude-opus-5-5", "stop_reason": "end_turn",
+                             "usage": _usage(1_000_000, 600_000)})()
+    spend.add(message, 1.0)
+    row = json.loads((tmp_path / "gasto.jsonl").read_text(encoding="utf-8"))
+    assert row["cache_write"] == 1_000_000 and row["cache_write_1h"] == 600_000
+    assert row["usd"] == pytest.approx(0.4 * 5.00 + 0.6 * 8.00)
+
+
+def test_a_cache_read_costs_what_each_model_lists_for_it():
+    """The Claude API skill's table (cached 2026-11-03): cache reads are 0.20 on Opus 5.5 and 0.10 on Sonnet 5.5."""
+    usage = type("U", (), {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 1_000_000,
+                           "cache_creation_input_tokens": 0})()
+    assert traductor.cost(usage, "claude-opus-5-5") == pytest.approx(0.20)
+    assert traductor.cost(usage, "claude-sonnet-5-5") == pytest.approx(0.10)
 
 
 @pytest.mark.skipif(not MIND_PYTHON.is_file(), reason="the mind's runtime is not on this machine")

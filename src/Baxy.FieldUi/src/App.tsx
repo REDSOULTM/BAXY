@@ -12,7 +12,7 @@ import { AvatarVid } from './components/AvatarVid';
 import { useLipActive } from './lip';
 import { liveParts } from './live';
 import { Globe, Icon } from './components/Icon';
-import { answersOf, answersShort, apiSaid, cardProfileText, causeText, localProblemWords, noWakeText, TUNED_PROBLEM, type Answers, type FailureMemory, type FailureRead } from './causes';
+import { answersOf, answersShort, apiSaid, cardProfileText, causeText, localProblemWords, noWakeText, talkHint, TUNED_PROBLEM, type Answers, type FailureMemory, type FailureRead } from './causes';
 import { refusalSaid, type Failing } from './externalErrors';
 import { draftKeys, draftTab } from './drafts';
 import { Panel } from './components/Panel';
@@ -813,7 +813,7 @@ export default function App() {
             </div>
           </div>
           <div className="bx-right">
-            <Chat items={s.items} title={title} meta={meta} busy={state === 'thinking'} onAnswer={answer} onRing={ring} onCollapse={collapse} onNew={onNewChat} onHistory={() => openPanel('sessions')} stepsOpen={look.steps} />
+            <Chat items={s.items} title={title} meta={meta} busy={state === 'thinking'} onAnswer={answer} onRing={ring} onCollapse={collapse} onNew={onNewChat} onHistory={() => openPanel('sessions')} hint={talkHint(t, shownMic, s.voice.no_wake === true)} stepsOpen={look.steps} />
           </div>
         </div>
       </div>

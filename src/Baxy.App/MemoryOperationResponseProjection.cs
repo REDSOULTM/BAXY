@@ -10,8 +10,11 @@ namespace Baxy.App;
 
 internal sealed record MemoryOperationResponseProjection(string Message)
 {
-    private const int MaximumMessageLength = 16_384;
+    // Twenty records at their longest (about 14 000 characters) plus what BAXY knows of itself (about 2 500).
+    private const int MaximumMessageLength = 20_480;
     private const int MaximumProjectedRecords = 20;
+    private const int MaximumBaxyFactUtf8Bytes = 256;
+    private const int MaximumBaxyAboutUtf8Bytes = 4096;
     private const int MaximumRecordCount = 512;
     private const int MaximumSelectorUtf8Bytes = 256;
     private const int MaximumLabelUtf8Bytes = 512;
@@ -596,12 +599,18 @@ internal sealed record MemoryOperationResponseProjection(string Message)
         // Al máximo 11.2: an exact recall says whether its records are the ones it named.
         bool saysExact = payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("exactMatch", out _);
         bool exact = false;
+        // Uso real 2026-12-01: a recall also says what BAXY knows of itself (the core's BaxyOwnFacts).
+        bool saysBaxy = payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("baxy", out _);
+        JsonObject? baxy = null;
         if (!HasExactProperties(
                 payload,
-                saysExact
-                    ? ["version", "records", "count", "totalCount", "offset", "limit", "exactMatch"]
-                    : ["version", "records", "count", "totalCount", "offset", "limit"])
+                [
+                    "version", "records", "count", "totalCount", "offset", "limit",
+                    .. saysExact ? ["exactMatch"] : Array.Empty<string>(),
+                    .. saysBaxy ? ["baxy"] : Array.Empty<string>(),
+                ])
             || (saysExact && !TryGetBoolean(payload, "exactMatch", out exact))
+            || (saysBaxy && !TryProjectBaxyFacts(payload.GetProperty("baxy"), out baxy))
             || !HasVersionOne(payload)
             || !payload.TryGetProperty("records", out JsonElement records)
             || records.ValueKind != JsonValueKind.Array
@@ -635,7 +644,36 @@ internal sealed record MemoryOperationResponseProjection(string Message)
             values.Add(value);
         }
 
-        projected = new ProjectedRecords(values, totalCount, offset, saysExact ? exact : null);
+        projected = new ProjectedRecords(values, totalCount, offset, saysExact ? exact : null, baxy);
+        return true;
+    }
+
+    // The version, the site and the manual always; the repository only when distribution.json names one.
+    private static bool TryProjectBaxyFacts(JsonElement facts, out JsonObject? projected)
+    {
+        projected = null;
+        bool namesRepository = facts.ValueKind == JsonValueKind.Object && facts.TryGetProperty("repository", out _);
+        string repository = string.Empty;
+        if (!HasExactProperties(
+                facts,
+                namesRepository ? ["version", "repository", "website", "about"] : ["version", "website", "about"])
+            || !TryGetBoundedText(facts, "version", MaximumBaxyFactUtf8Bytes, allowEmpty: false, out string version)
+            || (namesRepository
+                && !TryGetBoundedText(facts, "repository", MaximumBaxyFactUtf8Bytes, allowEmpty: false, out repository))
+            || !TryGetBoundedText(facts, "website", MaximumBaxyFactUtf8Bytes, allowEmpty: false, out string website)
+            || !TryGetBoundedText(facts, "about", MaximumBaxyAboutUtf8Bytes, allowEmpty: false, out string about))
+        {
+            return false;
+        }
+
+        projected = new JsonObject { ["version"] = version };
+        if (namesRepository)
+        {
+            projected["repository"] = repository;
+        }
+
+        projected["website"] = website;
+        projected["about"] = about;
         return true;
     }
 
@@ -730,7 +768,9 @@ internal sealed record MemoryOperationResponseProjection(string Message)
     {
         if (projected.TotalCount == 0)
         {
-            return TurnVisibleFacts.Failure("memory_none");
+            return TurnVisibleFacts.Failure(
+                "memory_none",
+                projected.Baxy is { } own ? new JsonObject { ["baxy"] = own.DeepClone() } : null);
         }
 
         var records = new JsonArray();
@@ -774,6 +814,10 @@ internal sealed record MemoryOperationResponseProjection(string Message)
         if (projected.ExactMatch is bool exactMatch)
         {
             extra["exactMatch"] = exactMatch;
+        }
+        if (projected.Baxy is { } baxy)
+        {
+            extra["baxy"] = baxy.DeepClone();
         }
 
         return shown == 0 && unnamed == 0
@@ -1130,5 +1174,6 @@ internal sealed record MemoryOperationResponseProjection(string Message)
         IReadOnlyList<ProjectedRecord> Records,
         int TotalCount,
         int Offset,
-        bool? ExactMatch);
+        bool? ExactMatch,
+        JsonObject? Baxy);
 }
