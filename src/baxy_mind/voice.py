@@ -155,6 +155,17 @@ PLAYED_SAME_WORD = 0.7
 BEHIND_BLOCKS = 1
 NO_COMMAND_S = 4.0      # after the trigger, time for the request to start
 DIRECT_WAIT_S = 6.0     # direct mode (microphone button): time for the request to start
+# VOZ_INTERRUMPIR B: after BAXY asked (the model's question, a confirmation waiting) and fell silent, time for the answer
+# to start without «Baxy». Alexa's Follow-Up Mode listens ~5 s, Google's Continued Conversation 8-10 s
+# (VOZ_INTERRUMPIR_FUENTES.md): the shortest, since the person was just asked and nothing else is heard.
+FOLLOW_S = 5.0
+# Conversación continua: the close (voice.cancel_listen: an alarm due, the switch turned off) found something in the
+# window that may be voice (a cough or a click in the tail the window leaves out, Silero's first soft marks of someone
+# starting): while there is only that, the window closes this long after the close, not after the 8-30 s of the owner's
+# setting. Once there is voice the end of a request takes for speech, the end of the phrase and MAX_S decide, as after
+# «Baxy». The person who was starting to speak has said a syllable well within it; a false alarm holds the window (and
+# an alarm due) this long at most.
+CLOSE_GRACE_S = 2.0
 MAX_S = 12.0
 KEEP_S = 30.0
 # An open microphone sends a block every 100 ms, BAXY speaking or not; one that sends nothing this long (unplugged, its
@@ -464,10 +475,13 @@ def load_wake(wake: Path) -> StaggeredWake:
 
 
 class _HeldCall(NamedTuple):
-    """F44: a firing with the PC playing: when the word was, its detection and when to check it (seconds heard)."""
+    """F44: a firing with the PC playing: when the word was, its detection, when to check it (seconds heard) and whether
+    BAXY was speaking (its tail and the output's latency included: Speech.speaking holds them), or had not yet fallen
+    silent when the word was heard (a block still waiting when the flag went down: Voice._spoke_until)."""
     start: float
     detection: Any
     due: float
+    baxy_spoke: bool
 
 
 class EitherWake:
@@ -853,6 +867,24 @@ class Voice:
 
     _wake_log: WakeLog | None = None  # development only (BAXY_WAKE_LOG_DIR)
     _wake_logged: str | None = None   # the wake log's key of the open request's «Baxy»
+    _window = False                   # B: the request open is the window after BAXY asked, not a «Baxy» (_reset)
+    # B: the speech generation of the answer that asks something (say): its end opens the window, and a cancel since (the
+    # App's, or the person's call) moves the generation on, so the mark is never taken by another answer. None: none.
+    _follow: int | None = None
+    # Conversación continua (1.5.11, fase A): the seconds the window that answer opens lasts, and whether what is said in
+    # it carries followUp's mark (FOLLOW_NOTE: only the model's question with «Contestar sin decir "Baxy"»). Taken with
+    # the mark (say) and kept by the window it opens (_open_window). ``continuous``: the window is (also) «Conversación
+    # continua»'s, and what is said in it is told to the App with that mark (voice.transcript «continuous»), for the App
+    # alone: the model gets the request as after «Baxy».
+    _follow_s = FOLLOW_S
+    _follow_note = True
+    _follow_continuous = False
+    _window_s = FOLLOW_S
+    _window_note = True
+    _window_continuous = False
+    _window_open = 0.0
+    # A: the generation the cancel for the person's call made (_silence); only the answer that cancel cut is told (_cut)
+    _cutting: int | None = None
     _turn: voice_turn.Turn | None = None  # the turn model (_load_turn); without it the hanging words set the wait
     _turn_heard: tuple[float, float | None] | None = None  # the end of voice the turn model heard, and its verdict
     _recent: Recent | None = None     # what is kept of what was heard (built on the first reset)
@@ -864,12 +896,24 @@ class Voice:
     _tail_said: tuple[float, Heard] | None = None  # VOZ1: the end of the voice in the call's tail, and its words
     # T1C2: an end of voice, and whether the recognizer heard words in what was said up to it (None: asked, not yet)
     _heard_at: tuple[float, bool | None] | None = None  # Voice._said_in_hold
+    # A bis: «Conversación continua»'s window takes no voice as the start of a request while what the PC plays has voice
+    # (_own_audio). ``_own_vad``: Silero on the reference, built at the first such window (_load gives how); the others
+    # live while that window is heard and no request began in it: _own_audio drops ``_own_gain`` at the first block
+    # after the window closed (at its time, _finish) or a request began in it; _reset, and «Baxy» said over it, too.
+    _own_vad_make: Callable[[], Vad] | None = None
+    _own_vad: Vad | None = None
+    _own_gain: voice_echo.ReferenceGain | None = None  # the reference raised for Silero (a loopback at 8 % is -61 dBFS)
+    _own_until = -math.inf            # until when what plays counts as having voice (OWN_AUDIO_HOLD_S past its last)
+    _own_told = False                 # voice_window_own_audio told for this window
 
     def __init__(self, write: Callable[[dict[str, Any]], None],
                  on_spoken: Callable[[float, float, bool], None] = lambda *_spoken: None,
                  on_early: Callable[[int, str | None], None] | None = None, early_s: float = 0.0,
-                 on_wake: Callable[[], None] | None = None) -> None:
+                 on_wake: Callable[[], None] | None = None, on_cut: Callable[[str], None] | None = None) -> None:
         self._write = write
+        # A: what sounded of an answer the person cut by calling BAXY over it, for the mind (Mind.heard_only)
+        self._on_cut = on_cut
+        self._told_follow = False       # B: the last transcript told was said in the window, without «Baxy»
         # Al máximo, palancas 2 y 5 (early.py): what was said, told to the mind once the person has been silent
         # ``early_s`` (an early transcript, numbered; None takes it back when they go on), and «Baxy» heard. Neither
         # reaches the App: the request still ends after END_SILENCE_S with its own transcript, as before.
@@ -901,6 +945,8 @@ class Voice:
         self._stt_retrying = False
         self._mode = "off"
         self._resume = "off"            # the mode a direct request returns to
+        # Interrumpir hablando (VOZ_INTERRUMPIR_DISENO.md, A): the owner's switch for hearing «Baxy» while BAXY speaks
+        self._barge_in = False
         self._stream: Any = None
         # The echo cancellation (voice_echo.py): wanted by the owner's switch (voice.start), asked when the open
         # microphone was opened, and the stage with its closing while it runs.
@@ -917,7 +963,7 @@ class Voice:
         self._wake_log = WakeLog.from_env()
         self._reset()
         self._on_spoken = on_spoken
-        self.speech = Speech(self._speaking, self._sounding, self._lip)
+        self.speech = Speech(self._speaking, self._sounding, self._lip, self._cut)
         threading.Thread(target=self._load, name="voice-load", daemon=True).start()
         threading.Thread(target=self._listen, name="voice", daemon=True).start()
 
@@ -933,10 +979,20 @@ class Voice:
                 "wake": self._detector is not None, "tts": self.speech.ready,
                 "pending": not self._loaded.is_set(), "echo": echo is not None and not lost,
                 "echo_off": self._echo_off or lost,
+                # Revisión voz 1.5.11: «Interrumpir hablando» is on and cannot work: without the stage the ear is deaf
+                # while BAXY speaks (_hears), so the switch does nothing; the App reads it here.
+                "barge_in_off": self._barge_in and self._mode == "wake" and (echo is None or lost),
                 # Encargo 10 (punto 6): the ear or the voice is not loaded for want of memory, and will be retried.
                 "deferred": bool(self.deferred or self.speech.deferred),
                 # Uso 95: what the ear needs and found left to commit while it waits for memory (the App says it).
                 "memory": self._stt_memory if self.deferred else None}
+
+    def followed(self, text: str) -> bool:
+        """B: whether ``text`` is the transcript told last and it was said in the window after BAXY asked, without
+        «Baxy» (taken once; before unsure, which takes the transcript)."""
+        with self._lock:
+            followed, self._told_follow = self._told_follow, False
+            return followed and bool(self._told.text) and self._told.text == text.strip()
 
     def unsure(self, text: str) -> list[tuple[str, float]]:
         """The words the ear was not sure of when ``text`` is the transcript it told last (taken once): the App's
@@ -945,9 +1001,10 @@ class Voice:
             told, self._told = self._told, Heard("")
         return told.unsure() if told.text and told.text == text.strip() else []
 
-    def start(self, mode: str, echo_cancel: bool = True) -> bool:
+    def start(self, mode: str, echo_cancel: bool = True, barge_in: bool = True) -> bool:
         """``echo_cancel``: the owner's switch for taking out what the PC plays (voice_echo.py); a start with the
-        microphone open and the switch changed opens it again with or without the stage."""
+        microphone open and the switch changed opens it again with or without the stage. ``barge_in``: the owner's
+        switch for calling BAXY while it speaks (_hears)."""
         self._loaded.wait(60)
         self._retry_recognizer()
         if mode not in ("wake", "direct") or self._recognizer is None or not self._input \
@@ -955,6 +1012,7 @@ class Voice:
             return False
         with self._lock:
             self._echo_wanted = voice_echo.wanted(echo_cancel)
+            self._barge_in = barge_in
             if mode == "direct":
                 self._resume = "wake" if self._mode == "wake" else self._resume if self._mode == "direct" else "off"
             self._mode = mode
@@ -965,6 +1023,10 @@ class Voice:
                 self.failure = f"microphone: {error!r}"
                 self._mode = "off"
                 return False
+            if self._barge_in and mode == "wake" and self._echo is None:
+                sys.stderr.write("baxy_mind_renew_voice: barge-in is on without the echo stage: BAXY cannot be called "
+                                 "while it speaks (status barge_in_off)\n")
+                sys.stderr.flush()
         self._state()
         return True
 
@@ -985,8 +1047,88 @@ class Voice:
     def _speaking(self, speaking: bool) -> None:
         if speaking:
             with self._lock:
-                self._reset()  # what was heard up to now is not mixed with what is said after BAXY speaks
+                if self._barge_in and self._mode == "wake" and self._start is not None and not self._window:
+                    # A: an answer still on its way when the person called over BAXY starts to sound: the person has
+                    # the floor, so it is silenced and their request goes on.
+                    self._silence()
+                else:
+                    follow = self._follow  # the mark of the answer that starts to sound is that answer's (say)
+                    self._reset()  # what was heard up to now is not mixed with what is said after BAXY speaks
+                    self._follow = follow
+        else:
+            with self._lock:
+                # F44: the microphone's audio up to what it captured now is what it heard while BAXY sounded (its tail
+                # and the output's latency included); blocks still waiting are heard later, with the flag already down
+                self._spoke_until = (self._total + self._blocks.qsize() * BLOCK) / RATE
+                self._open_window()
         self._state()
+
+    def say(self, text: str, notice: bool = False, follow: bool = False, listen: float = 0.0) -> bool:
+        """voice.speak. ``follow`` (B): the answer asks the person something (the App marks only the model's question);
+        once BAXY falls silent with nothing more to say, the ear listens FOLLOW_S without «Baxy». The mark is set with
+        the speak, under the lock _speaking takes, so a short answer never ends before it (revisión voz 1.5.11).
+        ``listen`` (Conversación continua, fase A): the owner's seconds after any answer the App marks (never a
+        confirmation waiting, never in a call); what is said then is a request as after «Baxy», with no note. With
+        both, the longer window, and the question keeps its note."""
+        with self._lock:
+            accepted = self.speech.speak(text, notice=notice)
+            if accepted and (follow or listen > 0) and self._mode == "wake":
+                self._follow = self.speech.generation
+                self._follow_s = max(FOLLOW_S if follow else 0.0, listen)
+                self._follow_note = follow
+                self._follow_continuous = listen > 0
+        return accepted
+
+    def cancel_listen(self) -> None:
+        """Reparo 1 (revisión de cand-1511c): the window of «Conversación continua» in which nobody has started to speak
+        is no request; it closes now (an alarm due, a line of the App's own, a request typed, the switch turned off).
+        One the person already speaks in goes on, as a request after «Baxy» does: no «Baxy» was said in it, so its first
+        words count from the first block (no call's tail). Not open yet (BAXY still says the answer), the continuous mark
+        is dropped. followUp does not change: the window after BAXY's question keeps FOLLOW_S from its opening, never
+        less; with both switches the close cuts it back to that, whatever was heard in it. Tercera ronda: what may be
+        voice (Silero's soft marks, before any speaker level) keeps a continuous window CLOSE_GRACE_S more, not all of its
+        seconds; the continuous mark of an answer still to come is dropped either way."""
+        with self._lock:
+            self._follow = self._follow if self._follow_note else None
+            self._follow_s = FOLLOW_S
+            self._follow_continuous = False
+            if not self._window or self._start is None:
+                return
+            now = self._total / RATE
+            if self._window_note:
+                self._window_s, self._window_continuous = FOLLOW_S, False  # followUp's window, no longer the continuous
+            if self._soft[self._at(self._start):].any():
+                if not self._window_note:
+                    self._window_s = min(self._window_s, now - self._window_open + CLOSE_GRACE_S)
+                return
+            if self._window_note and now - self._window_open < FOLLOW_S:
+                return
+            self._reset()
+        self._state()
+
+    def _open_window(self) -> None:
+        if self._follow is None or not self.speech.idle():
+            return  # a notice before the answer ended: the window opens when the answer does
+        follow, self._follow = self._follow, None
+        if (follow != self.speech.generation or self._mode != "wake" or self._start is not None
+                or self._held_call is not None):
+            return  # the answer that asked was cancelled since (the App, or the person's call): it asks nothing now
+        self._reset()
+        self._window = True
+        self._window_s, self._window_note = self._follow_s, self._follow_note
+        self._window_continuous = self._follow_continuous
+        self._start = self._total / RATE  # a request opened now, as a «Baxy» heard at this instant
+        self._window_open = self._start
+        if self._window_continuous and not self._window_note and self._echo is not None and self._own_vad_make is not None:
+            # A bis: a fresh state, so the tail of BAXY's own voice (taken out before, _hears) is not counted again
+            try:
+                self._own_vad = self._own_vad or self._own_vad_make()
+            except Exception as error:  # noqa: BLE001 - without it, the window hears as before A bis
+                sys.stderr.write(f"baxy_mind_renew_voice: no Silero for the reference: {error!r}\n")
+                sys.stderr.flush()
+                return
+            self._own_vad.reset()
+            self._own_gain, self._own_until, self._own_told = voice_echo.ReferenceGain(), -math.inf, False
 
     # --- loading --------------------------------------------------------------------------------------------------
 
@@ -994,6 +1136,7 @@ class Voice:
         try:
             import sherpa_onnx
             self._vad = Vad(sherpa_onnx)
+            self._own_vad_make = lambda: Vad(sherpa_onnx)
             self._hear_from(lambda: Vad(sherpa_onnx))
             self._load_turn()
             # V132: none given (the App names none when the product's is gone or changed) is no wake word, never the
@@ -1207,6 +1350,7 @@ class Voice:
 
     def _reset(self) -> None:
         self._heard += 1                # a transcription of what was heard before is not told
+        self._follow = None             # B: kept only across an answer starting to sound (_speaking)
         self._early_back()
         if self._recent is None:
             self._recent = Recent(int(KEEP_S * RATE))
@@ -1223,6 +1367,9 @@ class Voice:
         self._tail_said = None
         self._heard_at = None
         self._held_call: _HeldCall | None = None  # F44: a firing waiting to know whether the PC played the word
+        self._spoke_until = -math.inf   # F44: where BAXY last fell silent, in the time heard since this reset
+        self._window = False
+        self._own_gain = None           # A bis: no continuous window is heard for a request's start (_own_audio)
         self._lost_at = None
         self._played_span, self._played_said = None, ""
         self._wake_at = 0.0            # when the detector was last reset (its times count from there)
@@ -1249,7 +1396,7 @@ class Voice:
                     heard = self._heard
                     if self._wake_log is not None:
                         self._wake_log.hear(block)
-                    job = self._feed(block) if self._mode != "off" and not self.speech.speaking else None
+                    job = self._feed(block) if self._hears() else None
                     call = self._call_to_check()
                     span, self._played_span = self._played_span, None
                 if call is not None:
@@ -1277,6 +1424,31 @@ class Voice:
                         self._lost_at = total / RATE
                 self._not_heard(len(block), error)
 
+    def _silence(self) -> None:
+        self._follow = None             # the person took the floor: what was asked opens no window
+        self._cutting = self.speech.cancel()
+
+    def _cut(self, said: str, played: int) -> None:
+        """The speech thread: an answer said in generation ``played`` was cut while it sounded; ``said``, the takes that
+        sounded to their end. Told to the mind only when the person's call cut it, that is, when the cancel that cut it
+        (the one that made ``played + 1``) was _silence's (a typed message or the App's cancel shows the whole text).
+        Any cut takes the mark: one whose cancel cut nothing that sounded (a notice, an answer not yet sounding) is
+        never taken for the next cancel's (revisión voz 1.5.11)."""
+        with self._lock:
+            cutting, self._cutting = self._cutting, None
+        if cutting is not None and cutting == played + 1 and self._on_cut is not None:
+            self._on_cut(said)
+
+    def _hears(self) -> bool:
+        """Whether a block is heard now. While BAXY speaks, only to call it over its voice (VOZ_INTERRUMPIR_DISENO.md,
+        A): wake mode, the owner's switch on, and the stage open, so the detector hears the cancelled signal (on the raw
+        microphone it fired with BAXY's voice and missed the person: LIMITES_DE_BAXY.md, 0 of 3 «Baxi, para»). No
+        request is open then (_speaking reset the ear), so only the detector and the VAD's buffer hear: a firing goes
+        through F44 and opens the request as any other (_open_call silences BAXY)."""
+        if self._mode == "off":
+            return False
+        return not self.speech.speaking or (self._barge_in and self._mode == "wake" and self._echo is not None)
+
     def _not_heard(self, samples: int, error: Exception) -> None:
         sys.stderr.write(f"baxy_mind_renew_voice: {datetime.datetime.now().isoformat(timespec='milliseconds')}"
                          f" a block of {samples * 1000 // RATE} ms was not heard: {error!r}\n")
@@ -1291,29 +1463,39 @@ class Voice:
             return None
         waiting_s = self._blocks.qsize() * BLOCK / RATE
         far = self._echo.played(voice_echo.PLAYED_BACK_S + self._played_hold() + waiting_s)
-        return far, len(far) / RATE - waiting_s - (self._total / RATE - held.start)
+        return far, len(far) / RATE - waiting_s - (self._total / RATE - held.start), held.baxy_spoke
 
     def _played_hold(self) -> float:
         """How long a firing waits for F44's check: what its package asked for (load_wake). A detector that decides as
         it hears finds the word on the reference at once; one that decides by chunks needs the second."""
         return getattr(self._detector, "played_hold_s", voice_echo.PLAYED_HOLD_S)
 
-    def _played_it(self, far: np.ndarray, word_at: float) -> bool:
+    def _played_it(self, far: np.ndarray, word_at: float, baxy_spoke: bool) -> bool:
         """F44: whether the word is in what the PC played when the microphone heard it (``word_at``, seconds into ``far``,
         PLAYED_NEAR_S around it: not BAXY's own «soy Baxy» or a video's a moment earlier, with the person answering):
         the detector on the reference, level brought to the detector's own (the loopback carries Windows' volume), the
-        whole of it at once. A check that fails lets the call through: a call lost is worse than a word answered that
-        the person sees was not theirs."""
+        whole of it at once. The word counts when the twin fires; with BAXY speaking (``baxy_spoke``), also when it scores
+        a frame from voice_echo.PLAYED_P on, if its detector keeps them (scores): BAXY's «Baxy» inside a file's name
+        scored under the package's bar on the reference while its echo fired on the microphone (live 03-12). Another
+        sound of the PC is held to the bar: a video's or a song's frames near it would swallow the person's call. A check
+        that fails lets the call through: a call lost is worse than a word answered that the person sees was not
+        theirs."""
         try:
             if self._played_twin is None:
                 self._played_twin = self._detector.twin()
             twin = self._played_twin
             twin.reset()
+            scores = getattr(twin, "scores", None) if baxy_spoke else None
+            if scores is not None:
+                scores()  # from here on it keeps them
             peak = float(np.max(np.abs(far)))
             raised = far * np.float32(WAKE_TARGET / max(peak, 1e-9))
-            return any(abs(detection.time_s - word_at) <= voice_echo.PLAYED_NEAR_S
-                       for at in range(0, len(raised) - BLOCK + 1, BLOCK)
-                       for detection in twin.accept(raised[at:at + BLOCK]))
+            if any(abs(detection.time_s - word_at) <= voice_echo.PLAYED_NEAR_S
+                   for at in range(0, len(raised) - BLOCK + 1, BLOCK)
+                   for detection in twin.accept(raised[at:at + BLOCK])):
+                return True
+            return scores is not None and any(p >= voice_echo.PLAYED_P and t >= 0  # under 0: the primer's frames
+                                              and abs(t - word_at) <= voice_echo.PLAYED_NEAR_S for t, p in scores())
         except Exception as error:  # noqa: BLE001
             sys.stderr.write(f"baxy_mind_renew_voice: the wake word could not be looked for in what was played: "
                              f"{error!r}\n")
@@ -1336,10 +1518,13 @@ class Voice:
         if far is None or not far.any():
             self._open_call(start, detection)
             return
-        self._held_call = _HeldCall(start, detection, self._total / RATE + self._played_hold())
+        self._held_call = _HeldCall(start, detection, self._total / RATE + self._played_hold(),
+                                    self.speech.speaking or start <= self._spoke_until)
 
     def _open_call(self, start: float, detection: Any) -> None:
         lag = self._total / RATE - start
+        if self.speech.speaking:
+            self._silence()  # A: called over its voice, BAXY stops at its next 30 ms block, without the App
         self._start = start
         self._partial = ""  # a new request's live caption is told even when it repeats the last one
         # T1C4: what the recognizer heard in the last call's hold and tail is not this call's (_hold_unheard): a call
@@ -1356,7 +1541,10 @@ class Voice:
 
     def _feed(self, block: np.ndarray) -> tuple[np.ndarray, float | None, Callable[[Heard], None]] | None:
         marks = self._vad.marks(block, settle=self._start is None and self._held_call is None)
-        self._recent.add(block, marks, self._vad.first)
+        first = self._vad.first
+        if self._own_gain is not None:
+            marks, first = self._own_audio(block, marks, first)
+        self._recent.add(block, marks, first)
         self._audio, self._speech, self._soft = self._recent.audio, self._recent.speech, self._recent.first
         self._total += len(block)
         self._first = self._total - len(self._audio)
@@ -1372,14 +1560,43 @@ class Voice:
             if self._wake_log is not None:
                 self._wake_log.scores([(now - self._wake_at - t, p) for t, p in self._detector.scores()],
                                       [now - self._wake_at - d.time_s for d in detections])
+            if self._own_gain is not None and detections and now <= self._own_until:
+                # A bis: «Baxy» said over a voice playing in the continuous window, which hears no voice then: the window
+                # gives way and the call goes as any other, through F44 (its audio is still held: no reset); the App is
+                # told the window closed now, so a call F44 drops leaves no «Te escucho…» open (as _finish's then)
+                self._own_gain, self._window, self._start = None, False, None
+                self._state()
             if self._start is None and self._held_call is None and detections:
                 self._heard_call(self._wake_at + detections[0].time_s, detections[0])
+        self._slide_window()
         start = self._start
         if start is not None and self._over(start):
             return self._finish(start)
         if start is not None:
             return self._early(start) or self._said_in_hold(start) or self._said_in_tail(start) or self._live(start)
         return None
+
+    def _own_audio(self, block: np.ndarray, marks: np.ndarray, first: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """A bis: in «Conversación continua»'s window, before a request began, voice heard while what the PC plays has
+        voice (Silero on the reference, held OWN_AUDIO_HOLD_S) is not voice: a video talking does not begin one, the
+        person says «Baxy» (VOZ_INTERRUMPIR_DISENO.md). Only form: when voice played, not what it said. A request begun
+        goes on whatever plays later; followUp's window (cancel_listen can make the window its) is as before."""
+        if not self._window_continuous or self._start is None or self._request_voice(self._start):
+            self._own_gain = None
+            return marks, first
+        now = (self._total + len(block)) / RATE
+        # The reference of this block: the stage keeps one per block, and those still queued came after it.
+        far = self._echo.played((1 + self._blocks.qsize()) * BLOCK / RATE)[:len(block)]
+        if far.any() and self._own_vad.marks(self._own_gain(far)).any():
+            self._own_until = now + voice_echo.OWN_AUDIO_HOLD_S
+        if now > self._own_until:
+            return marks, first
+        if marks.any() and not self._own_told:
+            self._own_told = True
+            sys.stderr.write("baxy_mind_renew_voice: voice_window_own_audio\n")  # counted live: no words, no audio
+            sys.stderr.flush()
+        none = np.zeros(len(block), bool)
+        return none, none
 
     def _told_wake(self, detection: Any, lag_s: float, how: str = "") -> None:
         """Each «Baxy» heard, on stderr (the App keeps it in mind-stderr.log): when, the detector's probability, how
@@ -1398,6 +1615,8 @@ class Voice:
         now = self._total / RATE
         if now - self._partial_at < PARTIAL_S or now - start < WORD_TAIL_S + PARTIAL_S or self._early_at is not None:
             return None  # an early transcript is the caption of the silence after it
+        if self._own_gain is not None and now <= self._own_until:
+            return None  # A bis: the continuous window takes no voice now; what it hears is the PC's, not a caption
         if self._blocks.qsize() > BEHIND_BLOCKS:
             return None  # behind the microphone: the caption waits for the blocks (BEHIND_BLOCKS)
         self._partial_at = now
@@ -1516,6 +1735,17 @@ class Voice:
         with self._lock:
             return not self.speech.speaking and (self._start is None or self._voice_end(self._start) is None)
 
+    def _slide_window(self) -> None:
+        """Conversación continua: a window longer than FOLLOW_S in which nobody has spoken yet keeps its request opened
+        at most FOLLOW_S back, so what is said late in it is heard as said FOLLOW_S after a «Baxy» (its audio, MAX_S
+        and the KEEP_S kept are those of any request), not with the whole silence before it."""
+        start = self._start
+        if start is None or not self._window or self._window_s <= FOLLOW_S:
+            return
+        now = self._total / RATE
+        if now - start > FOLLOW_S and self._voice_end(start) is None:
+            self._start = now - FOLLOW_S
+
     def _over(self, start: float) -> bool:
         if self._released:
             return True
@@ -1524,6 +1754,8 @@ class Voice:
             return True
         end = self._voice_end(start)
         if end is None:
+            if self._window:
+                return now - self._window_open >= self._window_s  # nobody spoke in the window: it closes
             return now - start >= (NO_COMMAND_S if self._mode == "wake" else DIRECT_WAIT_S)
         # OID1 (real use, 2026-11-18: a dictated message cut right after «para»): the end of voice is read again on every
         # block with the speaker's level of the moment, and it can move back a block after the early transcript was
@@ -1660,11 +1892,15 @@ class Voice:
             early = early or self._tail_said[1]
         self._start = None
         self._early_at = None  # the request's own transcript says whether the early one stands (early.py)
+        window, self._window = self._window, False
+        note = self._window_note  # Conversación continua: a window after any answer tells a plain request
+        continuous = window and self._window_continuous
         wake = self._mode == "wake"
         begin = max(0.0, start - BEFORE_S) if wake else 0.0
         stop = self._total / RATE if voiced_enough and early is None else begin
         logged, self._wake_logged = self._wake_logged, None
-        self._event("transcribing")
+        if voiced_enough or not window:
+            self._event("transcribing")  # a window nobody spoke in closes without it
         # F44: what the PC played over the request is decoded too, only when it played something (_listen).
         far = self._echo.played(self._total / RATE - begin) if self._echo is not None and voiced_enough else None
         self._played_span = far if far is not None and far.any() else None
@@ -1681,10 +1917,15 @@ class Voice:
             if logged is not None and self._wake_log is not None:
                 self._wake_log.turn(logged, heard.text, voiced_enough)
             if heard.text:
-                self._told = heard
+                self._told, self._told_follow = heard, window and note
                 # VIS3: and whether the ear was unsure of any of its words (what the mind is told, Voice.unsure): the App
                 # names a conversation by its first words, and does not by words it was not sure it heard
-                self._write({"type": "voice.transcript", "text": heard.text, "unsure": bool(heard.unsure())})
+                message = {"type": "voice.transcript", "text": heard.text, "unsure": bool(heard.unsure())}
+                if window and note:
+                    message["follow"] = True  # B: said without «Baxy», in the window after BAXY asked
+                if continuous:
+                    message["continuous"] = True  # heard in «Conversación continua»'s window: the App counts its chain
+                self._write(message)
             if not wake:
                 # A direct request is one utterance; the voice goes back to what it was doing before.
                 self._mode = self._resume
@@ -1750,4 +1991,4 @@ class Voice:
 
     def _state(self) -> None:
         self._write({"type": "voice.event", "event": "state", "mode": self._mode,
-                     "speaking": self.speech.speaking})
+                     "speaking": self.speech.speaking, "window": self._start is not None and self._window})

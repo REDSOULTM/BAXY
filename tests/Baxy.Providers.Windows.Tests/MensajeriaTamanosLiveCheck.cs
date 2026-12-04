@@ -93,18 +93,19 @@ public sealed class MensajeriaTamanosLiveCheck
                 }).ToArray();
                 cell["composerFound"] = WindowsDesktopMessagingAutomation.ComposerField(fields, before) is not null;
                 cell["layout"] = $"pane {layout.PaneLeft}..{layout.PaneRight} composer {layout.ComposerTextLeft} click {layout.ClickX},{layout.ClickY}";
+                // The composer band as the adapter reads it (CaptureRegion), compared only by where it differs.
+                System.Reflection.MethodInfo capture = typeof(WindowsDesktopMessagingAutomation).GetMethod(
+                    "CaptureRegion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+                byte[] Take() => (byte[])capture.Invoke(null,
+                    [found.WindowHandle, WindowsDesktopMessagingAutomation.CaptureArea.Composer, channel,
+                     capture.GetParameters()[3].DefaultValue, layout])!;
                 if (mode == "banda")
                 {
-                    // The composer band as the adapter reads it, taken again and again with no input at all: where it
-                    // changes by itself (columns and rows from the band's top-left), never what it shows.
-                    System.Reflection.MethodInfo capture = typeof(WindowsDesktopMessagingAutomation).GetMethod(
-                        "CaptureRegion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+                    // Taken again and again with no input at all: where it changes by itself (columns and rows from
+                    // the band's top-left), never what it shows.
                     ScreenBox band = WindowsDesktopMessagingAutomation.CaptureBox(
                         WindowsDesktopMessagingAutomation.CaptureArea.Composer, channel, before.Width, before.Height, scale, layout);
                     cell["band"] = Text(band);
-                    byte[] Take() => (byte[])capture.Invoke(null,
-                        [found.WindowHandle, WindowsDesktopMessagingAutomation.CaptureArea.Composer, channel,
-                         capture.GetParameters()[3].DefaultValue, layout])!;
                     var changes = new List<string?>();
                     byte[] last = Take();
                     for (int look = 0; look < 12; look++)
@@ -123,10 +124,61 @@ public sealed class MensajeriaTamanosLiveCheck
                     string text = Needed("BAXY_LIVE_TEXTO");
                     var to = new ResolvedRecipient(channel, recipient, found.Shown!, found.WindowHandle, found.ProcessId);
                     clock.Restart();
+                    // Feria 2026-12-02 (Discord, 1 of 7 stopped with composer_has_person_draft before Enter): the band
+                    // is watched while the adapter works, every 100 ms, and every change is written down by place and
+                    // time (against the read before and against the first one), never by what it shows.
+                    byte[] bandFirst = Take();
+                    // The typed text's own band (what the adapter reads back with OCR), kept to read it here afterwards.
+                    var typed = new List<(long Ms, byte[] Picture)>();
+                    byte[] TakeText() => (byte[])capture.Invoke(null,
+                        [found.WindowHandle, WindowsDesktopMessagingAutomation.CaptureArea.ComposerText, channel,
+                         capture.GetParameters()[3].DefaultValue, layout])!;
+                    var watched = new List<string>();
+                    using var watching = new CancellationTokenSource();
+                    Task watcher = Task.Run(async () =>
+                    {
+                        byte[] first = bandFirst, last = first;
+                        while (!watching.IsCancellationRequested && watched.Count < 120)
+                        {
+                            await Task.Delay(100, CancellationToken.None);
+                            byte[] next = Take();
+                            typed.Add((clock.ElapsedMilliseconds, TakeText()));
+                            if (Changed(last, next) is { } step)
+                                watched.Add($"{clock.ElapsedMilliseconds} ms: {step} | vs first: {Changed(first, next) ?? "same"}");
+                            last = next;
+                        }
+                    });
                     DesktopMessageObservation done = mode == "enviar"
                         ? await automation.SendAsync(to, text, limit.Token)
                         : await automation.DraftAsync(to, text, limit.Token);
                     cell["ms"] = clock.ElapsedMilliseconds;
+                    watching.Cancel();
+                    await watcher;
+                    cell["bandDuring"] = watched;
+                    // The test's own text as OCR reads it: every distinct picture of that band (a blinking caret makes
+                    // two), newest first and leaving out the last 700 ms (the adapter clearing or giving the window
+                    // back), up to four, with how the adapter's TextMatch takes each. A read is written down only when
+                    // it shows the test's first word: the empty composer's placeholder names the person.
+                    System.Reflection.MethodInfo ocr = typeof(WindowsDesktopMessagingAutomation).GetMethod(
+                        "ReadTextAsync", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+                    var reads = new List<string>();
+                    var seen = new HashSet<string>();
+                    string firstWord = WindowsDesktopMessagingAutomation.Fold(text).Split(' ')[0];
+                    long end = clock.ElapsedMilliseconds - 700;
+                    foreach ((long ms, byte[] picture) in Enumerable.Reverse(typed))
+                    {
+                        if (ms > end || !seen.Add(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(picture))))
+                            continue;
+                        var read = await (ValueTask<OcrText>)ocr.Invoke(null, [picture, CancellationToken.None, null])!;
+                        string firstLine = read.Text.Split('\n')[0].Trim();
+                        reads.Add($"{ms} ms: {WindowsDesktopMessagingAutomation.TextMatch(read, text) ?? "none"} «"
+                            + (WindowsDesktopMessagingAutomation.Fold(firstLine).Contains(firstWord, StringComparison.Ordinal) ? firstLine : "(other)")
+                            + "»");
+                        if (reads.Count == 4)
+                            break;
+                    }
+
+                    cell["ocrReads"] = reads;
                     cell["verified"] = done.Verified;
                     cell["effectObserved"] = done.EffectObserved;
                     cell["error"] = done.ErrorCode;
@@ -137,6 +189,21 @@ public sealed class MensajeriaTamanosLiveCheck
                     cell["stoppedBeforeEnter"] = done.StoppedBeforeEnter;
                     cell["effectMayHaveOccurred"] = done.EffectMayHaveOccurred;
                     cell["readByUiAutomation"] = done.ReadByUiAutomation;
+                    if (mode == "borrador" && done.Verified)
+                    {
+                        // The draft this check typed is its own: it is taken away again so the next cell starts from
+                        // the same empty composer.
+                        cell["draftRemoved"] = await RemoveOwnDraftAsync(found.WindowHandle, layout);
+                        cell["bandAfterRemoval"] = Changed(bandFirst, Take()) ?? "same";
+                    }
+                }
+
+                if (mode == "limpiar")
+                {
+                    // Only for a draft this check left behind (a cell stopped before removing its own text).
+                    byte[] dirty = Take();
+                    cell["draftRemoved"] = await RemoveOwnDraftAsync(found.WindowHandle, layout);
+                    cell["bandAfterRemoval"] = Changed(dirty, Take()) ?? "same";
                 }
 
                 await Task.Delay(600, CancellationToken.None);
@@ -144,7 +211,10 @@ public sealed class MensajeriaTamanosLiveCheck
                 IReadOnlyList<ClientField> later =
                     await new ContentWindowProbe(probe).EditableFieldsAsync(found.WindowHandle, limit.Token);
                 cell["fieldsLater"] = later.Count;
-                cell["composerFoundLater"] = WindowsDesktopMessagingAutomation.ComposerField(later, Box(found.WindowHandle)) is not null;
+                ClientField? composerLater = WindowsDesktopMessagingAutomation.ComposerField(later, Box(found.WindowHandle));
+                cell["composerFoundLater"] = composerLater is not null;
+                cell["composerFocusLater"] = composerLater?.HasFocus;
+                cell["focusLater"] = later.Count(field => field.HasFocus);
                 ScreenBox after = Box(found.WindowHandle);
                 cell["windowAfter"] = Text(after);
                 cell["windowRestored"] = after == before;
@@ -234,6 +304,50 @@ public sealed class MensajeriaTamanosLiveCheck
 
     [DllImport("user32.dll")]
     private static extern nint GetForegroundWindow();
+
+    // The adapter gives the front back when it is done: the composer is clicked first (its own point in the layout),
+    // then select all and delete, only when the client took the front.
+    private static async Task<bool> RemoveOwnDraftAsync(nint handle, WindowsDesktopMessagingAutomation.ConversationLayout layout)
+    {
+        ScreenBox window = Box(handle);
+        nint previous = SetThreadDpiAwarenessContext(-4);
+        try
+        {
+            if (!SetCursorPos(window.Left + layout.ClickX, window.Top + layout.ClickY))
+                return false;
+        }
+        finally
+        {
+            _ = SetThreadDpiAwarenessContext(previous);
+        }
+
+        mouse_event(0x02, 0, 0, 0, 0);
+        mouse_event(0x04, 0, 0, 0, 0);
+        await Task.Delay(400, CancellationToken.None);
+        if (GetForegroundWindow() != handle)
+            return false;
+        Key(0x11, false);
+        Key(0x41, false);
+        Key(0x41, true);
+        Key(0x11, true);
+        await Task.Delay(150, CancellationToken.None);
+        Key(0x2E, false);
+        Key(0x2E, true);
+        await Task.Delay(400, CancellationToken.None);
+        return true;
+    }
+
+    private static void Key(byte key, bool up) => keybd_event(key, 0, up ? 2u : 0u, 0);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetCursorPos(int x, int y);
+
+    [DllImport("user32.dll")]
+    private static extern void mouse_event(uint flags, int x, int y, uint data, nuint extra);
+
+    [DllImport("user32.dll")]
+    private static extern void keybd_event(byte key, byte scan, uint flags, nuint extra);
 
     [DllImport("user32.dll")]
     private static extern nint SetThreadDpiAwarenessContext(nint context);

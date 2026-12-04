@@ -81,6 +81,65 @@ public sealed class FieldSettingsReloadTests
     }
 
     [Test]
+    public void SayingBaxyInterruptsUntilThePersonSwitchesItOff()
+    {
+        var settings = new FieldSettings(_root);
+        bool before = settings.BargeIn;
+
+        settings.ApplyGeneral(new JsonObject { ["bargeIn"] = false });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(before, Is.True);
+            Assert.That(settings.BargeIn, Is.False);
+            Assert.That(new FieldSettings(_root).BargeIn, Is.False);
+            Assert.That((bool?)settings.GeneralJson((true, null))["bargeIn"], Is.False);
+        });
+    }
+
+    [Test]
+    public void AnsweringWithoutBaxyWaitsUntilThePersonSwitchesItOn()
+    {
+        var settings = new FieldSettings(_root);
+        bool before = settings.FollowUp;
+
+        settings.ApplyGeneral(new JsonObject { ["followUp"] = true });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(before, Is.False);
+            Assert.That(settings.FollowUp, Is.True);
+            Assert.That(new FieldSettings(_root).FollowUp, Is.True);
+            Assert.That((bool?)settings.GeneralJson((true, null))["followUp"], Is.True);
+        });
+    }
+
+    // Conversación continua (1.5.11): off until the person switches it on, 8 seconds until they choose others, and only
+    // one of the listed choices is kept.
+    [Test]
+    public void KeepListeningWaitsUntilThePersonSwitchesItOnAndKeepsTheSecondsChosen()
+    {
+        var settings = new FieldSettings(_root);
+        (bool On, int Seconds) before = (settings.KeepListening, settings.KeepListeningSeconds);
+
+        settings.ApplyGeneral(new JsonObject { ["keepListening"] = true, ["keepListeningSeconds"] = 20 });
+        settings.ApplyGeneral(new JsonObject { ["keepListeningSeconds"] = 7 });
+        settings.ApplyGeneral(new JsonObject { ["keepListeningSeconds"] = "30" });
+        JsonObject shown = settings.GeneralJson((true, null));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(before, Is.EqualTo((false, 8)));
+            Assert.That(settings.KeepListening, Is.True);
+            Assert.That(settings.KeepListeningSeconds, Is.EqualTo(20));
+            Assert.That(new FieldSettings(_root).KeepListeningSeconds, Is.EqualTo(20));
+            Assert.That((bool?)shown["keepListening"], Is.True);
+            Assert.That((int?)shown["keepListeningSeconds"], Is.EqualTo(20));
+            Assert.That(FieldSettings.KeepListeningChoices, Is.EqualTo(new[] { 5, 8, 10, 15, 20, 30 }));
+        });
+    }
+
+    [Test]
     public void WhatThePcPlaysIsIgnoredUntilThePersonSwitchesItOff()
     {
         // Uso real 03-11: a song's words went into a request; the echo cancellation is on unless the owner says no.

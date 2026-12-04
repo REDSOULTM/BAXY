@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security;
 using System.Text;
 using System.Text.RegularExpressions;
+using Baxy.Kernel.Policy;
 
 namespace Baxy.Providers.Windows.External;
 
@@ -23,8 +24,9 @@ namespace Baxy.Providers.Windows.External;
 /// </summary>
 public static class ScheduledRingScript
 {
-    /// <summary>The first line of a ring script that hands over to the App (older ones do not, and are upgraded).</summary>
-    public const string Marker = "# BAXY ring v2";
+    /// <summary>The first line of a ring script that hands over to the App and reads «Sonido de alarmas y recordatorios»
+    /// when it rings (older ones do not, and are upgraded).</summary>
+    public const string Marker = "# BAXY ring v3";
 
     /// <summary>How long the script waits for the open App to take the ring before Windows' notification rings it.</summary>
     internal static TimeSpan HandOffWait { get; set; } = TimeSpan.FromSeconds(15);
@@ -58,6 +60,11 @@ public static class ScheduledRingScript
             + (title is null ? "" : "$title=" + Decoded(title) + "\n")
             + (clock is null ? "" : "$clock='" + clock + "'\n")
             + "$receipt=" + Decoded(receipt) + "\n"
+            // Dueño, 03-12 («activar o desactivar el sonido … de todo»): the person's «Sonido de alarmas y recordatorios»
+            // (FieldSettingsStore.Sound, ringSound), read when it rings; off only when they switched it off.
+            + "$quiet=$false\n"
+            + "try{if(([IO.File]::ReadAllText(" + Decoded(Path.Combine(Path.GetDirectoryName(folder) ?? folder,
+                FieldSettingsStore.FileName)) + ")|ConvertFrom-Json).ringSound -eq $false){$quiet=$true}}catch{}\n"
             + "$rang=[DateTimeOffset]::UtcNow.ToString('O')\n"
             // 1. The open App rings it: the .due is its to take (renamed to .ringing); one left there is taken back. Any
             // failure on the way (a mutex this user may not open, a file that cannot be written) rings Windows' notification.
@@ -82,18 +89,20 @@ public static class ScheduledRingScript
             + "try{[void][Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]\n"
             + "[void][Windows.Data.Xml.Dom.XmlDocument,Windows.Data.Xml.Dom.XmlDocument,ContentType=WindowsRuntime]\n"
             + "$xml=New-Object Windows.Data.Xml.Dom.XmlDocument\n"
-            + "$xml.LoadXml(" + Decoded(ToastXml(kind, title, clock)) + ")\n"
+            + "$xml.LoadXml($(if($quiet){" + Decoded(ToastXml(kind, title, clock, silent: true)) + "}else{"
+            + Decoded(ToastXml(kind, title, clock)) + "}))\n"
             + "$note=[Windows.UI.Notifications.ToastNotification]::new($xml);$note.Tag='" + tag + "'\n"
             + "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app).Show($note);$toast=$null;Start-Sleep -Milliseconds 300\n"
             + "$toast=@([Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory($app)|Where-Object{$_.Tag -eq '" + tag + "'}).Count -gt 0}catch{}\n"
             // A notification that was not shown (notifications off) still rings: the alarm sound, three times. A routine's
-            // text (RUT4) never rings: not shown, its receipt says so and nothing sounds.
-            + "$sound='toast'\n"
+            // text (RUT4) never rings: not shown, its receipt says so and nothing sounds. With the ring's sound off the
+            // notification is silent («off») and nothing else sounds.
+            + "$sound=$(if($quiet){'off'}else{'toast'})\n"
             + (say ? "if($toast -eq $false){$sound='none'}\n" :
                 "if($toast -eq $false){$sound='none'\n"
-                + "try{$wav='C:\\Windows\\Media\\Alarm01.wav'\n"
+                + "if(-not $quiet){try{$wav='C:\\Windows\\Media\\Alarm01.wav'\n"
                 + "if([IO.File]::Exists($wav)){for($i=0;$i -lt 3;$i++){(New-Object Media.SoundPlayer $wav).PlaySync();$sound='wav'}}"
-                + "else{for($i=0;$i -lt 3;$i++){[Console]::Beep(880,700);$sound='beep'}}}catch{}}\n")
+                + "else{for($i=0;$i -lt 3;$i++){[Console]::Beep(880,700);$sound='beep'}}}catch{}}}\n")
             + "[IO.File]::WriteAllText($receipt,(@{rangUtc=$rang;notificationShown=$toast;sound=$sound}|ConvertTo-Json -Compress))\n"
             // An alarm's notification that nobody answered stops looping at the cap.
             + (kind != "alarm" ? "" :
@@ -109,7 +118,9 @@ public static class ScheduledRingScript
     /// sound) or a reminder (the reminder sound), with Windows' own Snooze and Dismiss (<c>activationType="system"</c>,
     /// no snooze interval given: «snooze only once for a system-defined time interval»).
     /// </summary>
-    public static string ToastXml(string kind, string? title, string? clock)
+    /// <param name="silent">«Sonido de alarmas y recordatorios» off: the same notification with its audio silent (toast
+    /// schema, audio: «silent… true to mute the sound»).</param>
+    public static string ToastXml(string kind, string? title, string? clock, bool silent = false)
     {
         var text = new StringBuilder("<text>BAXY</text>");
         if (title is not null) text.Append("<text>").Append(SecurityElement.Escape(title)).Append("</text>");
@@ -122,12 +133,20 @@ public static class ScheduledRingScript
         }
 
         if (clock is not null) text.Append("<text>").Append(SecurityElement.Escape(clock)).Append("</text>");
-        string audio = kind == "alarm"
+        string audio = silent ? "<audio silent=\"true\"/>" : kind == "alarm"
             ? "<audio src=\"ms-winsoundevent:Notification.Looping.Alarm\" loop=\"true\"/>"
             : "<audio src=\"ms-winsoundevent:Notification.Reminder\"/>";
         return "<toast scenario=\"" + kind + "\"><visual><binding template=\"ToastGeneric\">" + text
             + "</binding></visual><actions><action activationType=\"system\" arguments=\"snooze\" content=\"\"/>"
             + "<action activationType=\"system\" arguments=\"dismiss\" content=\"\"/></actions>" + audio + "</toast>";
+    }
+
+    // The time a ring script of before says with it (its own line, from v2 on), or null: then the time it rings is said.
+    private static string? ReadClock(string text)
+    {
+        Match clock = Regex.Match(text, @"^\$clock='([0-9]{2}:[0-9]{2})'$", RegexOptions.CultureInvariant | RegexOptions.Multiline,
+            TimeSpan.FromMilliseconds(100));
+        return clock.Success ? clock.Groups[1].Value : null;
     }
 
     /// <summary>The title a ring script keeps (its own line), or null.</summary>
@@ -178,7 +197,7 @@ public static class ScheduledRingScript
                 // Only BAXY's own ring scripts of before (they write their receipt): nothing else is touched.
                 if (text.StartsWith(Marker, StringComparison.Ordinal) || !text.Contains("$receipt=", StringComparison.Ordinal))
                     continue;
-                Write(script, ReadTitle(script), clock: null);
+                Write(script, ReadTitle(script), ReadClock(text));
                 upgraded++;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

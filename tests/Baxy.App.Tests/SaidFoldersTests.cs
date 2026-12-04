@@ -1277,6 +1277,47 @@ public sealed class SaidFoldersTests
         });
     }
 
+    // Vivo 1.5.11e (notebook): a request named Documents; the next, «abre la presentación de la charla y ponla en pantalla
+    // completa», named no folder, and four file_open of the presentation found on the Desktop were refused as outside
+    // Documents, each told to open a Documents file that does not exist. The previous request's folder is an inference: an
+    // opening of what exists, where that folder holds nothing of its name, runs as written. What is said in this request,
+    // a file that is not there, a previous folder that holds one of that name and a write or a delete stay ruled.
+    [Test]
+    public void AnOpeningOfWhatExistsElsewhereIsNotRuledByAPreviousFolderThatHoldsNothingOfItsName()
+    {
+        string folder = Path.Combine(_home, "Desktop", "exposicion-final");
+        Directory.CreateDirectory(folder);
+        string deck = Path.Combine(folder, "presentacion.pptx");
+        File.WriteAllText(deck, "pptx");
+        SaidFolders Said()
+        {
+            var said = new SaidFolders(Known);
+            said.Heard("guarda la lista del súper en documentos");
+            said.Heard("Abre la presentación de la charla y ponla en pantalla completa");
+            return said;
+        }
+
+        SaidFolders.Ruling? opened = Said().Rule("file.open", Descriptor("file.open"),
+            new JsonObject { ["path"] = deck, ["foreground"] = true });
+        SaidFolders.Ruling? missing = Said().Rule("file.open", Descriptor("file.open"),
+            new JsonObject { ["path"] = Path.Combine(_home, "presentacion.pptx") });
+        SaidFolders.Ruling? written = Said().Rule("file.write", Descriptor("file.write"),
+            new JsonObject { ["path"] = deck, ["text"] = "x" });
+        SaidFolders.Ruling? trashed = Said().Rule("filesystem.known.trash.named", Descriptor("filesystem.known.trash.named"),
+            new JsonObject { ["path"] = deck });
+        File.WriteAllText(Path.Combine(_home, "Documents", "presentacion.pptx"), "otra");
+        SaidFolders.Ruling? held = Said().Rule("file.open", Descriptor("file.open"), new JsonObject { ["path"] = deck });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Shown(opened), Is.Null);
+            Assert.That((string?)missing?.Refusal?["error"], Is.EqualTo(SaidFolders.LeftOut));
+            Assert.That((string?)written?.Refusal?["error"], Is.EqualTo(SaidFolders.LeftOut));
+            Assert.That((string?)trashed?.Refusal?["error"], Is.EqualTo(SaidFolders.LeftOut));
+            Assert.That((string?)held?.Refusal?["next"], Does.Contain("documents/presentacion.pptx"));
+        });
+    }
+
     // Revisión de nb-w11-multi: words that name a place that is no folder by its name (their home folder, BAXY's working
     // folder) are a place of their own: the previous request's folder does not rule them. A write in the home folder for
     // «en mi carpeta de usuario» was refused with the call that writes it in the previous request's folder.

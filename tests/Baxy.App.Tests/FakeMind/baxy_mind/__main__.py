@@ -1,7 +1,7 @@
 """A stand-in for the mind in the App's tests: the baxy.mind.v1 JSONL protocol and nothing else (no model, no voice).
 
-As the real mind (src/baxy_mind/__main__.py), the reader answers voice.speak, voice.cancel, voice.status and
-voice.release as they arrive and every other request waits its turn on one loop. What it does is read from script.json
+As the real mind (src/baxy_mind/__main__.py), the reader answers voice.speak, voice.cancel, voice.cancel_listen,
+voice.status and voice.release as they arrive and every other request waits its turn on one loop. What it does is read from script.json
 in its folder at each request: "hold" {type: file} waits until that file exists (or, for a type in "yield" [type], until
 another request waits its turn, as the mind's name of a conversation does), "delay" {type: seconds}, "fail" [type]
 answers an error, "progress" {type: {"every": seconds, "count": n, "facts": {...}}} writes n progress lines for the request, with those facts
@@ -23,8 +23,9 @@ import time
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REQUESTS = ["catalog.configure", "turn.decide", "turn.continue", "turn.confirm", "turn.beat", "turn.beat.end",
             "session.new", "session.export", "session.title", "session.load", "trace.forget",
-            "voice.start", "voice.stop", "voice.release", "voice.status", "voice.speak", "voice.cancel"]
-READER = {"voice.speak", "voice.cancel", "voice.status", "voice.release"}
+            "voice.start", "voice.stop", "voice.release", "voice.status", "voice.speak", "voice.cancel",
+            "voice.cancel_listen"]
+READER = {"voice.speak", "voice.cancel", "voice.cancel_listen", "voice.status", "voice.release"}
 _write_lock = threading.Lock()
 _pending: queue.Queue = queue.Queue()
 
@@ -109,6 +110,8 @@ def answer(message: dict) -> None:
         reply = {"type": "voice.speak.result", "accepted": True}
     elif kind == "voice.cancel":
         reply = {"type": "voice.cancelled"}
+    elif kind == "voice.cancel_listen":
+        reply = {"type": "voice.listen_cancelled"}
     else:
         reply = {"type": "error", "code": "unknown_request", "detail": kind}
     reply["id"] = request_id

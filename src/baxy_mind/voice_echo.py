@@ -49,11 +49,24 @@ PLAYED_KEEP_BLOCKS = 300    # the microphone's 100 ms blocks of what was played 
 PLAYED_KEEP_S = PLAYED_KEEP_BLOCKS * 0.1
 PLAYED_BACK_S = 4.0         # how much before a firing the reference is read: the detector needs the context
 PLAYED_NEAR_S = 1.5         # a word on the reference this close to the firing is the same word (they differed 0.04-0.6 s)
+# With BAXY speaking, a frame of the reference scored this high is the word too, under the package's bar (live 03-12:
+# BAXY read a file's name with «Baxy» in it, its twin scored 0.33-0.55 where the microphone's echo fired at 0.596).
+# Measured offline on the installed voice and detector (one voice): at least 0.33 (0.33-0.85) on 4 phrases with its
+# name, 0.000 on 8 without it; 0.2 sits between them.
+PLAYED_P = 0.2
 # How long after the firing the reference is read: the package decides a candidate on the audio up to 0.5 s after it.
 # 0.1 s heard 6 of 13 played words, 0.5 s 11, 1 s 12 (scripts/voice/medir_disparos.py, outside the repository). A
 # package can ask for less in
 # its config.json (played_hold_s, voice.load_wake): a causal detector has no candidate to decide later.
 PLAYED_HOLD_S = 1.0
+# «Conversación continua» (real use 03-12: a sound on the PC went into two windows in a row and BAXY answered it): AEC3's
+# linear output keeps 4-12 dB of what plays, and that residue of a played voice opened 8 of 8 windows at -20 and -30 dBFS
+# of echo (synthetic rooms, 20 and 150 ms, the product's AEC3 and Silero). No form told it from a person under it without
+# losing that person (VOZ_INTERRUMPIR_DISENO.md, A bis), so while the reference has voice, voice heard in that window
+# does not begin a request: Silero on the reference, held this long past its last voice for the room's delay and tail.
+# With 0.5 s, 0-1 of 8 at -20 to -50 dBFS, speech and real radio; 0.3 s left 2-5 of 8 open in 150 ms rooms. Silero
+# marked no block of a music without voice (synthetic) as voice: then the window hears as before.
+OWN_AUDIO_HOLD_S = 0.5
 
 
 def wanted(setting: bool) -> bool:

@@ -467,3 +467,77 @@ def test_a_notice_with_no_answer_behind_it_keeps_the_whole_tail(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     held = _timed_notice(tmp_path, monkeypatch, None)
     assert held >= 0.09 + 0.55 - 0.01
+
+
+# --- VOZ_INTERRUMPIR A: lo no dicho no se da por dicho -----------------------------------------------------------------
+
+def _cut_player(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cuts: list[str], cancel_at: int) -> Speech:
+    """A player on a wall clock that moves 60 ms per 30 ms block written (rate 1000: 30 samples), cancelled at the
+    ``cancel_at``-th write: each take's end is then known exactly against the cut."""
+    from types import SimpleNamespace
+
+    clock = [1000.0]
+    writes = []
+    monkeypatch.setattr(voice_output, "time", SimpleNamespace(time=lambda: clock[0], monotonic=time.monotonic,
+                                                              perf_counter=time.perf_counter, sleep=lambda _s: None))
+
+    def wrote() -> None:
+        clock[0] += 0.06
+        writes.append(1)
+        if len(writes) == cancel_at:
+            speech.cancel()
+
+    speech = _player(tmp_path, monkeypatch, [], _FakeStream(wrote))
+    speech._on_cut = lambda said, _played: cuts.append(said)
+    return speech
+
+
+def _takes(*texts: str):
+    import numpy as np
+
+    audio = iter([np.full(60, 0.1, np.float32) for _ in texts])  # 60 ms each, two blocks
+    return voice_output._Sentences(None, audio, list(texts))
+
+
+def test_an_answer_cut_tells_the_takes_that_sounded_to_their_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cut at the third take's first block: the first two ended sounding (the device's 90 ms counted), the third did
+    not, so it is not taken as said."""
+    cuts: list[str] = []
+    speech = _cut_player(tmp_path, monkeypatch, cuts, cancel_at=5)
+    speech._play(_takes("Claro.", "Abrí Descargas.", "Ahí tienes los últimos."), speech._generation, time.monotonic())
+    assert cuts == ["Claro. Abrí Descargas."]
+
+
+def test_an_answer_cut_before_its_first_take_ended_tells_nothing_heard(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cuts: list[str] = []
+    speech = _cut_player(tmp_path, monkeypatch, cuts, cancel_at=1)
+    speech._play(_takes("Claro.", "Abrí Descargas."), speech._generation, time.monotonic())
+    assert cuts == [""]
+
+
+def test_an_answer_said_whole_or_a_notice_cut_tells_no_cut(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import numpy as np
+
+    cuts: list[str] = []
+    speech = _cut_player(tmp_path, monkeypatch, cuts, cancel_at=99)
+    speech._play(_takes("Claro.", "Abrí Descargas."), speech._generation, time.monotonic())
+    speech = _cut_player(tmp_path, monkeypatch, cuts, cancel_at=1)
+    speech._play(iter([np.full(60, 0.1, np.float32)]), speech._generation, time.monotonic(), True)
+    assert cuts == []
+
+
+def test_a_call_that_cut_nothing_that_sounded_is_not_told_on_the_apps_cancel_after_it(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Revisión voz 1.5.11 (reparo 1): the person's call silenced BAXY while nothing of an answer sounded (a notice, or
+    before the answer's first take): no cut was told then, and the App's cancel of a later answer is not theirs."""
+    from baxy_mind.voice import Voice
+
+    told: list[str] = []
+    speech = _cut_player(tmp_path, monkeypatch, [], cancel_at=1)   # the App's cancel at the answer's first block
+    ear = object.__new__(Voice)
+    ear.speech, ear._on_cut, ear._lock = speech, told.append, threading.Lock()
+    speech._on_cut = ear._cut
+    ear._silence()                                                  # the call, with nothing sounding
+    speech._play(_takes("Claro.", "Abrí Descargas."), speech._generation, time.monotonic())
+    assert told == []

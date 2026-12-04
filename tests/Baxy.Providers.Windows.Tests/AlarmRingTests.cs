@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
+using Baxy.Kernel.Policy;
 using Baxy.Providers.Windows.External;
 using NUnit.Framework;
 
@@ -558,6 +559,85 @@ public sealed class AlarmRingTests
                 Is.EqualTo(new[] { "system:snooze", "system:dismiss" }));
             Assert.That(toast.Element("audio")?.Attribute("src")?.Value, Is.EqualTo(sound));
             Assert.That(toast.Element("audio")?.Attribute("loop")?.Value, Is.EqualTo(loop));
+        });
+    }
+
+    // Dueño, 03-12 («activar o desactivar el sonido … de todo»): with «Sonido de alarmas y recordatorios» off, Windows'
+    // notification of a ring is silent (toast schema, audio «silent: true to mute the sound»); the text and buttons stay.
+    [TestCase("alarm")]
+    [TestCase("reminder")]
+    public void WithTheRingSoundOffWindowsNotificationIsSilentAndOtherwiseTheSame(string kind)
+    {
+        XElement sounding = XElement.Parse(ScheduledRingScript.ToastXml(kind, "sal", "07:00"));
+        XElement silent = XElement.Parse(ScheduledRingScript.ToastXml(kind, "sal", "07:00", silent: true));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(silent.Element("audio")?.Attribute("silent")?.Value, Is.EqualTo("true"));
+            Assert.That(silent.Element("audio")?.Attribute("src"), Is.Null);
+            Assert.That(silent.Attribute("scenario")?.Value, Is.EqualTo(kind));
+            Assert.That(silent.Element("actions")?.ToString(), Is.EqualTo(sounding.Element("actions")?.ToString()));
+            Assert.That(silent.Element("visual")?.ToString(), Is.EqualTo(sounding.Element("visual")?.ToString()));
+        });
+    }
+
+    // With BAXY closed the ring script reads the switch when it rings (the person may change it after setting the alarm):
+    // off only when the person switched it off; untouched it rings, also with BAXY's voice silenced (as it did before).
+    [TestCase("{\"ringSound\":false}", true)]
+    [TestCase("{\"ringSound\":true,\"voiceMuted\":true}", false)]
+    [TestCase("{\"voiceMuted\":true}", false)]
+    [TestCase(null, false)]
+    [TestCase("not json", false)]
+    public async Task TheRingScriptReadsTheRingSoundSwitchWhenItRings(string? settings, bool quiet)
+    {
+        using TemporaryDirectory temporary = new();
+        Directory.CreateDirectory(temporary.Alarms);
+        if (settings is not null)
+        {
+            await File.WriteAllTextAsync(Path.Combine(temporary.Path, FieldSettingsStore.FileName), settings);
+        }
+
+        string path = Path.Combine(temporary.Alarms, Alarm + ".ps1");
+        ScheduledRingScript.Write(path, "sal a trabajar", "07:00");
+        string script = await File.ReadAllTextAsync(path);
+        int notification = script.IndexOf("$toast=$false", StringComparison.Ordinal);
+        Assert.That(notification, Is.GreaterThan(0));
+        await File.WriteAllTextAsync(path, script[..notification]
+            + "[IO.File]::WriteAllText($receipt,(@{quiet=$quiet}|ConvertTo-Json -Compress))\n", new UTF8Encoding(false));
+
+        using Process process = Process.Start(new ProcessStartInfo(
+            Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
+            $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{path}\"")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        })!;
+        await process.WaitForExitAsync(new CancellationTokenSource(TimeSpan.FromSeconds(30)).Token);
+
+        using JsonDocument receipt = JsonDocument.Parse(await File.ReadAllTextAsync(Path.ChangeExtension(path, ".fired")));
+        Assert.That(receipt.RootElement.GetProperty("quiet").GetBoolean(), Is.EqualTo(quiet));
+    }
+
+    // The scripts of the version before (v2) do not read the switch: they are rewritten once, keeping title and time.
+    [Test]
+    public void ARingScriptOfTheVersionBeforeIsUpgradedWithItsTitleAndItsTime()
+    {
+        using TemporaryDirectory temporary = new();
+        Directory.CreateDirectory(temporary.Alarms);
+        string path = Path.Combine(temporary.Alarms, Reminder + ".ps1");
+        ScheduledRingScript.Write(path, "comprar pan", "15:00");
+        string current = File.ReadAllText(path);
+        File.WriteAllText(path, "# BAXY ring v2" + current[ScheduledRingScript.Marker.Length..]
+            .Replace("$quiet=", "$unused=", StringComparison.Ordinal));
+
+        int first = ScheduledRingScript.Upgrade(temporary.Alarms);
+        int second = ScheduledRingScript.Upgrade(temporary.Alarms);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first, Is.EqualTo(1));
+            Assert.That(second, Is.Zero);
+            Assert.That(File.ReadAllText(path), Is.EqualTo(current));
         });
     }
 

@@ -289,6 +289,16 @@ internal sealed class SaidFolders
             if (descriptor.Risk == OperationRisks.ReadOnly)
                 return null;
             places = Places(_before);
+            // Vivo 1.5.11e: a request named Documents, the next asked to open a presentation found on the Desktop, and
+            // four openings of it were refused, each told to open a Documents file that is not there. That folder is
+            // only inferred: an opening (its one effect a window) of what is there, where none of it holds anything of
+            // that name, runs as written.
+            if (descriptor.Risk == OperationRisks.LowReversible && descriptor.EffectKinds is [OperationEffects.WindowInput]
+                && !reach.Sandbox && reach.Items.Count > 0
+                && reach.Items.All(item => File.Exists(item) || Directory.Exists(item))
+                && !places.Select(place => place.Path).Concat(_madeBefore).Concat(_made).Any(folder =>
+                    reach.Items.Any(item => Holds(folder, reach.Leaf ?? Path.GetFileName(item)))))
+                return null;
         }
 
         string who = earlier ? "the person's previous request named" : "the person named";

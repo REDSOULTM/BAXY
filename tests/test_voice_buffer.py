@@ -2,6 +2,8 @@
 marks, in buffers allocated once. Real use, 2026-11-03: joining the 30 s window again for every 100 ms block failed with
 MemoryError((481600,), float32) when the PC was short of memory, the block was lost, and a request was transcribed from
 the middle of the sentence."""
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -34,6 +36,7 @@ def _listening() -> Voice:
     listening._mode, listening._detector, listening._vad = "wake", _NoWake(), _Marks()
     listening._on_early, listening._on_wake, listening._heard = None, None, 0
     listening._wake_peak, listening._write = voice.WAKE_TARGET, lambda message: None
+    listening.speech = SimpleNamespace(speaking=False)  # BAXY silent
     listening._reset()
     return listening
 

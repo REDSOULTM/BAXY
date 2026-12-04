@@ -201,9 +201,10 @@ def default_follower(sd, kind: str = "output") -> int | None:
 class _Sentences:
     """An answer's audio, sentence by sentence (Speech._sentences), and its first sentence's synthesis."""
 
-    def __init__(self, first: Future, audio: Iterator[np.ndarray]) -> None:
+    def __init__(self, first: Future, audio: Iterator[np.ndarray], takes: list[str] | None = None) -> None:
         self.first = first
         self._audio = audio
+        self.takes = takes or []  # the text of each take, in order: what sounded of a cut answer (Speech._play)
 
     def __iter__(self) -> "_Sentences":
         return self
@@ -227,8 +228,13 @@ class Speech:
     """speak() and cancel() only post to the speech thread, which owns the voice and the audio output."""
 
     def __init__(self, on_state: Callable[[bool], None], on_spoken: Callable[[float, float, bool], None],
-                 on_lip: Callable[[dict], None] = lambda _lip: None) -> None:
+                 on_lip: Callable[[dict], None] = lambda _lip: None,
+                 on_cut: Callable[[str, int], None] = lambda _said, _generation: None) -> None:
         self._on_state = on_state            # speaking started (True) or ended (False)
+        # An answer cut by cancel() while it sounded: the takes that had sounded to their end, joined (VOZ_INTERRUMPIR
+        # A: what was not said is not taken as said), and the generation the answer was said in: the cancel that cut it
+        # is the one that made the next (Voice._cut tells only its own)
+        self._on_cut = on_cut
         self._on_spoken = on_spoken          # (queued at, first sound at, a notice), perf_counter seconds (the trace's clock)
         self._on_lip = on_lip                # a take's loudness and when it sounds, or when the sound was cut
         # (generation, text or None to open the output, queued at, a notice, its audio when its synthesis already
@@ -277,6 +283,10 @@ class Speech:
             return
         self._thread = threading.Thread(target=self._run, name="speech", daemon=True)
         self._thread.start()
+
+    def idle(self) -> bool:
+        """Nothing sounds and nothing waits to be said (VOZ_INTERRUMPIR B: the window opens after the last answer)."""
+        return not self.speaking and self._queue.empty()
 
     @property
     def ready(self) -> bool:
@@ -412,8 +422,15 @@ class Speech:
                 if not self._queue.full():
                     self._queue.put_nowait((self._generation, None, time.perf_counter(), None, None))
 
-    def cancel(self) -> None:
+    @property
+    def generation(self) -> int:
+        """What is said from now on is said in it; every cancel() moves it on."""
+        return self._generation
+
+    def cancel(self) -> int:
+        """The generation this cancel made: the answer it cuts was said in the one before it."""
         self._generation += 1
+        return self._generation
 
     def close(self) -> None:
         """The speech thread closes its own output: closed from here it was aborted in the middle of a write."""
@@ -572,7 +589,7 @@ class Speech:
                 yield ready
             yield pending.result()
 
-        return _Sentences(first, audio())
+        return _Sentences(first, audio(), [str(sentence) for sentence in sentences])
 
     @staticmethod
     def _units(text: str) -> list[str]:
@@ -644,6 +661,8 @@ class Speech:
         self.speaking = True
         self._on_state(True)
         heard_until = 0.0  # wall clock (s) when what was written so far ends sounding
+        takes = [] if notice else list(getattr(sentences, "takes", []))
+        ends: list[float] = []  # wall clock (s) when each take begun ends sounding
         try:
             # The first block sounds once the device's output latency has passed.
             self._on_spoken(queued, time.perf_counter() + stream.latency, notice)
@@ -652,12 +671,16 @@ class Speech:
                 # (the output ran dry) sounds once the device's latency has passed.
                 starts = max(time.time() + stream.latency, heard_until)
                 heard_until = starts + len(audio) / self.rate
+                ends.append(heard_until)
                 self._on_lip({"t0": round(starts * 1000), "step": round(LIP_STEP_S * 1000),
                               "env": lip_envelope(audio, self.rate)})
                 for at in range(0, len(audio), block):
                     if generation != self._generation:
                         self._close_stream()  # what was written is dropped at once
-                        self._on_lip({"stop": round(time.time() * 1000)})
+                        cut = time.time()
+                        self._on_lip({"stop": round(cut * 1000)})
+                        if takes:
+                            self._on_cut(" ".join(take for take, end in zip(takes, ends) if end <= cut), generation)
                         break
                     stream.write(audio[at:at + block].reshape(-1, 1))
                 else:

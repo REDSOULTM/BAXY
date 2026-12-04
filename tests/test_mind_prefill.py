@@ -331,6 +331,11 @@ def _sidecar(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, incoming: list, ev
         def __init__(self, *args, **kwargs) -> None:
             self.speech = FakeSpeech()
 
+        def followed(self, text: str) -> bool:
+
+            return False
+
+
         def unsure(self, text: str) -> list:
             return []
 
@@ -661,6 +666,11 @@ def test_the_sidecar_s_read_ahead_gives_way_while_a_request_waits(tmp_path: Path
         def __init__(self, *args, **kwargs) -> None:
             self.speech = FakeSpeech()
 
+        def followed(self, text: str) -> bool:
+
+            return False
+
+
         def unsure(self, text: str) -> list:
             return []
 
@@ -767,6 +777,11 @@ def test_the_sidecar_reads_again_once_a_request_it_gave_way_to_is_answered(tmp_p
     class FakeVoice:
         def __init__(self, *args, **kwargs) -> None:
             self.speech = FakeSpeech()
+
+        def followed(self, text: str) -> bool:
+
+            return False
+
 
         def unsure(self, text: str) -> list:
             return []
@@ -880,6 +895,11 @@ def test_the_sidecar_does_not_read_again_while_an_early_decision_is_held(tmp_pat
         def __init__(self, *args, **kwargs) -> None:
             self.speech = FakeSpeech()
 
+        def followed(self, text: str) -> bool:
+
+            return False
+
+
         def unsure(self, text: str) -> list:
             return []
 
@@ -907,3 +927,30 @@ def test_the_sidecar_does_not_read_again_while_an_early_decision_is_held(tmp_pat
     assert sidecar.main() == 0
     assert [e for e in events if e != "hello"] == ["turn.result:1", "gave way", "session.exported:2", "expired",
                                                    "prefill"]
+
+
+def test_voice_start_without_barge_in_takes_the_switch_on_as_the_app_does(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Revisión voz 1.5.11 (reparo 5): C#, the catalog and the UI hold «Interrumpir hablando» on by default; an App that
+    sends no bargeIn gets it on here too, and only an explicit false turns it off."""
+    incoming = [{"type": "voice.start", "id": 1, "mode": "wake"},
+                {"type": "voice.start", "id": 2, "mode": "wake", "bargeIn": False}, None]
+    sidecar, _ = _sidecar(tmp_path, monkeypatch, incoming, [])
+    started: list[bool] = []
+    monkeypatch.setattr(sidecar.Voice, "start", lambda self, mode, echo, barge_in: started.append(barge_in) or True,
+                        raising=False)
+    monkeypatch.setattr(sidecar.Voice, "status", lambda self: {"echo_off": False, "barge_in_off": False}, raising=False)
+    assert sidecar.main() == 0
+    assert started == [True, False]
+
+
+def test_an_answer_that_asks_is_spoken_with_its_mark_in_one_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reparo 3: the mark travels with the speak (Voice.say), so a short answer cannot end before it comes."""
+    incoming = [{"type": "voice.speak", "id": 1, "text": "¿Cuál de las dos?", "follow": True},
+                {"type": "voice.speak", "id": 2, "text": "Listo."}, None]
+    sidecar, _ = _sidecar(tmp_path, monkeypatch, incoming, [])
+    said: list[tuple] = []
+    monkeypatch.setattr(sidecar.Voice, "say", lambda self, text, notice=False, follow=False, listen=0.0:
+                        said.append((str(text), follow, listen)) or True, raising=False)
+    assert sidecar.main() == 0
+    assert said == [("¿Cuál de las dos?", True, 0.0), ("Listo.", False, 0.0)]  # no «listen»: no window of its own

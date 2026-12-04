@@ -142,7 +142,8 @@ def main() -> int:
     # (the App's notice at 2 s of silence and a barge-in's cancel reached the voice only after the model finished, round
     # 2 of nb-aviso); every other request keeps its order on this loop, as ("request", when it arrived, the message).
     # None ends it (the App closed stdin); an int is the exit code (a protocol violation, or the pipe failing). The voice
-    # puts its own items here too (al máximo, palancas 2 y 5, early.py): ("early", n, text), ("cancel", n), ("wake",).
+    # puts its own items here too (al máximo, palancas 2 y 5, early.py): ("early", n, text), ("cancel", n), ("wake",);
+    # and ("cut", said) when the person called BAXY over an answer (VOZ_INTERRUMPIR A).
     pending: queue.Queue[tuple | int | None] = queue.Queue()
     # NB-R1 2026-10-27: a read ahead (a turn's warm.history, the wake's) gives way to whatever waits here.
     server.yields = lambda: not pending.empty()
@@ -157,7 +158,8 @@ def main() -> int:
             pending.put(("early", seq, text))
 
     voice = Voice(protocol.write_message, spoken, on_early=early if early_s else None, early_s=early_s or 0.0,
-                  on_wake=(lambda: pending.put(("wake",))) if anticipation.warm else None)  # loads beside the model
+                  on_wake=(lambda: pending.put(("wake",))) if anticipation.warm else None,  # loads beside the model
+                  on_cut=lambda said: pending.put(("cut", said)))
     mind.foresee = voice.speech.foresee  # the last answer's first sentence is synthesized while it is written
     # uso-82 (AMD e2e 2026-11-04): voice.speak is offered only by a voice that can speak, loaded or loading with its
     # files there (Speech fails at once without them). Offered always, a PC with no voice (BAXY_RENEW_TTS_DIR empty or
@@ -168,7 +170,8 @@ def main() -> int:
         "models": {"llm": server.name, "server": build},
         "requests": ["catalog.configure", "turn.decide", "turn.continue", "turn.confirm", "turn.beat", "turn.beat.end",
                      "turn.notice", "session.new", "session.export", "session.title", "session.load", "trace.forget",
-                     "voice.start", "voice.stop", "voice.release", "voice.status", *speaks, "voice.cancel"],
+                     "voice.start", "voice.stop", "voice.release", "voice.status", *speaks, "voice.cancel",
+                     "voice.cancel_listen"],
         # Ajustes → Comportamiento: the fixed identity, the factory texts the person's own replace (behavior.py), and how
         # long each may be.
         "behavior": {"identity": behavior.IDENTITY, "factory": behavior.factory(), "maxChars": behavior.MAX_CHARS},
@@ -204,15 +207,31 @@ def main() -> int:
                     # (Speech.speak). The App marks it: the phrase the model wrote for the turn (turn.notice).
                     # Steam in English: «lang» is the language it is said in, «en» with the interface in English; an
                     # App that sends none (or another tag) is answered in Spanish, as always (speech_text.language).
-                    accepted = voice.speech.speak(Utterance(str(message.get("text") or ""), message.get("lang")),
-                                                  notice=bool(message.get("notice")))
+                    # VOZ_INTERRUMPIR B: the App marks an answer that asks (the model's question only: a confirmation
+                    # waiting never opens the window, OpensFollowWindow) when the owner's switch is on; its end opens
+                    # the window without «Baxy». The mark goes with the speak, so a short answer never ends before it.
+                    # Conversación continua (1.5.11, fase A): «listen», the owner's seconds the ear stays open after
+                    # this answer (the App sends it for an answer only, never for a confirmation waiting or in a call).
+                    listen = message.get("listen")
+                    listen = float(listen) if type(listen) in (int, float) and 0 < listen <= 60 else 0.0
+                    accepted = voice.say(Utterance(str(message.get("text") or ""), message.get("lang")),
+                                         notice=bool(message.get("notice")), follow=message.get("follow") is True,
+                                         listen=listen)
                     # uso-82: a voice whose load failed after the hello says it no longer speaks, and the App stops
                     # asking and waiting for it (MindSidecarClient.VoiceSpeakAsync).
                     protocol.write_message({"type": "voice.speak.result", "id": message.get("id"),
                                             "accepted": accepted, "speaks": not voice.speech.failure})
                 elif kind == "voice.cancel":
+                    # Reparo 1 (revisión de cand-1511c): the person typed (or a new conversation, the voice silenced):
+                    # the window after BAXY's answer closes too, if nobody has started to speak in it.
                     voice.speech.cancel()
+                    voice.cancel_listen()
                     protocol.write_message({"type": "voice.cancelled", "id": message.get("id")})
+                elif kind == "voice.cancel_listen":
+                    # Reparo 1: an alarm due, a line of the App's own, «Conversación continua» turned off: the window
+                    # alone closes (Voice.cancel_listen), never what BAXY says.
+                    voice.cancel_listen()
+                    protocol.write_message({"type": "voice.listen_cancelled", "id": message.get("id")})
                 elif kind == "voice.status":
                     protocol.write_message({"type": "voice.status.result", "id": message.get("id"),
                                             "status": voice.status()})
@@ -258,6 +277,8 @@ def main() -> int:
                         anticipation.drop("cancelled", item[1])
                     elif item[0] == "wake":
                         anticipation.wake()
+                    elif item[0] == "cut":
+                        mind.heard_only(item[1])  # between requests: the next turn reads the answer as it was heard
                 except Exception as error:  # noqa: BLE001 - the requests decide as always
                     sys.stderr.write(f"baxy_mind_renew_failure:{item[0]}:{error!r}\n")
                     sys.stderr.flush()
@@ -276,10 +297,12 @@ def main() -> int:
                                if kind in REQUESTS_THAT_READ and not message.get("beat") else None)
             # Al máximo, palanca 2: a decision made early is this request's reply when it is the one it would make;
             # any other request (a voice request aside) finds the mind as it was before it.
+            # VOZ_INTERRUMPIR B: said without «Baxy» in the window after BAXY asked; the model reads it (FOLLOW_NOTE)
+            mind.heard_follow = kind == "turn.decide" and voice.followed(str(message.get("text") or ""))
             unsure = voice.unsure(str(message.get("text") or "")) if kind == "turn.decide" else []
             mind.arrived, mind.app_ms = (arrived, message.get("waitedMs")) if kind == "turn.decide" else (None, None)
-            held = (anticipation.settle(kind, message, arrived, unsure) if kind not in ("voice.start", "voice.stop")
-                    else None)
+            held = (anticipation.settle(kind, message, arrived, unsure, mind.heard_follow)
+                    if kind not in ("voice.start", "voice.stop") else None)
             try:
                 if kind == "catalog.configure":
                     count = mind.configure(message)
@@ -408,9 +431,12 @@ def main() -> int:
                     protocol.write_message({"type": "trace.forgotten", "id": request_id, "cleared": cleared})
                 elif kind == "voice.start":
                     mode = str(message.get("mode") or "direct")
-                    if voice.start(mode, message.get("echoCancel") is not False):
+                    # bargeIn: the owner's switch for calling BAXY while it speaks (VOZ_INTERRUMPIR_DISENO.md, A), on
+                    # unless the App says false, as its default is (revisión voz 1.5.11)
+                    if voice.start(mode, message.get("echoCancel") is not False, message.get("bargeIn") is not False):
+                        status = voice.status()
                         protocol.write_message({"type": "voice.started", "id": request_id, "mode": mode,
-                                                "echoOff": voice.status()["echo_off"]})
+                                                "echoOff": status["echo_off"], "bargeInOff": status["barge_in_off"]})
                         if mode == "direct":
                             anticipation.wake()  # palanca 5: the button opened a request, as «Baxy» does
                     else:

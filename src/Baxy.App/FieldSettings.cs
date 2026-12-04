@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Baxy.Kernel.Policy;
 
@@ -30,7 +31,26 @@ internal sealed class FieldSettings
     internal FieldSettings(string dataRoot)
     {
         _dataRoot = dataRoot;
-        _values = FieldSettingsStore.TryRead(dataRoot, out JsonObject values) ? values : new JsonObject();
+        _values = Updated(FieldSettingsStore.TryRead(dataRoot, out JsonObject values) ? values : new JsonObject());
+    }
+
+    /// <summary>
+    /// Reparo 7 (revisión de cand-1511c): a «wakeSound» the earlier view saved, with the voice silenced, never sounded
+    /// then: in a profile without <see cref="FieldSettingsStore.SoundSwitchesMark"/> it is taken as untouched, so it still
+    /// follows the voice and nobody starts hearing the chime after the update. Only in memory, at each reading: the
+    /// start writes nothing (a damaged file stays as it is, a profile that cannot be written is not «not saved»), and the
+    /// person's next real change, the view's or the chat's, writes the profile with the mark (FieldSettingsStore.Write);
+    /// from then on every choice stays theirs.
+    /// </summary>
+    private static JsonObject Updated(JsonObject values)
+    {
+        if (values[FieldSettingsStore.SoundSwitchesMark] is null
+            && values["voiceMuted"] is JsonValue muted && muted.TryGetValue(out bool off) && off)
+        {
+            values.Remove("wakeSound");
+        }
+
+        return values;
     }
 
     /// <summary>
@@ -65,7 +85,7 @@ internal sealed class FieldSettings
     {
         if (FieldSettingsStore.TryRead(_dataRoot, out JsonObject values))
         {
-            _values = values;
+            _values = Updated(values);
         }
 
         foreach ((string key, JsonNode? value) in _unwritten)
@@ -93,8 +113,21 @@ internal sealed class FieldSettings
     internal bool VoiceMuted => Flag("voiceMuted", false);
 
     /// <summary>A short sound when the wake word is heard; on until the person switches it off (uso real 03-11: without
-    /// it nothing tells the person BAXY heard «BAXY»).</summary>
-    internal bool WakeSound => Flag("wakeSound", true);
+    /// it nothing tells the person BAXY heard «BAXY»). Dueño, 03-12 («activar o desactivar el sonido del beep y de todo»):
+    /// each sound has its own switch; untouched, this one follows the voice (<see cref="FieldSettingsStore.Sound"/>).</summary>
+    internal bool WakeSound => Sound("wakeSound");
+
+    /// <summary>«Sonidos de aviso»: the chimes of a turn that failed, of the ear that failed and of «wait» (Chime's
+    /// TurnFailed, ListenFailed and Wait). Untouched, it follows the voice, as these did before they had a switch.</summary>
+    internal bool NoticeSounds => Sound("noticeSounds");
+
+    /// <summary>«Sonido de alarmas y recordatorios»: the ring's tone, in the App and in the ring script with BAXY closed
+    /// (off: the ring is shown and its words said, with no tone). On until the person switches it off.</summary>
+    internal bool RingSound => Sound("ringSound");
+
+    /// <summary>«Sonido de los avisos de Windows»: the sound Windows gives BAXY's notifications (a proposal's and the
+    /// tray's). On until the person switches it off.</summary>
+    internal bool ToastSound => Sound("toastSound");
 
     /// <summary>«Un momento» when a turn is silent 2.5 s (SilenceNotice); the owner can switch it off (2026-10-20: «está
     /// poniendo muchas trabas»).</summary>
@@ -104,6 +137,39 @@ internal sealed class FieldSettings
     /// word and the recognizer hear it (voice_echo.py; uso real 03-11: a song's words went into a request). On until
     /// the owner switches it off; sent with every voice.start.</summary>
     internal bool EchoCancel => Flag("echoCancel", true);
+
+    /// <summary>«Interrumpir diciendo "Baxy"»: while BAXY speaks, the mind keeps the wake word's ear open and a «Baxy»
+    /// that did not come from the speaker silences it and opens the request. On by default (as Alexa); it needs the
+    /// echo stage (<see cref="EchoCancel"/>). Sent with every voice.start.</summary>
+    internal bool BargeIn => Flag("bargeIn", true);
+
+    /// <summary>«Contestar sin decir "Baxy"»: when BAXY's answer is the model's question to the person (never a
+    /// confirmation waiting for its Sí or No), the mind listens for a few seconds after it falls silent without the
+    /// wake word (voice.speak follow). Off: in the bench of speech not meant for BAXY, 8 of 20 such words after a
+    /// question still ran a call (VOZ_INTERRUMPIR_DISENO.md, «Habla no dirigida»).</summary>
+    internal bool FollowUp => Flag("followUp", false);
+
+    /// <summary>«Conversación continua» (dueño, 03-12-2026: «quiero que continuamente me escuche… conversaciones
+    /// continuas»; aparte de <see cref="FollowUp"/>, que no cambia): after any answer of the model said aloud, the mind
+    /// keeps listening without the wake word for <see cref="KeepListeningSeconds"/> (voice.speak listen). Off until the
+    /// person switches it on: what is heard then is taken as their next request.</summary>
+    internal bool KeepListening => Flag("keepListening", false);
+
+    /// <summary>The seconds Settings → Voz offers for <see cref="KeepListening"/>: from Alexa's ~5 s to 30 s.</summary>
+    internal static readonly int[] KeepListeningChoices = [5, 8, 10, 15, 20, 30];
+
+    /// <summary>The seconds <see cref="KeepListening"/> listens, one of <see cref="KeepListeningChoices"/>; 8 until the
+    /// person chooses, between Alexa's ~5 s and Google's 8-10 s (VOZ_INTERRUMPIR_FUENTES.md).</summary>
+    internal int KeepListeningSeconds
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return ReadNumber("keepListeningSeconds", 8, static v => KeepListeningChoices.Contains(v));
+            }
+        }
+    }
 
     /// <summary>The person's choice of the interface's language: «auto» (Windows' display language, the default until
     /// they choose and for a value the file should not hold), «es» or «en»; <see cref="UiLanguage.Resolve"/> says which
@@ -251,12 +317,18 @@ internal sealed class FieldSettings
         lock (_gate)
         {
             ReadFile();
-            foreach (string key in (string[])["autostart", "closeToTray", "minimizeToTray", "voiceMuted", "wakeSound", "waitNotice", "echoCancel", "web", "weather", "screen", "updateNotice", "startGreeting"])
+            foreach (string key in (string[])["autostart", "closeToTray", "minimizeToTray", "voiceMuted", "wakeSound", "noticeSounds", "ringSound", "toastSound", "waitNotice", "echoCancel", "bargeIn", "followUp", "keepListening", "web", "weather", "screen", "updateNotice", "startGreeting"])
             {
                 if (body[key] is JsonValue value && value.TryGetValue(out bool on))
                 {
                     Set(key, on);
                 }
+            }
+
+            if (body["keepListeningSeconds"] is JsonValue seconds && seconds.GetValueKind() == JsonValueKind.Number
+                && seconds.TryGetValue(out int chosen) && KeepListeningChoices.Contains(chosen))
+            {
+                Set("keepListeningSeconds", chosen);
             }
 
             Write();
@@ -428,8 +500,15 @@ internal sealed class FieldSettings
         ["minimizeToTray"] = MinimizeToTray,
         ["voiceMuted"] = VoiceMuted,
         ["wakeSound"] = WakeSound,
+        ["noticeSounds"] = NoticeSounds,
+        ["ringSound"] = RingSound,
+        ["toastSound"] = ToastSound,
         ["waitNotice"] = WaitNotice,
         ["echoCancel"] = EchoCancel,
+        ["bargeIn"] = BargeIn,
+        ["followUp"] = FollowUp,
+        ["keepListening"] = KeepListening,
+        ["keepListeningSeconds"] = KeepListeningSeconds,
         ["web"] = WebAllowed,
         ["weather"] = WeatherAllowed,
         ["screen"] = ScreenAllowed,
@@ -455,6 +534,14 @@ internal sealed class FieldSettings
             },
             ["unsaved"] = Unsaved,
         };
+    }
+
+    private bool Sound(string key)
+    {
+        lock (_gate)
+        {
+            return FieldSettingsStore.Sound(_values, key);
+        }
     }
 
     private bool Flag(string key, bool fallback)

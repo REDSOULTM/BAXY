@@ -134,6 +134,14 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
     // The person is speaking to BAXY (a dictation, or «Baxy» heard and its request not ended): the ear failing now
     // failed them, and sounds once (Chime.ListenFailed); failing at rest bothers nobody.
     private bool _voiceRequestOpen;
+    // The last voice state said a window after BAXY's answer was open: followUp's after its question (B) or the one of
+    // «Conversación continua»; the mind knows which, and closes only the continuous one (Voice.cancel_listen).
+    private bool _followWindow;
+    private bool _closeAsked;    // the close was asked for the window open now (PersonHolds); cleared as it closes
+    // Tope de cadena: the window the request of the turn now was heard in, and how many answers in a row asked something
+    // back of requests heard in «Conversación continua»'s window (ContinuousQuestions).
+    private HeardWindow _requestWindow;
+    private int _continuousQuestions;
     private bool _isInitializing;
     private bool _isDisposed;
     private bool _turnExecutionActive;
@@ -213,7 +221,7 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
                     return Settings.VoiceMuted ? "shown" : "read_aloud";
                 },
                 OpenAgreement = AgreementAcceptance.Open,
-                StillReading = () => SoundUnlessMuted(Chime.StillReading),
+                StillReading = () => SoundIf(Settings.NoticeSounds, Chime.StillReading),
                 StepCompleted = step =>
                 {
                     _personActed |= step.Sent && !_beatActive;
@@ -329,7 +337,7 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
         var ringer = new AlarmRinger(
             AlarmRingHandoff.Folder(dataRoot),
             new RingOutput(
-                RingTone.Play,
+                RingTone.Under(() => Settings.RingSound, RingTone.Play),
                 RingTone.Stop,
                 words =>
                 {
@@ -340,9 +348,9 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
                     }
                 },
                 () => IsVoiceSpeaking,
-                RingToast.RingInWindows),
+                ring => RingToast.RingInWindows(ring, silent: !Settings.RingSound)),
             // The person speaks to BAXY («Baxy» heard, a dictation) or their turn runs: the ring waits.
-            () => _voiceRequestOpen || IsListening || IsBusy,
+            PersonHolds,
             () => UiLanguage.IsEnglish,
             // INS1 (PRV-2): the one-time rings that rang leave the Task Scheduler.
             spent: () => _ = RemoveSpentRingsAsync(dataRoot),
@@ -601,8 +609,8 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
 
     /// <summary>
     /// Why the last turn ended without an answer from the model (mind_unavailable, decision_unavailable). Each turn starts
-    /// it empty, so a turn that fails sets it once, and that sounds <see cref="Chime.TurnFailed"/> unless the owner
-    /// silenced BAXY's voice; a turn that answers or that was cancelled leaves it empty and sounds nothing.
+    /// it empty, so a turn that fails sets it once, and that sounds <see cref="Chime.TurnFailed"/> under the person's
+    /// «Sonidos de aviso» (<see cref="FieldSettings.NoticeSounds"/>); a turn that answers or that was cancelled leaves it empty and sounds nothing.
     /// </summary>
     internal string? LastTurnFailure
     {
@@ -615,7 +623,7 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
                 OnPropertyChanged(nameof(Failure));
                 if (failed)
                 {
-                    SoundUnlessMuted(Chime.TurnFailed);
+                    SoundIf(Settings.NoticeSounds, Chime.TurnFailed);
                 }
             }
         }
@@ -624,10 +632,15 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
     /// <summary>How the App plays its <see cref="Chime"/>s; the App's tests record them or keep quiet.</summary>
     internal Action<Chime> Sound { get; init; } = static chime => chime.Play();
 
-    // A chime is heard unless the owner silenced BAXY's voice («Silenciar su voz»).
-    private void SoundUnlessMuted(Chime chime)
+    /// <summary>Whether another program holds the microphone (a call: <see cref="ListenAfter"/> opens no window), as the
+    /// heartbeat reads it; the App's tests say it, whatever holds the microphone of the machine they run on.</summary>
+    internal Func<bool> MicrophoneInCall { get; init; } = static () => HeartbeatMoment.MicrophoneHeldByAnotherProgram() == true;
+
+    // A chime is heard when its own switch is on (dueño, 03-12: «activar o desactivar el sonido del beep y de todo»);
+    // «Silenciar su voz» silences only what BAXY says, and the switches nobody touched follow it (FieldSettingsStore.Sound).
+    private void SoundIf(bool on, Chime chime)
     {
-        if (!Settings.VoiceMuted)
+        if (on)
         {
             Sound(chime);
         }
@@ -636,8 +649,8 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
     /// <summary>
     /// The ear's two sounds, Amazon's Start and End of Request (Alexa Auto, «Invoking Alexa»: right after the wake word,
     /// and when the microphone closes, both under one setting): <see cref="Chime.Wake"/> for «Baxy» heard and
-    /// <see cref="Chime.Heard"/> when the request closes (transcribing), under the person's «Sonido al despertar» and
-    /// BAXY's silenced voice. Played on the mind's reader as its event arrives (uso real 03-11: the wake sound came late):
+    /// <see cref="Chime.Heard"/> when the request closes (transcribing), under the person's «Sonido al despertar»
+    /// (<see cref="FieldSettings.WakeSound"/>). Played on the mind's reader as its event arrives (uso real 03-11: the wake sound came late):
     /// they used to wait for the interface's thread, behind whatever it ran and the view's own updates of that event.
     /// </summary>
     private void SoundTheEar(string eventName)
@@ -648,9 +661,9 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
             "transcribing" => Chime.Heard,
             _ => null,
         };
-        if (chime is not null && !Volatile.Read(ref _isDisposed) && Settings.WakeSound)
+        if (chime is not null && !Volatile.Read(ref _isDisposed))
         {
-            SoundUnlessMuted(chime);
+            SoundIf(Settings.WakeSound, chime);
         }
     }
 
@@ -1008,6 +1021,7 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
         _beatInterrupt?.Cancel();
         // VIS3: words said while a «sí» is awaited answer it; they never name the conversation.
         bool answers = _loop.HasPendingConfirmation;
+        _requestWindow = input.Window;
         await RunTurnAsync(visible, () => _loop.RunAsync(text, arrivedAt, cancellationToken), cancellationToken,
             heardUnsure: input.HeardUnsure, answers: answers);
         return true;
@@ -1030,6 +1044,7 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
         }
 
         string label = approve ? "Sí" : "No";
+        _requestWindow = HeardWindow.None; // a press is a deliberate act, as a typed request: it rearms the continuous window
         // Revisión de calidad (2026-10-25): a new or opened conversation holds the turn without being busy, and the press
         // waited for it; the call it answers is asked again once the turn is this press's (Reset dropped it).
         return await RunTurnAsync(label, () => _loop.AnswerConfirmationAsync(approve, label, arrivedAt, cancellationToken),
@@ -1749,7 +1764,7 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
             if (IsWakeListening && !IsListening && _mindClient is { IsReady: true } mind)
             {
                 IsWakeListening = await mind.VoiceStartAsync(
-                    "wake", MindSidecarClient.VoiceStartTimeout, cancellationToken, Settings.EchoCancel);
+                    "wake", MindSidecarClient.VoiceStartTimeout, cancellationToken, Settings.EchoCancel, Settings.BargeIn);
             }
         }
         finally
@@ -1805,7 +1820,7 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
                     return true;
                 }
 
-                bool started = await mind.VoiceStartAsync("wake", MindSidecarClient.VoiceStartTimeout, cancellationToken, Settings.EchoCancel);
+                bool started = await mind.VoiceStartAsync("wake", MindSidecarClient.VoiceStartTimeout, cancellationToken, Settings.EchoCancel, Settings.BargeIn);
                 IsWakeListening = started;
                 if (started)
                 {
@@ -1862,7 +1877,7 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
         // person who presses to talk over it lost their words; pressing to talk silences BAXY first, as typing does.
         if (IsVoiceSpeaking && mind.IsVoiceAvailable)
             _ = await mind.VoiceCancelAsync(TimeSpan.FromSeconds(3), cancellationToken);
-        bool started = await mind.VoiceStartAsync("direct", MindSidecarClient.VoiceStartTimeout, cancellationToken, Settings.EchoCancel);
+        bool started = await mind.VoiceStartAsync("direct", MindSidecarClient.VoiceStartTimeout, cancellationToken, Settings.EchoCancel, Settings.BargeIn);
         IsMicAvailable = started;
         if (started)
         {
@@ -1875,14 +1890,14 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
         return started;
     }
 
-    private void OnMindTranscript(string transcript, bool unsure)
+    private void OnMindTranscript(string transcript, bool unsure, HeardWindow window)
     {
         // The person's words arrived now, before the interface's thread takes them.
         long arrivedAt = System.Diagnostics.Stopwatch.GetTimestamp();
-        _uiContext.Post(_ => _ = DispatchTranscriptAsync(transcript, unsure, arrivedAt), null);
+        _uiContext.Post(_ => _ = DispatchTranscriptAsync(transcript, unsure, window, arrivedAt), null);
     }
 
-    private async Task DispatchTranscriptAsync(string transcript, bool unsure, long arrivedAt)
+    private async Task DispatchTranscriptAsync(string transcript, bool unsure, HeardWindow window, long arrivedAt)
     {
         // 2026-10-22, review of the App: words from a microphone the App does not believe open (a voice.start answered
         // after its deadline, before the stop behind it closed it) start nothing.
@@ -1895,7 +1910,7 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
         {
             // Heard while a turn runs (or before BAXY is ready): it starts nothing, and that is a state, not silence.
             VoiceFailure = "voice_dropped_busy";
-            SoundUnlessMuted(Chime.Wait);
+            SoundIf(Settings.NoticeSounds, Chime.Wait);
             return;
         }
 
@@ -1903,12 +1918,12 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
 
         try
         {
-            if (!await SubmitAsync(new MissionInput(transcript, MissionInputSource.VoiceTranscript, unsure), arrivedAt,
+            if (!await SubmitAsync(new MissionInput(transcript, MissionInputSource.VoiceTranscript, unsure, window), arrivedAt,
                     CancellationToken.None))
             {
                 // VYT1: not taken after all (the turn went to another request first): said as any drop while busy.
                 VoiceFailure = "voice_dropped_busy";
-                SoundUnlessMuted(Chime.Wait);
+                SoundIf(Settings.NoticeSounds, Chime.Wait);
             }
         }
         catch (MissionInputRejectedException)
@@ -1960,6 +1975,7 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
         string mode = (string?)voiceEvent["mode"] ?? string.Empty;
         bool? speaking = (bool?)voiceEvent["speaking"];
         bool notice = (bool?)voiceEvent["notice"] ?? false;
+        bool window = (bool?)voiceEvent["window"] ?? false;
         string? partial = (string?)voiceEvent["text"];
         SoundTheEar(eventName);
         _uiContext.Post(
@@ -1975,7 +1991,26 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
                     case "state":
                         // A dictation is the person speaking; any other change of the voice ends a request heard after
                         // «Baxy» (its transcript was told, or BAXY's own voice dropped it).
-                        _voiceRequestOpen = mode == "direct";
+                        // B: the window after BAXY asked is a request opened as by «Baxy» (Voice._open_window):
+                        // nothing else speaks over it, and the view says it listens until it closes.
+                        bool windowWas = _followWindow;
+                        bool windowEnded = windowWas && !window;
+                        _followWindow = window;
+                        _closeAsked &= window;
+                        _voiceRequestOpen = mode == "direct" || window;
+                        if (window)
+                        {
+                            StatusDescription = "Te escucho…";
+                            if (!windowWas)
+                            {
+                                VoiceWake?.Invoke();  // the view shows a request open, as after «Baxy»
+                            }
+                        }
+                        else if (windowEnded && StatusDescription == "Te escucho…")
+                        {
+                            StatusDescription = IdleStatus();
+                        }
+
                         IsVoiceSpeaking = speaking ?? false;
                         IsWakeListening = mode == "wake";
                         IsListening = mode == "direct";
@@ -1983,10 +2018,10 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
                     case "wake_detected":
                         VoiceFailure = null;
                         _voiceRequestOpen = true;
-                        if (_ringer?.Heard(DateTimeOffset.UtcNow) == true && Settings.WakeSound)
+                        if (_ringer?.Heard(DateTimeOffset.UtcNow) == true)
                         {
                             // Stopping the ring's tone stopped the wake's chime that had just begun (one sound at a time).
-                            SoundUnlessMuted(Chime.Wake);
+                            SoundIf(Settings.WakeSound, Chime.Wake);
                         }
                         StatusDescription = "Te escucho…";
                         VoiceWake?.Invoke();
@@ -2025,7 +2060,7 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
                         if (_voiceRequestOpen)
                         {
                             _voiceRequestOpen = false;
-                            SoundUnlessMuted(Chime.ListenFailed);
+                            SoundIf(Settings.NoticeSounds, Chime.ListenFailed);
                         }
 
                         break;
@@ -2050,7 +2085,7 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
             return;
         }
 
-        bool wakeStarted = await mind.VoiceStartAsync("wake", MindSidecarClient.VoiceStartTimeout, cancellationToken, Settings.EchoCancel);
+        bool wakeStarted = await mind.VoiceStartAsync("wake", MindSidecarClient.VoiceStartTimeout, cancellationToken, Settings.EchoCancel, Settings.BargeIn);
         IsWakeListening = wakeStarted;
         if (wakeStarted)
         {
@@ -3472,6 +3507,11 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
     {
         // The owner silenced BAXY's voice (Settings): it answers in writing only.
         speak = speak && !Settings.VoiceMuted;
+        if (!isUser && !_beatActive && route is not null)
+        {
+            _continuousQuestions = ContinuousQuestions(_continuousQuestions, _requestWindow, route);
+        }
+
         var message = new ConversationMessage(speaker, body, isUser, DateTimeOffset.Now, route, silent, heardUnsure, answers);
         Messages.Add(message);
         MessageAdded?.Invoke(message);
@@ -3483,9 +3523,53 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
             // What BAXY answers is said aloud; the person speaking (or typing) over it stops the voice.
             _ = isUser
                 ? mind.VoiceCancelAsync(TimeSpan.FromSeconds(3), CancellationToken.None)
-                : mind.VoiceSpeakAsync(body, TimeSpan.FromSeconds(5), CancellationToken.None);
+                : mind.VoiceSpeakAsync(body, TimeSpan.FromSeconds(5), CancellationToken.None,
+                    follow: OpensFollowWindow(Settings.FollowUp, route),
+                    listen: ListenAfter(Settings.KeepListening, Settings.KeepListeningSeconds, route, MicrophoneInCall,
+                        beat: _beatActive, continuousQuestions: _continuousQuestions));
         }
     }
+
+    /// <summary>B: whether a line BAXY says opens, once it falls silent, the few seconds in which the person answers
+    /// without «Baxy»: only with the owner's «Contestar sin decir "Baxy"» and only for a line that asks them
+    /// something, by its route (the model's question), never by its words. Never after a call waiting for Sí or No:
+    /// in the bench of words not meant for BAXY (VOZ_INTERRUMPIR_DISENO.md, «Habla no dirigida»), the TV's or another
+    /// conversation's «sí» heard in that window confirmed the held call 8-9 times in 30, with the note or without it.</summary>
+    internal static bool OpensFollowWindow(bool followUp, string? route) =>
+        followUp && route is PublicResponseRoute.Clarification;
+
+    /// <summary>Conversación continua (1.5.11, fase A): the seconds the ear stays open without «Baxy» once a line BAXY
+    /// says falls silent, or 0. With the owner's «Conversación continua», after any answer of the model (its words or its
+    /// question, by the route, never by the words); never after a call waiting for Sí or No (the TV's «sí» confirmed
+    /// it 8-9 times in 30, as for <see cref="OpensFollowWindow"/>), and never while another program holds the
+    /// microphone (<paramref name="inCall"/>, the call the heartbeat already reads: what is said there is for other
+    /// people). Only the answer to the person's request opens it: what BAXY says on its own (<paramref name="beat"/>, the
+    /// heartbeat's words) does not. The microphone is read only when it decides. Tope de cadena: not once
+    /// <paramref name="continuousQuestions"/> reached <see cref="ContinuousQuestionsCap"/>.</summary>
+    internal static int ListenAfter(bool keepListening, int seconds, string? route, Func<bool> inCall, bool beat,
+        int continuousQuestions = 0) =>
+        keepListening && !beat && continuousQuestions < ContinuousQuestionsCap
+            && route is PublicResponseRoute.Conversation or PublicResponseRoute.Clarification && !inCall()
+            ? seconds
+            : 0;
+
+    /// <summary>Tope de cadena (live 03-12: a sound of the room heard in the continuous window, BAXY asked it back, and
+    /// the window of that question heard the next): this many questions in a row, answering requests heard in
+    /// «Conversación continua»'s window, and that window no longer opens. By form only: the route, never the words.
+    /// followUp's window after a question is not this one and still opens.</summary>
+    internal const int ContinuousQuestionsCap = 2;
+
+    /// <summary>The questions in a row (<see cref="ContinuousQuestionsCap"/>) once BAXY answers with
+    /// <paramref name="route"/> a request heard in <paramref name="window"/>: one heard after «Baxy», dictated, typed or a press of Sí or No
+    /// starts again from 0; an answer in words to one heard in any window too (a conversation goes on without limit, the
+    /// owner's ask); a question to one heard in the continuous window counts; anything else leaves it.</summary>
+    internal static int ContinuousQuestions(int count, HeardWindow window, string route) => window switch
+    {
+        HeardWindow.None => 0,
+        _ when route == PublicResponseRoute.Conversation => 0,
+        HeardWindow.Continuous when route == PublicResponseRoute.Clarification => count + 1,
+        _ => count,
+    };
 
     /// <summary>PRV2 (A2): before a mind writes its trace, the files an earlier version wrote with the person's words go,
     /// once (<see cref="EarlierWords.RemoveOnce"/>); one held open stays for the next start, which never fails for it.</summary>
@@ -3570,7 +3654,7 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
     internal async Task<bool> SayWhenFreeAsync(string words, TimeSpan limit, CancellationToken cancellationToken)
     {
         DateTimeOffset until = DateTimeOffset.UtcNow + limit;
-        while (_mindClient is not { IsVoiceAvailable: true } || _voiceRequestOpen || IsListening || IsBusy)
+        while (_mindClient is not { IsVoiceAvailable: true } || PersonHolds())
         {
             if (DateTimeOffset.UtcNow >= until)
             {
@@ -3609,6 +3693,34 @@ internal sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDispos
             }
 
             await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken).ConfigureAwait(true);
+        }
+    }
+
+    /// <summary>The person speaks to BAXY («Baxy» heard, a dictation) or their turn runs: a ring and a line of the App's
+    /// own wait for them. Reparo 1 (revisión de cand-1511c): the window of «Conversación continua» in which nobody has
+    /// started to speak is no request: the mind is asked once to close it (<see cref="CloseListening"/>) and nothing
+    /// waits its seconds; one the person already speaks in the mind keeps open, and it is waited for as after «Baxy».
+    /// followUp's window after BAXY's question is waited for as always (the mind keeps it; without «Conversación
+    /// continua» nothing is asked).</summary>
+    private bool PersonHolds()
+    {
+        if (Settings.KeepListening && _followWindow && !_closeAsked)
+        {
+            _closeAsked = true;
+            CloseListening();
+        }
+
+        return _voiceRequestOpen || IsListening || IsBusy;
+    }
+
+    /// <summary>Reparo 1 (and 8: «Conversación continua» turned off, also while BAXY still reads or says its answer): the
+    /// mind closes the continuous window open now if nobody has started to speak in it, or drops it before it opens
+    /// (voice.cancel_listen; the mind decides, it hears whether they have and knows which window it is).</summary>
+    internal void CloseListening()
+    {
+        if (_mindClient is { IsVoiceAvailable: true } mind)
+        {
+            _ = mind.VoiceCancelListenAsync(TimeSpan.FromSeconds(3), CancellationToken.None);
         }
     }
 

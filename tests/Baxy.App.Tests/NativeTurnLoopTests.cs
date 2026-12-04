@@ -9,7 +9,7 @@ namespace Baxy.App.Tests;
 
 /// <summary>The native turn loop's waiting calls (src/Baxy.App/NativeTurnLoop.cs).</summary>
 [TestFixture]
-public sealed class NativeTurnLoopTests
+public sealed partial class NativeTurnLoopTests
 {
     [Test]
     public void AProposalThatRanOutOfTimeEndsExpiredNotDropped()
@@ -3836,9 +3836,11 @@ public sealed class NativeTurnLoopTests
     }
 
     // TPV5 (TPV4 K02, Sin frenos: «sale, va», a «sí», after «¿La activo?» → baxy_exit, 3 of 3): closing BAXY in a turn
-    // whose words answer BAXY's question waits for the «sí» in every mode (who has no hands cannot open it again); asked
-    // on its own, after a turn that did not end asking, it goes at once.
-    [TestCase("Listo, ya lo guardé. ¿Algo más?", true, true)]
+    // whose words answer BAXY's question waits for the «sí» in normal mode (who has no hands cannot open it again); asked
+    // on its own, after a turn that did not end asking, it goes at once. DEF2 (orden del dueño 03-12: «no debería de pedir
+    // porque estoy en sin frenos»; vivo del notebook: «ciérrate» after a turn ending in «?», 0 baxy.exit sent): in Sin
+    // frenos nothing asks the «sí», so it goes at once there too (it was held here before).
+    [TestCase("Listo, ya lo guardé. ¿Algo más?", true, false)]
     [TestCase("Listo, ya lo guardé. ¿Algo más?", false, true)]
     [TestCase("Listo, ya lo guardé.", true, false)]
     [TestCase("Listo, ya lo guardé.", false, false)]
@@ -3879,9 +3881,11 @@ public sealed class NativeTurnLoopTests
     }
 
     // TPV5 (banco, semilla 1): the turn before offered the memory in a result (memory_disabled) and worded it without
-    // «?»; «sale, va» still answers that offer, and closing BAXY waits for the «sí».
-    [Test]
-    public async Task ClosingBaxyAfterItsOfferWithoutAQuestionWaitsForTheYes()
+    // «?»; «sale, va» still answers that offer, and closing BAXY waits for the «sí» in normal mode. DEF2 (orden del dueño
+    // 03-12): in Sin frenos it goes at once (it was held there before; the bench ran in Sin frenos).
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task ClosingBaxyAfterItsOfferWithoutAQuestionWaitsForTheYes(bool bypass)
     {
         using var fake = new FakeMind();
         fake.Script(CallsThenReplies("memory.list", new JsonObject { ["limit"] = 20, ["offset"] = 0, ["version"] = 1 },
@@ -3917,14 +3921,127 @@ public sealed class NativeTurnLoopTests
             StepCompleted = steps.Add,
         });
         Baxy.Kernel.Policy.ConfirmationModeStore.Write(MemoryOperationProtector.ResolveDataRoot(),
-            Baxy.Kernel.Policy.ConfirmationMode.Bypass);
+            bypass ? Baxy.Kernel.Policy.ConfirmationMode.Bypass : Baxy.Kernel.Policy.ConfirmationMode.Normal);
 
         await loop.RunAsync("recuerda que el dentista me cambió la hora al viernes", Stopwatch.GetTimestamp(),
             CancellationToken.None);
         fake.Script(CallsThenReplies("baxy.exit", [], "¿Cierro BAXY?"));
         await loop.RunAsync("sale, va", Stopwatch.GetTimestamp(), CancellationToken.None);
 
-        AssertExitHeld(sent, steps, loop, held: true);
+        AssertExitHeld(sent, steps, loop, held: !bypass);
+    }
+
+    // DEF2 (orden del dueño 03-12: «no debería de pedir porque estoy en sin frenos»; vivo del notebook: «ciérrate» said
+    // right after a turn of BAXY's that ended in «?» was held for a «sí», BAXY said goodbye and stayed open, 0 baxy.exit
+    // sent). In Sin frenos one baxy_exit after BAXY's question goes to the engine at once, nothing waits and the model is
+    // not told needs_confirmation; in normal mode it is held as before, cause exit_answering_baxy (TPV5).
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task ClosingBaxyRightAfterItsQuestionGoesAtOnceOnlyInBypass(bool bypass)
+    {
+        using var fake = new FakeMind();
+        fake.Script(Says("Listo, ya lo guardé. ¿Algo más?"));
+        await using MindSidecarClient mind = await FakeMind.StartClientAsync();
+        (List<string> sent, List<NativeTurnStep> steps, NativeTurnLoop loop) = ExitLoop(mind);
+        Baxy.Kernel.Policy.ConfirmationModeStore.Write(MemoryOperationProtector.ResolveDataRoot(),
+            bypass ? Baxy.Kernel.Policy.ConfirmationMode.Bypass : Baxy.Kernel.Policy.ConfirmationMode.Normal);
+
+        await loop.RunAsync("recuerda que el sábado riego las plantas", Stopwatch.GetTimestamp(), CancellationToken.None);
+        fake.Script(CallsThenReplies("baxy.exit", [], "Hasta luego."));
+        await loop.RunAsync("Baxy, despídete y ciérrate", Stopwatch.GetTimestamp(), CancellationToken.None);
+
+        JsonNode? observed = JsonNode.Parse((string)fake.Requests("turn.continue")[0]["observation"]!);
+        NativeTurnStep exit = steps.Single(static step => step.Operation == "baxy.exit");
+        Assert.Multiple(() =>
+        {
+            Assert.That(sent, bypass ? Is.EqualTo(new[] { "baxy.exit" }) : Is.Empty);
+            Assert.That(exit.Sent, Is.EqualTo(bypass));
+            Assert.That(loop.HasPendingConfirmation, Is.EqualTo(!bypass));
+            Assert.That(exit.Status == "needs_confirmation", Is.EqualTo(!bypass));
+            Assert.That((string?)observed?["status"] == "needs_confirmation", Is.EqualTo(!bypass));
+            Assert.That((string?)observed?["cause"], bypass ? Is.Null : Is.EqualTo(NativeTurnLoop.ExitCause));
+        });
+    }
+
+    // DEF2, the defence's case: in Sin frenos, after a turn of BAXY's that ended in «?», «ponme una alarma a las siete y
+    // ciérrate» makes the alarm and then closes BAXY: both reach the engine, in that order, and nothing waits.
+    [Test]
+    public async Task ClosingBaxyAfterItsQuestionInBypassGoesWithTheCallBeforeIt()
+    {
+        using var fake = new FakeMind();
+        fake.Script(Says("Listo, ya lo guardé. ¿Algo más?"));
+        await using MindSidecarClient mind = await FakeMind.StartClientAsync();
+        (List<string> sent, List<NativeTurnStep> steps, NativeTurnLoop loop) = ExitLoop(mind);
+        Baxy.Kernel.Policy.ConfirmationModeStore.Write(MemoryOperationProtector.ResolveDataRoot(),
+            Baxy.Kernel.Policy.ConfirmationMode.Bypass);
+
+        await loop.RunAsync("recuerda que el sábado riego las plantas", Stopwatch.GetTimestamp(), CancellationToken.None);
+        fake.Script(new JsonObject
+        {
+            ["reply"] = new JsonObject
+            {
+                ["turn.decide"] = new JsonObject
+                {
+                    ["type"] = "turn.result", ["kind"] = "action", ["operation"] = "schedule.alarms",
+                    ["arguments"] = new JsonObject { ["action"] = "create", ["at"] = "07:00" },
+                },
+            },
+            ["replies"] = new JsonObject
+            {
+                ["turn.continue"] = new JsonArray(
+                    new JsonObject
+                    {
+                        ["type"] = "turn.result", ["kind"] = "action", ["operation"] = "baxy.exit",
+                        ["arguments"] = new JsonObject(),
+                    },
+                    Reply("Alarma a las siete. Hasta luego.")),
+            },
+        });
+        await loop.RunAsync("ponme una alarma a las siete y ciérrate", Stopwatch.GetTimestamp(), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(sent, Is.EqualTo(new[] { "schedule.alarms", "baxy.exit" }));
+            Assert.That(steps.Select(static step => (step.Operation, step.Sent)),
+                Is.EqualTo(new[] { ("schedule.alarms", true), ("baxy.exit", true) }));
+            Assert.That(loop.HasPendingConfirmation, Is.False);
+        });
+    }
+
+    // A loop whose engine answers every call completed, listing what reached it and the steps; with memoryOff, memory.list
+    // fails memory_disabled (its result offers memory.enable, TPV3).
+    private static (List<string>, List<NativeTurnStep>, NativeTurnLoop) ExitLoop(MindSidecarClient mind,
+        bool memoryOff = false)
+    {
+        CoreProcessClient core = ReadyCore();
+        var sent = new List<string>();
+        core.AnswersForTests = (prepared, _) =>
+        {
+            sent.Add(prepared.OperationName);
+            return memoryOff && prepared.OperationName == "memory.list"
+                ? new OperationResponse(ProtocolTypes.OperationResponse, Guid.NewGuid().ToString("D"), prepared.MissionId,
+                    prepared.InvocationId, OperationStatuses.Failed, "{\"status\":\"failed\",\"error\":\"memory_disabled\"}",
+                    false, false, null, "memory_disabled")
+                : new OperationResponse(ProtocolTypes.OperationResponse, Guid.NewGuid().ToString("D"), prepared.MissionId,
+                    prepared.InvocationId, OperationStatuses.Completed, "{\"status\":\"completed\"}", true, false, null, null);
+        };
+        var steps = new List<NativeTurnStep>();
+        var loop = new NativeTurnLoop(new NativeTurnLoop.Host
+        {
+            Core = () => core,
+            Mind = () => mind,
+            Registry = static () => new RetryableOperationRegistry(),
+            MemoryProtector = () => memoryOff
+                ? new MemoryOperationProtector(
+                    new Baxy.Security.Windows.BoundProtectedJsonCodec(new PlainPayload()), Guid.NewGuid().ToString("D"))
+                : null,
+            Publish = static (_, _) => { },
+            Fail = static _ => { },
+            Notice = static _ => { },
+            NoticeHeard = static () => false,
+            StepCompleted = steps.Add,
+        });
+        return (sent, steps, loop);
     }
 
     private static void AssertExitHeld(List<string> sent, List<NativeTurnStep> steps, NativeTurnLoop loop, bool held) =>

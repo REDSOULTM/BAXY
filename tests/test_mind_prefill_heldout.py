@@ -221,6 +221,11 @@ def _sidecar(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcomes: list[str
             self.on_wake = kwargs.get("on_wake")
             voices.append(self)
 
+        def followed(self, text: str) -> bool:
+
+            return False
+
+
         def unsure(self, text: str) -> list:
             return []
 

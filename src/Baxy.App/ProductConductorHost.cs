@@ -66,14 +66,6 @@ internal static class ProductConductorHost
         // Steam (2026-11-04): the profile's choice of language, as the window takes it (PresenceHost); a bench writes
         // «es» there so a Windows in English measures what one in Spanish does (bench_e2e.py, pin_spanish).
         UiLanguage.Use(FieldSettings.CreateDefault().Language);
-        StreamWriter? capture = null;
-        if (!string.IsNullOrWhiteSpace(parsed.CaptureDirectory))
-        {
-            Directory.CreateDirectory(parsed.CaptureDirectory);
-            capture = new StreamWriter(Path.Combine(parsed.CaptureDirectory, "events.jsonl"), append: false,
-                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)) { AutoFlush = true };
-        }
-
         using var lifetime = new CancellationTokenSource();
         Console.CancelKeyPress += (_, eventArgs) =>
         {
@@ -81,86 +73,14 @@ internal static class ProductConductorHost
             lifetime.Cancel();
         };
 
-        var clock = Stopwatch.StartNew();
-        void Emit(JsonObject entry)
-        {
-            entry["t_ms"] = clock.ElapsedMilliseconds;
-            string line = entry.ToJsonString();
-            Console.Out.WriteLine(line);
-            capture?.WriteLine(line);
-        }
-
+        // B1510: declared before the product, so it is closed after the product was put away (and told its last end of
+        // the voice); ConductorLog.
+        using var log = new ConductorLog(Console.Out, parsed.CaptureDirectory);
+        void Emit(JsonObject entry) => log.Emit(entry);
         await using MainWindowViewModel viewModel = MainWindowViewModel.ForThisPc();
         await using var telemetry = new FieldTelemetrySampler(() => viewModel.MindProcessId);
         await using FieldProductChannel view = Mount(viewModel, telemetry, lifetime.Token);
-        long turnStartedMs = 0;
-        // Renew al máximo: the voice says which utterance is the notice (VoiceSounded); the order of the notice's
-        // acceptance and the voice's start did not (ConductorUtterances).
-        var utterances = new ConductorUtterances();
-        viewModel.MessageAdded += message =>
-        {
-            if (!message.IsUser)
-            {
-                utterances.Published(message.Body);
-            }
-
-            Emit(new JsonObject
-            {
-            ["type"] = "message",
-            ["speaker"] = message.IsUser ? "person" : "baxy",
-            ["route"] = message.Route,
-            ["body"] = message.Body,
-            ["since_turn_ms"] = clock.ElapsedMilliseconds - turnStartedMs,
-            });
-        };
-        viewModel.NoticeQueued += notice => Emit(new JsonObject
-        {
-            ["type"] = "notice.queued",
-            ["text"] = notice,
-            ["since_turn_ms"] = clock.ElapsedMilliseconds - turnStartedMs,
-        });
-        viewModel.StepCompleted += step => Emit(new JsonObject
-        {
-            ["type"] = "step",
-            ["operation"] = step.Operation,
-            ["arguments"] = step.Arguments.DeepClone(),
-            ["status"] = step.Status,
-            ["verified"] = step.Verified,
-            ["error"] = step.ErrorCode,
-            ["elapsed_ms"] = step.ElapsedMs,
-            ["since_turn_ms"] = clock.ElapsedMilliseconds - turnStartedMs,
-            // What the model read back: the benches audit every claim against it and the journal.
-            ["observation"] = step.Observation,
-        });
-        // Each utterance's start (its first sound, with the line it says: the notice, or the last one BAXY published)
-        // and its end.
-        viewModel.VoiceSounded += notice =>
-        {
-            long since = clock.ElapsedMilliseconds - turnStartedMs;
-            (string text, bool isNotice) = utterances.Sounded(since, notice);
-            Emit(new JsonObject
-            {
-                ["type"] = "speech.start",
-                ["text"] = text,
-                ["notice"] = isNotice,
-                ["since_turn_ms"] = since,
-            });
-        };
-        viewModel.PropertyChanged += (_, change) =>
-        {
-            if (change.PropertyName != nameof(MainWindowViewModel.IsVoiceSpeaking) || viewModel.IsVoiceSpeaking)
-            {
-                return;
-            }
-
-            Emit(new JsonObject
-            {
-                ["type"] = "speech.end",
-                ["text"] = utterances.Current.Text,
-                ["notice"] = utterances.Current.Notice,
-                ["since_turn_ms"] = clock.ElapsedMilliseconds - turnStartedMs,
-            });
-        };
+        log.Follow(viewModel);
 
         try
         {
@@ -201,8 +121,7 @@ internal static class ProductConductorHost
                 if (turn["beat"] is JsonObject beatMoment)
                 {
                     // A heartbeat with a given moment (the scenes' context), spoken per the person's activity.
-                    turnStartedMs = clock.ElapsedMilliseconds;
-                    utterances.TurnStarted();
+                    log.TurnStarted();
                     Emit(new JsonObject { ["type"] = "beat.start", ["moment"] = beatMoment.DeepClone() });
                     await viewModel.RunBeatAsync(
                             (JsonObject)beatMoment.DeepClone(),
@@ -227,8 +146,7 @@ internal static class ProductConductorHost
                     continue;
                 }
 
-                turnStartedMs = clock.ElapsedMilliseconds;
-                utterances.TurnStarted();
+                log.TurnStarted();
                 Emit(new JsonObject { ["type"] = "turn.start", ["index"] = index, ["input"] = turn.DeepClone() });
                 using var turnTimeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
                 turnTimeout.CancelAfter(parsed.TurnTimeout);
@@ -253,9 +171,9 @@ internal static class ProductConductorHost
                     }
                 }
 
-                long endedMs = clock.ElapsedMilliseconds - turnStartedMs;
+                long endedMs = log.ElapsedMs - log.TurnStartedMs;
                 var speechDeadline = Stopwatch.StartNew();
-                while (viewModel.CanSpeak && utterances.ResponseSpeechStartedMs is null
+                while (viewModel.CanSpeak && log.Utterances.ResponseSpeechStartedMs is null
                     && speechDeadline.Elapsed < SpeechWait && !lifetime.IsCancellationRequested)
                 {
                     await Task.Delay(TimeSpan.FromMilliseconds(25), lifetime.Token).ConfigureAwait(true);
@@ -267,8 +185,8 @@ internal static class ProductConductorHost
                     ["index"] = index,
                     ["ms"] = endedMs,
                     // The turn's first sound, the notice's when it was said first; and its response's first sound.
-                    ["speech_start_ms"] = utterances.SpeechStartedMs,
-                    ["response_speech_start_ms"] = utterances.ResponseSpeechStartedMs,
+                    ["speech_start_ms"] = log.Utterances.SpeechStartedMs,
+                    ["response_speech_start_ms"] = log.Utterances.ResponseSpeechStartedMs,
                     ["timedOut"] = turnTimeout.IsCancellationRequested && !lifetime.IsCancellationRequested,
                     ["failure"] = viewModel.LastTurnFailure,
                     ["pendingConfirmation"] = viewModel.HasPendingConfirmation,
@@ -284,10 +202,6 @@ internal static class ProductConductorHost
         {
             Emit(new JsonObject { ["type"] = "terminal", ["kind"] = "cancelled" });
             return 3;
-        }
-        finally
-        {
-            capture?.Dispose();
         }
     }
 

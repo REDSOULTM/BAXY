@@ -131,6 +131,11 @@ def test_the_sidecar_answers_session_title_with_the_models_name(tmp_path: Path, 
         def __init__(self, *args, **kwargs) -> None:
             self.speech = FakeSpeech()
 
+        def followed(self, text: str) -> bool:
+
+            return False
+
+
         def unsure(self, text: str) -> list:
             return []
 
@@ -354,6 +359,11 @@ def name_then_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name_after: 
     class FakeVoice:
         def __init__(self, *args, **kwargs) -> None:
             self.speech = FakeSpeech()
+
+        def followed(self, text: str) -> bool:
+
+            return False
+
 
         def unsure(self, text: str) -> list:
             return []

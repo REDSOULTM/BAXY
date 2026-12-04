@@ -22,6 +22,18 @@ internal static class RingTone
         return path is not null && PlaySound(path, 0, Async | NoDefault | FileName | (loop ? Loop : 0));
     }
 
+    /// <summary>
+    /// The tone as the ringer plays it, under the person's «Sonido de alarmas y recordatorios» (dueño, 03-12: «activar o
+    /// desactivar el sonido … de todo»): off, nothing sounds and it says the tone is on, so the ring goes on as ever (its
+    /// card, its words when the voice is on) instead of going to Windows' sounding notification as a tone that failed.
+    /// </summary>
+    internal static Func<string, bool, bool> Under(Func<bool> on, Func<string, bool, bool> play)
+    {
+        ArgumentNullException.ThrowIfNull(on);
+        ArgumentNullException.ThrowIfNull(play);
+        return (kind, loop) => !on() || play(kind, loop);
+    }
+
     /// <summary>Stops the sound the App plays (a chime too: only one plays at a time).</summary>
     internal static void Stop() => PlaySound(null, 0, 0);
 

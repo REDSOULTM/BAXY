@@ -1251,10 +1251,14 @@ internal sealed class FieldProductChannel : IAsyncDisposable
         if (step.Operation == "baxy.settings.set" && step.Sent)
         {
             bool echoCancel = _viewModel.Settings.EchoCancel;
+            bool bargeIn = _viewModel.Settings.BargeIn;
+            bool keepListening = _viewModel.Settings.KeepListening;
             _viewModel.Settings.Reload();
             if (_viewModel.Settings.VoiceMuted)
                 _viewModel.SilenceVoice();
-            if (_viewModel.Settings.EchoCancel != echoCancel)
+            if (keepListening && !_viewModel.Settings.KeepListening)
+                _viewModel.CloseListening(); // reparo 8, as the view's switch (PutGeneral)
+            if (_viewModel.Settings.EchoCancel != echoCancel || _viewModel.Settings.BargeIn != bargeIn)
                 _ = _viewModel.ApplyEchoCancelAsync(CancellationToken.None);
 
             // ARR3: a profile asked for by voice is tried again even when the file already named it (a start that stood
@@ -2440,10 +2444,15 @@ internal sealed class FieldProductChannel : IAsyncDisposable
         }
 
         bool echoCancel = _viewModel.Settings.EchoCancel;
+        bool bargeIn = _viewModel.Settings.BargeIn;
+        bool keepListening = _viewModel.Settings.KeepListening;
         _viewModel.Settings.ApplyGeneral(body);
         if (_viewModel.Settings.VoiceMuted)
             _viewModel.SilenceVoice();
-        if (_viewModel.Settings.EchoCancel != echoCancel)
+        // Reparo 8 (revisión de cand-1511c): «Conversación continua» turned off closes the window open now.
+        if (keepListening && !_viewModel.Settings.KeepListening)
+            _viewModel.CloseListening();
+        if (_viewModel.Settings.EchoCancel != echoCancel || _viewModel.Settings.BargeIn != bargeIn)
             _ = _viewModel.ApplyEchoCancelAsync(CancellationToken.None);
         return Json(General());
     }

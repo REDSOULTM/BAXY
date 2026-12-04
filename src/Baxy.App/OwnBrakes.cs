@@ -82,8 +82,16 @@ internal static class OwnBrakes
         ["close_to_tray"] = ("Al cerrar, seguir en la bandeja", "On close, stay in the tray"),
         ["minimize_to_tray"] = ("Al minimizar, ir a la bandeja", "On minimize, go to the tray"),
         ["echo_cancel"] = ("Ignorar lo que suena en el PC", "Ignore what the PC plays"),
+        ["barge_in"] = ("Interrumpir diciendo «Baxy»", "Interrupt by saying “Baxy”"),
+        ["follow_up"] = ("Contestar sin decir «Baxy»", "Answer without saying “Baxy”"),
         ["wait_notice"] = ("Decir «Un momento»", "Say «One moment»"),
         ["wake_sound"] = ("Sonido al despertar", "Wake sound"),
+        // sonidos-1511: the rest of Ajustes → Voz → Sonidos, and the greeting at start.
+        ["notice_sounds"] = ("Sonidos de aviso", "Notice sounds"),
+        ["ring_sound"] = ("Sonido de alarmas y recordatorios", "Alarm and reminder sound"),
+        ["notification_sound"] = ("Sonido de los avisos de Windows", "Windows notification sound"),
+        ["start_greeting"] = ("Saludar al arrancar", "Greet on start"),
+        ["continuous_conversation"] = ("Conversación continua", "Continuous conversation"),
         // ING5 (dueño, 13-11: the language is a setting, by voice too): Ajustes › General «Idioma».
         [Language] = ("Idioma", "Language"),
     };

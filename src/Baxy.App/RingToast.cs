@@ -114,15 +114,16 @@ internal sealed class RingToast
         }
     }
 
-    /// <summary>APP1: Windows' own notification of a ring the App cannot sound; false when Windows did not take it.</summary>
-    internal static bool RingInWindows(RingNow ring)
+    /// <summary>APP1: Windows' own notification of a ring the App cannot sound; false when Windows did not take it. Silent
+    /// when the person's «Sonido de alarmas y recordatorios» is off (dueño, 03-12).</summary>
+    internal static bool RingInWindows(RingNow ring, bool silent)
     {
         ArgumentNullException.ThrowIfNull(ring);
         try
         {
             ProposalToast.Register();
             var xml = new XmlDocument();
-            xml.LoadXml(ScheduledRingScript.ToastXml(ring.Kind, ring.Title, ring.Clock));
+            xml.LoadXml(ScheduledRingScript.ToastXml(ring.Kind, ring.Title, ring.Clock, silent));
             string tag = "ring-" + ring.Id;
             ToastNotificationManager.CreateToastNotifier(ProposalToast.AppId).Show(new ToastNotification(xml) { Tag = tag });
             if (ring.Kind == "alarm")

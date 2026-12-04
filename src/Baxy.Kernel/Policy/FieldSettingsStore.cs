@@ -14,6 +14,29 @@ public static class FieldSettingsStore
     public const string FileName = "field-settings.v1.json";
 
     /// <summary>
+    /// Dueño, 03-12 («activar o desactivar el sonido del beep y de todo, para que sea totalmente personalizable»): each
+    /// sound BAXY makes has its own switch, apart from its voice («voiceMuted», which silences only what it says). A
+    /// switch the person never touched keeps what that sound did before it had one: the chimes of the ear and of the
+    /// notices (wakeSound, noticeSounds) followed the voice, so a BAXY whose voice was silenced does not start beeping
+    /// after an update; the ring's tone and Windows' notifications (ringSound, toastSound) sounded with the voice silenced
+    /// too, so no alarm goes quiet that nobody silenced.
+    /// </summary>
+    public static readonly IReadOnlyList<string> Sounds = ["wakeSound", "noticeSounds", "ringSound", "toastSound"];
+
+    /// <summary>Whether the sound <paramref name="key"/> (one of <see cref="Sounds"/>) is on in these values.</summary>
+    public static bool Sound(JsonObject values, string key)
+    {
+        ArgumentNullException.ThrowIfNull(values);
+        if (values[key] is JsonValue set && set.TryGetValue(out bool on))
+        {
+            return on;
+        }
+
+        bool followsTheVoice = key is "wakeSound" or "noticeSounds";
+        return !followsTheVoice || !(values["voiceMuted"] is JsonValue muted && muted.TryGetValue(out bool off) && off);
+    }
+
+    /// <summary>
     /// Whether the file could be read (one another program holds locked cannot); a missing or unparsable file reads as no
     /// choice made yet, every switch at its default.
     /// </summary>
@@ -46,9 +69,17 @@ public static class FieldSettingsStore
     }
 
     /// <summary>Replaces the file whole (a temporary file moved over it); a failure to write throws.</summary>
+    /// <summary>The profile was written by a version with a switch for each sound: a «wakeSound» in it is the person's
+    /// (FieldSettings takes one saved before, with the voice silenced, as untouched).</summary>
+    public const string SoundSwitchesMark = "soundSwitches";
+
+    /// <summary>Writes the profile. Every real write, the view's or the chat's (baxy.settings.set), carries
+    /// <see cref="SoundSwitchesMark"/>, so what the person just chose is never taken as untouched when it is read again.</summary>
     public static void Write(string dataRoot, JsonObject values)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(dataRoot);
+        ArgumentNullException.ThrowIfNull(values);
+        values[SoundSwitchesMark] = true;
         Directory.CreateDirectory(dataRoot);
         string path = Path.Combine(dataRoot, FileName);
         string temporary = path + ".tmp";

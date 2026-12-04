@@ -42,11 +42,22 @@ internal sealed class OwnSettingsHandler(string? dataRoot, TimeProvider? time = 
             // keys FieldSettings keeps (General, Voz, Privacidad, Versión).
             ["close_to_tray"] = ("closeToTray", true, false),
             ["echo_cancel"] = ("echoCancel", true, false),
+            ["barge_in"] = ("bargeIn", true, false),
+            ["follow_up"] = ("followUp", false, false),
             ["minimize_to_tray"] = ("minimizeToTray", false, false),
             ["screen"] = ("screen", true, false),
             ["update_notice"] = ("updateNotice", true, false),
             ["wait_notice"] = ("waitNotice", true, false),
             ["wake_sound"] = ("wakeSound", true, false),
+            // sonidos-1511 (dueño, 03-12: «activar o desactivar el sonido del beep y de todo»): each sound of Ajustes →
+            // Voz → Sonidos, and the greeting at start. A sound nobody set is read as the App plays it (Current).
+            ["notice_sounds"] = ("noticeSounds", true, false),
+            ["ring_sound"] = ("ringSound", true, false),
+            ["notification_sound"] = ("toastSound", true, false),
+            ["start_greeting"] = ("startGreeting", true, false),
+            // Conversación continua (dueño, 03-12): its switch; the seconds stay in Ajustes → Voz (a number is not one
+            // of the words this tool's value takes).
+            ["continuous_conversation"] = ("keepListening", false, false),
             ["weather"] = ("weather", true, false),
         };
 
@@ -139,7 +150,7 @@ internal sealed class OwnSettingsHandler(string? dataRoot, TimeProvider? time = 
         {
             (string key, bool fallback, bool inverted) = Switches[setting!];
             bool stored = (value == "on") != inverted;
-            changed = Flag(values, key, fallback) != stored;
+            changed = Current(values, key, fallback) != stored;
             values[key] = stored;
         }
 
@@ -335,8 +346,13 @@ internal sealed class OwnSettingsHandler(string? dataRoot, TimeProvider? time = 
         }
 
         (string key, bool fallback, bool inverted) = Switches[setting];
-        return Flag(values, key, fallback) == ((value == "on") != inverted);
+        return Current(values, key, fallback) == ((value == "on") != inverted);
     }
+
+    // A switch as the App reads it: a sound by FieldSettingsStore.Sound (untouched, the wake and notice beeps follow the
+    // voice), any other by its stored value or its default.
+    private static bool Current(JsonObject values, string key, bool fallback) =>
+        FieldSettingsStore.Sounds.Contains(key) ? FieldSettingsStore.Sound(values, key) : Flag(values, key, fallback);
 
     private static string LanguageCode(string value) => value == "english" ? "en" : "es";
 

@@ -190,6 +190,12 @@ public sealed class ProductCatalogTests
     [TestCase("""{"setting":"weather","value":"off"}""", true)]
     [TestCase("""{"setting":"tool_profile","value":"diario"}""", true)]
     [TestCase("""{"setting":"wake_sound","value":"on"}""", true)]
+    // sonidos-1511 (dueño, 03-12): every sound has its switch, by voice too, and so does the greeting at start.
+    [TestCase("""{"setting":"notice_sounds","value":"off"}""", true)]
+    [TestCase("""{"setting":"ring_sound","value":"off"}""", true)]
+    [TestCase("""{"setting":"notification_sound","value":"off"}""", true)]
+    [TestCase("""{"setting":"start_greeting","value":"off"}""", true)]
+    [TestCase("""{"setting":"continuous_conversation","value":"on"}""", true)]
     [TestCase("""{"setting":"tool_profile","value":"personalizado"}""", false)]
     [TestCase("""{"setting":"do_not_disturb","value":"on"}""", false)]
     // ING5 (dueño, 13-11: the language is a setting, by voice too): spanish or english, and no other language.

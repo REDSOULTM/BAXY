@@ -4515,10 +4515,31 @@ test('nueva conversación: su botón la pide al host, y si BAXY sigue ocupado se
   await expect.poll(() => asked()).toEqual(['POST', 'POST', 'POST']);
 });
 
+test('ajustes: conversación continua muestra sus segundos sólo encendida y envía los que se eligen', async () => {
+  h = await openView({ mic: 'ptt' });
+  let host: Record<string, unknown> = { language: 'es', languageInUse: 'es', voiceMuted: false, followUp: false, keepListening: false, keepListeningSeconds: 8 };
+  h.reply('/settings/general', (c) => {
+    if (c.method === 'PUT') host = { ...host, ...(c.body as object) };
+    return { body: host };
+  });
+  const p = h.page;
+  await p.locator('.bx-gear').click();
+  await p.locator('.settings-tab', { hasText: 'Voz' }).click();
+  const seconds = p.getByRole('combobox', { name: 'Te escucha durante' });
+  await expect(seconds).toHaveCount(0);
+  await p.getByRole('switch', { name: 'Conversación continua', exact: true }).click();
+  await expect(seconds).toHaveValue('8');
+  await expect(seconds.locator('option')).toHaveText(['5 segundos', '8 segundos', '10 segundos', '15 segundos', '20 segundos', '30 segundos']);
+  await seconds.selectOption('20');
+  await expect.poll(() => h.calls.filter((c) => c.method === 'PUT' && c.path === '/settings/general').map((c) => c.body))
+    .toEqual([{ keepListening: true }, { keepListeningSeconds: 20 }]);
+  await expect(seconds).toHaveValue('20');
+});
+
 test('ajustes: cada interruptor de General, Voz y Privacidad envía su ajuste y sólo ese; lo que no se guardó se dice', async () => {
   h = await openView({ mic: 'ptt' });
   let host: Record<string, unknown> = { language: 'es', languageInUse: 'es', autostart: false, closeToTray: true, minimizeToTray: false, updateNotice: true,
-    voiceMuted: false, wakeSound: true, waitNotice: true, echoCancel: true, web: false, weather: true, screen: false };
+    voiceMuted: false, wakeSound: true, noticeSounds: true, ringSound: true, toastSound: true, waitNotice: true, echoCancel: true, bargeIn: true, followUp: false, keepListening: false, keepListeningSeconds: 8, web: false, weather: true, screen: false };
   let refuse = false;
   h.reply('/settings/general', (c) => {
     if (c.method === 'PUT') { if (refuse) return { status: 409, body: { error: 'settings_not_saved' } }; host = { ...host, ...(c.body as object) }; }
@@ -4531,6 +4552,12 @@ test('ajustes: cada interruptor de General, Voz y Privacidad envía su ajuste y 
     ['General', 'Arrancar con Windows', { autostart: true }],
     ['General', 'Al cerrar la ventana, seguir en la bandeja', { closeToTray: false }],
     ['Voz', 'Sonido al despertar', { wakeSound: false }],
+    ['Voz', 'Sonidos de aviso', { noticeSounds: false }],
+    ['Voz', 'Sonido de alarmas y recordatorios', { ringSound: false }],
+    ['Voz', 'Sonido de los avisos de Windows', { toastSound: false }],
+    ['Voz', 'Interrumpir diciendo «Baxy»', { bargeIn: false }],
+    ['Voz', 'Contestar sin decir «Baxy»', { followUp: true }],
+    ['Voz', 'Conversación continua', { keepListening: true }],
     ['Voz', 'Ignorar lo que suena en el PC', { echoCancel: false }],
     ['Voz', 'Decir «Un momento»', { waitNotice: false }],
     ['Voz', 'Silenciar su voz', { voiceMuted: true }],
@@ -4551,6 +4578,7 @@ test('ajustes: cada interruptor de General, Voz y Privacidad envía su ajuste y 
   await expect(p.getByRole('button', { name: /^Salidas a internet/ }).first()).not.toContainText('clima');
   await p.locator('.settings-tab', { hasText: 'Voz' }).click();
   await expect(p.getByRole('button', { name: /^Su voz/ })).toContainText('Silenciada');
+  await expect(p.getByRole('button', { name: /^Sonidos/ })).toContainText('Sin sonidos');
   await p.locator('.settings-tab', { hasText: 'General' }).click();
   await expect(p.getByRole('button', { name: /^Arranque y bandeja/ })).toContainText('Con Windows · cerrar: salir');
   refuse = true;

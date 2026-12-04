@@ -1601,6 +1601,17 @@ def field_note(observation: str, args: str | None) -> str:
 WRITTEN_NOTE = ("\n[Ayuda: file_write escribió {path} directo en el disco, sin pasar por ninguna ventana: lo escrito antes "
                 "en «{title}» ({process}) no se guardó con esta llamada.]")
 
+# VOZ_INTERRUMPIR A (turno a medias, como conversation.item.truncate de OpenAI Realtime): la persona llamó a BAXY por
+# voz mientras decía esta respuesta, y lo no dicho no se da por dicho. La pantalla la mostró entera; la voz, sólo esto.
+CUT_NOTE = "\n[La persona te interrumpió diciendo «Baxy» mientras lo decías en voz alta; sólo alcanzó a oír: «{said}»]"
+CUT_NOTE_NOTHING = "\n[La persona te interrumpió diciendo «Baxy» antes de que se oyera nada de esto en voz alta]"
+# Revisión voz 1.5.11 (reparo 2): the call came while that answer's turn was still open (a tool ran, a confirmation
+# waited), whose messages are never touched: the note goes with the person's next words instead.
+CUT_NOTE_BEFORE = ("[Nota interna, no la escribió la persona: te interrumpió diciendo «Baxy» mientras decías en voz alta "
+                   "tu respuesta anterior; sólo alcanzó a oír: «{said}»]")
+CUT_NOTE_BEFORE_NOTHING = ("[Nota interna, no la escribió la persona: te interrumpió diciendo «Baxy» antes de que se oyera "
+                           "nada de tu respuesta anterior en voz alta]")
+
 
 def written_note(observation: str, receipts: list[dict[str, Any]]) -> str:
     """Aid «written_not_window»: a completed file_write in a turn that typed text into a window before it says the file
@@ -3768,6 +3779,16 @@ UNSURE_WEIGHS = 2
 # ask the person to say it again.
 UNSURE_NOTE = ("[Nota interna, no la escribió la persona: habló por voz y el oído no está seguro de haber oído bien "
                "estas palabras: {words}.]")
+# VOZ_INTERRUMPIR B: the ear listened without «Baxy» for a few seconds after BAXY asked (voice.FOLLOW_S). A model with
+# no training for it takes 47-75 % of speech not meant for it as meant (Apple, arXiv 2411.00023): it is told how the
+# words came, and what has effects keeps its own confirmation as always. Banco de habla no dirigida (03-12, 4B): told
+# only «puede no ir dirigido a ti», words of the TV or another conversation after a question ran a call 8 of 20 times,
+# as with no note; told that it is often not the person and to answer only «¿Me hablabas a mí?» unless it clearly
+# answers the question, 1 of 20, and the person's own answers were still attended 7 of 8 (VOZ_INTERRUMPIR_DISENO.md).
+FOLLOW_NOTE = ("[Nota interna, no la escribió la persona: nadie dijo «Baxy»; el micrófono quedó abierto unos segundos "
+               "tras tu pregunta y oyó esto. Muchas veces es la tele, un video u otra conversación de la casa, no la "
+               "persona contestándote. Sólo si es claramente la respuesta a tu pregunta, atiéndela. Si no, no llames "
+               "ninguna herramienta ni confirmes nada: contesta sólo «¿Me hablabas a mí?».]")
 # Menos preguntas (2026-10-25): layer 2 asks once too. The answer to its own question went to layer 2 again, which asked
 # again at each answer while the decision model read it otherwise, with no limit; that answer may still be corrected.
 DOUBT_OTHER_ASKED = DOUBT_OTHER_NOTE[DOUBT_OTHER_NOTE.index("{call}") + len("{call}"):DOUBT_OTHER_NOTE.index("{other}")]
@@ -4209,6 +4230,8 @@ class Mind:
     # Al máximo 9.4: the voice's look-ahead (Speech.foresee), given the last answer's text as it is written; None: the
     # last answer is not streamed.
     foresee: Any = None
+    heard_follow = False  # VOZ_INTERRUMPIR B: this request was said in the window after BAXY asked (__main__, taken once)
+    _cut_heard: str | None = None  # VOZ_INTERRUMPIR A: what sounded of an answer cut while its turn was open (heard_only)
 
     def __init__(self, server: LlmServer, trace: Path, system_one: SystemOne | None = None) -> None:
         self.server = server
@@ -4971,13 +4994,18 @@ class Mind:
         return (_t("\n[Espera el sí de la persona: {0}{1}. Si sus palabras contestan a tu pregunta, llama a "
                    "confirm_pending con answer yes, no o unclear.]").format(wire, shown))
 
-    @staticmethod
-    def _unsure_note(unsure: list[tuple[str, float]]) -> str:
-        """The words of a spoken request the ear was not sure of (voice.Heard), told as a fact the model weighs."""
+    def _unsure_note(self, unsure: list[tuple[str, float]]) -> str:
+        """The words of a spoken request the ear was not sure of (voice.Heard), told as a fact the model weighs; and,
+        taken once, whether it was said without «Baxy» after BAXY asked (FOLLOW_NOTE)."""
+        note = "\n" + FOLLOW_NOTE if self.heard_follow else ""
+        self.heard_follow = False
+        if self._cut_heard is not None:
+            note += "\n" + (CUT_NOTE_BEFORE.format(said=self._cut_heard) if self._cut_heard else CUT_NOTE_BEFORE_NOTHING)
+            self._cut_heard = None
         if not unsure:
-            return ""
+            return note
         words = ", ".join(f"«{word}» ({round(p * 100)} %)" for word, p in unsure)
-        return "\n" + UNSURE_NOTE.format(words=words)
+        return note + "\n" + UNSURE_NOTE.format(words=words)
 
     def _clock(self) -> str:
         # The time is a message of its own just before the person's words (the end of the prompt, the only part that is
@@ -5053,6 +5081,7 @@ class Mind:
     def new_session(self, history: list[dict[str, Any]] | None = None) -> None:
         """Start a fresh conversation, optionally from earlier plain exchanges (a bench case's context)."""
         self._turn = self._beat = None
+        self._cut_heard = None
         self._opened_places = ""
         self.trimmed_turns = 0
         self._refs, self._ref_of, self._ids, self._ref_count = {}, {}, 0, 0
@@ -5071,6 +5100,24 @@ class Mind:
         self._recalled_waits = None
         self.conversation = [{"role": m["role"], "content": m["content"]} for m in history or []
                              if m.get("role") in {"user", "assistant"} and str(m.get("content") or "").strip()]
+
+    def heard_only(self, said: str) -> None:
+        """VOZ_INTERRUMPIR A: the person called BAXY over its last answer; ``said``, what sounded of it (the takes heard
+        to their end). The answer stays as written (the screen showed it) with what was heard after it, so the next turn
+        does not take the rest as said. Between requests (the pending queue); a turn's own messages are never touched:
+        with one open, the note waits for the person's next words (_unsure_note)."""
+        if self._turn is not None:
+            self._cut_heard = said.strip()
+            return
+        for message in reversed(self.conversation):
+            if message.get("role") == "user":
+                return
+            content = message.get("content")
+            if message.get("role") == "assistant" and not message.get("tool_calls") and isinstance(content, str)                     and content.strip():
+                if "[La persona te interrumpió diciendo «Baxy»" not in content:
+                    note = CUT_NOTE.format(said=said.strip()) if said.strip() else CUT_NOTE_NOTHING
+                    message["content"] = content + note
+                return
 
     def export_session(self) -> list[dict[str, Any]]:
         """The session's conversation as it stands (calls and results included), for the App to keep with the session it

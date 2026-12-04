@@ -368,6 +368,32 @@ public sealed class DesktopMessagingAdapterTests
         Assert.That(WindowsDesktopMessagingAutomation.ContentChanged(shown, hidden), Is.False);
     }
 
+    // Feria 2026-12-03 (notebook, Discord at half the screen, 125 %): a typed draft has two pictures, caret shown and caret
+    // hidden, and OCR read one of them right and the other wrong (a short token with figures). Only the first picture
+    // that held still was read; its caret twin was never tried and the draft failed 5 of 5 (message_draft_not_verified)
+    // with the text on screen. A picture already read is not read again, its caret twin is, and nothing that has not
+    // held still or still matches the empty composer.
+    [Test]
+    public void TheCaretTwinOfATypedDraftIsReadAgainButNotTheSamePicture()
+    {
+        byte[] empty = Band(static (x, y) => x is 2 && y is > 5 and < 25);
+        byte[] caretShown = Band(static (x, y) => (x is >= 10 and < 40 && y is > 8 and < 20) || (x is 41 && y is > 5 and < 25));
+        byte[] caretHidden = Band(static (x, y) => x is >= 10 and < 40 && y is > 8 and < 20);
+        byte[] landing = Band(static (x, y) => x is >= 10 and < 25 && y is > 8 and < 20);
+        var read = new List<byte[]> { caretShown };
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(WindowsDesktopMessagingAutomation.TypedFrameToRead(empty, caretShown, caretHidden, false, read), Is.True);
+            Assert.That(WindowsDesktopMessagingAutomation.TypedFrameToRead(empty, caretHidden, caretShown, false, read), Is.False);
+            Assert.That(WindowsDesktopMessagingAutomation.TypedFrameToRead(empty, caretShown, caretShown, true, read), Is.False);
+            Assert.That(WindowsDesktopMessagingAutomation.TypedFrameToRead(empty, landing, caretHidden, false, []), Is.False);
+            Assert.That(WindowsDesktopMessagingAutomation.TypedFrameToRead(empty, landing, caretHidden, true, []), Is.True);
+            Assert.That(WindowsDesktopMessagingAutomation.TypedFrameToRead(empty, empty, empty, false, []), Is.False);
+            Assert.That(WindowsDesktopMessagingAutomation.TypedFrameToRead(empty, null, caretHidden, false, []), Is.False);
+        });
+    }
+
     [Test]
     public void TypedGlyphsAreAContentChange()
     {

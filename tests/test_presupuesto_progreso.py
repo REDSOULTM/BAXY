@@ -519,8 +519,13 @@ def test_each_advance_of_a_turn_tells_the_app_of_that_request(tmp_path, monkeypa
             pass
 
     class FakeVoice:
-        def __init__(self, write, spoken, on_early=None, early_s=0.0, on_wake=None) -> None:
+        def __init__(self, write, spoken, on_early=None, early_s=0.0, on_wake=None, on_cut=None) -> None:
             self.speech = FakeSpeech()
+
+        def followed(self, text: str) -> bool:
+
+            return False
+
 
         def unsure(self, text: str) -> list:
             return []
@@ -589,8 +594,13 @@ def test_a_request_s_time_counts_from_when_it_arrived_not_from_when_its_turn_cam
             pass
 
     class FakeVoice:
-        def __init__(self, write, spoken, on_early=None, early_s=0.0, on_wake=None) -> None:
+        def __init__(self, write, spoken, on_early=None, early_s=0.0, on_wake=None, on_cut=None) -> None:
             self.speech = FakeSpeech()
+
+        def followed(self, text: str) -> bool:
+
+            return False
+
 
         def unsure(self, text: str) -> list:
             return []

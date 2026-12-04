@@ -225,10 +225,11 @@ class Anticipation:
             self.drop("expired")
 
     def settle(self, kind: str, message: dict[str, Any], arrived: float,
-               unsure: list[tuple[str, float]] | None = None) -> dict[str, Any] | None:
+               unsure: list[tuple[str, float]] | None = None, follow: bool = False) -> dict[str, Any] | None:
         """Before any request: the held decision when this is the turn.decide it was made for (its reply, with this
         request's id), else None, with the held decision put back first. The slot is left to that request to read.
-        ``unsure``: words the ear was not sure of, which the early decision did not read (Mind.decide)."""
+        ``unsure``: words the ear was not sure of, which the early decision did not read (Mind.decide). ``follow``: said
+        without «Baxy» in the window after BAXY asked (VOZ_INTERRUMPIR B), which the early decision did not read either."""
         held, self._held = self._held, None
         if held is None:
             return None
@@ -239,6 +240,7 @@ class Anticipation:
                   else "pending" if not _same(message.get("pendingConfirmation"), None)
                   else "clock" if self.mind._clock_time() != held["clock"]
                   else "unsure" if unsure
+                  else "follow" if follow
                   # Encargo 119: a question made with no window known is decided again with the one the App told.
                   else "front" if held["result"].get("kind") == "clarify" and message.get("front")
                   # And one made without the note of the windows the words name (NAMED_NOTE).

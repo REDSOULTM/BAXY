@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO;
 using System.Reflection;
 using System.Text.Json.Nodes;
 using NUnit.Framework;
@@ -70,5 +71,39 @@ public sealed class ConductorProductTests
                 }
             }
         }
+    }
+
+    // B1510 (1.5.10 installed on the 1650, 03-12-2026): after a completed turn the conductor ended «conductor_failed»,
+    // exit 1 («Cannot write to a closed TextWriter»): its capture was closed while the product, being put away, still
+    // told the end of its voice. What the product tells while the log is open is written; once the log is closed, the
+    // product no longer reaches it, and nothing throws.
+    [Test]
+    public async Task TheConductorsLogTakesTheVoicesEndAndNothingOnceClosed()
+    {
+        using var fake = new FakeMind();
+        string capture = Path.Combine(Path.GetTempPath(), "baxy-conductor-log-" + Guid.NewGuid().ToString("N"));
+        PropertyInfo speaking = typeof(MainWindowViewModel).GetProperty(nameof(MainWindowViewModel.IsVoiceSpeaking))!;
+        MainWindowViewModel viewModel = await ViewModelHarness.WithMindAsync();
+        await using (viewModel)
+        {
+            var console = new StringWriter();
+            var log = new ConductorLog(console, capture);
+            log.Follow(viewModel);
+            speaking.SetValue(viewModel, true);
+            speaking.SetValue(viewModel, false);
+            log.Dispose();
+            speaking.SetValue(viewModel, true);
+            Assert.DoesNotThrow(() => speaking.SetValue(viewModel, false));
+
+            string[] written = File.ReadAllLines(Path.Combine(capture, "events.jsonl"));
+            Assert.Multiple(() =>
+            {
+                Assert.That(written, Has.Length.EqualTo(1));
+                Assert.That((string?)JsonNode.Parse(written[0])!["type"], Is.EqualTo("speech.end"));
+                Assert.That(console.ToString().Trim(), Is.EqualTo(written[0]));
+            });
+        }
+
+        Directory.Delete(capture, recursive: true);
     }
 }

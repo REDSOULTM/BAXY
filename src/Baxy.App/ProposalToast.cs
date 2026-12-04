@@ -43,7 +43,13 @@ internal sealed class ProposalToast
     /// Puts a toast up with that title and context, whose buttons go to the given answer; gives how to take it away, or
     /// null when Windows did not take it (tests set it).
     /// </summary>
-    internal Func<string, string?, Action<bool>, Action?> Post { get; init; } = Windows;
+    internal Func<string, string?, Action<bool>, Action?> Post { get; init; }
+
+    /// <summary>The person's «Sonido de los avisos de Windows» is off (dueño, 03-12): the toast is silent. Read as each
+    /// toast goes up.</summary>
+    internal Func<bool> Silent { get; init; } = static () => false;
+
+    internal ProposalToast() => Post = (title, context, answer) => Windows(title, context, answer, Silent());
 
     /// <summary>Tells the person something plainly, with no buttons (whoever shows the toasts sets it).</summary>
     internal Action<string>? Plain { get; init; }
@@ -117,15 +123,21 @@ internal sealed class ProposalToast
         }
     }
 
-    private static Action? Windows(string title, string? context, Action<bool> answer)
+    /// <summary>The toast: two empty texts (title and context, set as text, never parsed), Sí and No, and with
+    /// <paramref name="silent"/> no sound (toast schema, audio: «silent… true to mute the sound»).</summary>
+    internal static string Xml(bool silent) =>
+        "<toast scenario=\"reminder\"><visual><binding template=\"ToastGeneric\"><text/><text/></binding></visual>"
+        + "<actions><action content=\"" + UiLanguage.Say("Sí", "Yes") + "\" arguments=\"yes\" activationType=\"foreground\"/>"
+        + "<action content=\"No\" arguments=\"no\" activationType=\"foreground\"/></actions>"
+        + (silent ? "<audio silent=\"true\"/>" : "") + "</toast>";
+
+    private static Action? Windows(string title, string? context, Action<bool> answer, bool silent)
     {
         try
         {
             Register();
             var xml = new XmlDocument();
-            xml.LoadXml("<toast scenario=\"reminder\"><visual><binding template=\"ToastGeneric\"><text/><text/></binding></visual>"
-                + "<actions><action content=\"" + UiLanguage.Say("Sí", "Yes") + "\" arguments=\"yes\" activationType=\"foreground\"/>"
-                + "<action content=\"No\" arguments=\"no\" activationType=\"foreground\"/></actions></toast>");
+            xml.LoadXml(Xml(silent));
             IXmlNode[] texts = [.. xml.GetElementsByTagName("text")];
             texts[0].InnerText = title;
             texts[1].InnerText = context ?? string.Empty;

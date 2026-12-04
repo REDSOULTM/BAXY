@@ -58,9 +58,9 @@ internal sealed class PresenceHost : IDisposable
         ArgumentNullException.ThrowIfNull(viewModel);
         _window = window;
         _viewModel = viewModel;
-        _viewModel.NotificationRequested += text => _tray?.Notify(text);
+        _viewModel.NotificationRequested += text => _tray?.Notify(text, !viewModel.Settings.ToastSound);
         MainWindowViewModel answering = viewModel;
-        _toast = new ProposalToast { Plain = text => window.Dispatcher.InvokeAsync(() => _tray?.Notify(text)) };
+        _toast = new ProposalToast { Silent = () => !viewModel.Settings.ToastSound, Plain = text => window.Dispatcher.InvokeAsync(() => _tray?.Notify(text, !viewModel.Settings.ToastSound)) };
         _viewModel.ProposalNotificationRequested += (question, why, asked) =>
         {
             // The toast answers the proposal it shows, never one asked after it (2026-10-22, review of the App).
@@ -74,7 +74,7 @@ internal sealed class PresenceHost : IDisposable
             if (_toast?.Show(question, why, approve => window.Dispatcher.InvokeAsync(() => answering.AnswerConfirmationAsync(
                     approve, System.Diagnostics.Stopwatch.GetTimestamp(), CancellationToken.None, asked))) != true)
             {
-                _tray?.Notify(question);
+                _tray?.Notify(question, !answering.Settings.ToastSound);
             }
         };
         _viewModel.ConfirmationResolved += _ => _toast?.Hide();

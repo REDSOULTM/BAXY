@@ -239,7 +239,12 @@ def test_with_a_server_that_renders_no_template_nothing_but_those_types_changes(
 # mind's change) by running this same test there. This is what proves that the 4B reads the same bytes after the change
 # (it fails on any change of the mind that alters them, this one included); it says nothing of the translator, which the
 # mind never loads (the last test).
-PREFIX_4B = {"es": "e512c906fb271013", "en": "1224a341dad7b61c"}
+# 1.5.11 (integración de la voz, 03-12-2026): the settings tool names two more settings, «barge_in» and «follow_up»
+# (ProductCatalog, setting_names.v1.json); without those two names the bytes are the ones of cand-166 to the last
+# (es e512c906fb271013, en 1224a341dad7b61c), so nothing else the 4B reads changed.
+# sonidos-1511 (03-12-2026): five more, «notice_sounds», «ring_sound», «notification_sound», «start_greeting» and
+# «continuous_conversation»; without those five the bytes are the ones above (es 067684d1cbf432b2, en 32d5a497008ef9b2).
+PREFIX_4B = {"es": "8450c6cf8d7e916b", "en": "c6a8f37b751c6f71"}
 
 
 @pytest.mark.parametrize("read", list(FACTORY))
@@ -300,9 +305,13 @@ def test_a_new_catalog_leaves_nothing_of_the_one_before(tmp_path: Path, monkeypa
 # Live profiles (review RVAPI2 A3), as the App sent them in the live tests of 20-11 (tests/fixtures/catalog_vivo.v1.json,
 # written by scripts/catalogo_fixture.py --vivo: only what the catalog sets): vivo9_a, 61 tools with memory on and the
 # rest withheld as stubs; vivo9_b, Esencial (50) with memory off and two tools withheld whole (ESE6). Hashes taken on
-# cand-166 b5ed0d9c1 by running this same test there, as PREFIX_4B.
-PREFIX_4B_LIVE = {("vivo9_a", "es"): "5bce3831722847f5", ("vivo9_a", "en"): "6496df6b0a79b8c0",
-                  ("vivo9_b", "es"): "da7d849e1528c782", ("vivo9_b", "en"): "57d795d3d7b66748"}
+# cand-166 b5ed0d9c1 by running this same test there, as PREFIX_4B. 1.5.11: the fixture names «barge_in» and «follow_up»
+# among the settings, as PREFIX_4B; without them each hash is cand-166's (vivo9_a 5bce3831722847f5/6496df6b0a79b8c0,
+# vivo9_b da7d849e1528c782/57d795d3d7b66748).
+# sonidos-1511: the same five names; without them each hash is the 1.5.11 one (vivo9_a f62f19772bf6b31c/d08be36d58cbdf4e,
+# vivo9_b bbf2e54295ecb5a1/65d5d63ab90efb68).
+PREFIX_4B_LIVE = {("vivo9_a", "es"): "84e28ec9b71fd230", ("vivo9_a", "en"): "23cbdcf35d254b49",
+                  ("vivo9_b", "es"): "f0a21a60bfecd0c3", ("vivo9_b", "en"): "fd527f1762cefce4"}
 
 
 def _live(profile: str, lang: str) -> dict:

@@ -314,15 +314,17 @@ public static class ProductCatalog
                     // controla por voz»): encenderlo desde el chat también, con el sí de la persona (OwnBrakes), y el
                     // perfil de herramientas de Ajustes → Herramientas (tool_profile: un perfil hecho). ING5 (dueño,
                     // 13-11: el idioma es un ajuste y todo se controla por voz): el idioma de Ajustes → General
-                    // (language: spanish o english).
+                    // (language: spanish o english). sonidos-1511 (dueño, 03-12): cada sonido de Ajustes → Voz → Sonidos
+                    // y el saludo al iniciar; la conversación continua (keepListening).
                     String(
                         "setting",
                         values:
                         [
-                            "accessible_mode", "close_to_tray", "confirmation_bypass", "echo_cancel", "language",
-                            "minimize_to_tray", "no_interrupt_calls", "no_interrupt_games", "no_interrupt_videos", "overlay",
-                            "proposals", "screen", "tool_profile", "update_notice", "voice", "wait_notice", "wake_sound",
-                            "weather", "web_search",
+                            "accessible_mode", "barge_in", "close_to_tray", "confirmation_bypass", "continuous_conversation",
+                            "echo_cancel", "follow_up",
+                            "language", "minimize_to_tray", "no_interrupt_calls", "no_interrupt_games", "no_interrupt_videos",
+                            "notice_sounds", "notification_sound", "overlay", "proposals", "ring_sound", "screen", "start_greeting",
+                            "tool_profile", "update_notice", "voice", "wait_notice", "wake_sound", "weather", "web_search",
                         ]),
                     String(
                         "value",
@@ -335,7 +337,7 @@ public static class ProductCatalog
                 ["setting", "value"]),
             OperationRisks.LowReversible,
             "baxy.settings.set.profile.postread.v1",
-            "Cambia un ajuste propio de BAXY (su voz, el overlay, el modo accesible de su ventana, la búsqueda web, el clima, mirar la pantalla, no interrumpir en juegos, llamadas o vídeos, silenciar sus propuestas 30 min, 1 h o hasta mañana, el sonido al despertar, ignorar lo que suena en el PC, decir «Un momento», avisar de versiones nuevas, la bandeja al cerrar o minimizar, el modo Bypass, su idioma o su perfil de herramientas) y verifica su postlectura."),
+            "Cambia un ajuste propio de BAXY (su voz, el overlay, el modo accesible de su ventana, la búsqueda web, el clima, mirar la pantalla, no interrumpir en juegos, llamadas o vídeos, silenciar sus propuestas 30 min, 1 h o hasta mañana, el sonido al despertar, los pitidos de aviso, el tono de alarmas y recordatorios, el sonido de sus avisos de Windows, el saludo al iniciar, la conversación continua, ignorar lo que suena en el PC, decir «Un momento», avisar de versiones nuevas, la bandeja al cerrar o minimizar, el modo Bypass, su idioma o su perfil de herramientas) y verifica su postlectura."),
         // actualizar-ordenes-app (dueño, 2026-11-09: «un botón de actualizar y decirle BAXY actualízate»): BAXY's own
         // update where it came from (BaxyUpdateHandler). check reads; install on GitHub downloads the installer checked
         // against the SHA-256 GitHub published and starts it, which asks the yes in normal mode (installation); on Steam

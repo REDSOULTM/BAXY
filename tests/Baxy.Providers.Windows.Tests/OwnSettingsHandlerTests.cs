@@ -37,7 +37,14 @@ public sealed class OwnSettingsHandlerTests
     [TestCase("no_interrupt_videos", "off", "ctx.video", false)]
     [TestCase("screen", "off", "screen", false)]
     [TestCase("wake_sound", "off", "wakeSound", false)]
+    [TestCase("notice_sounds", "off", "noticeSounds", false)]
+    [TestCase("ring_sound", "off", "ringSound", false)]
+    [TestCase("notification_sound", "off", "toastSound", false)]
+    [TestCase("start_greeting", "off", "startGreeting", false)]
+    [TestCase("continuous_conversation", "on", "keepListening", true)]
     [TestCase("echo_cancel", "off", "echoCancel", false)]
+    [TestCase("barge_in", "off", "bargeIn", false)]
+    [TestCase("follow_up", "on", "followUp", true)]
     [TestCase("wait_notice", "off", "waitNotice", false)]
     [TestCase("update_notice", "off", "updateNotice", false)]
     [TestCase("close_to_tray", "off", "closeToTray", false)]
@@ -72,6 +79,28 @@ public sealed class OwnSettingsHandlerTests
             Assert.That(status, Is.EqualTo("completed"));
             Assert.That(observed.GetProperty("changed").GetBoolean(), Is.False);
             Assert.That((bool?)Read()["web"], Is.True);
+        });
+    }
+
+    // A sound nobody touched is what the App plays (FieldSettingsStore.Sound): the wake and notice beeps follow a
+    // silenced voice, so switching them on changes something; the ring's tone sounds with the voice silenced, so
+    // switching it on does not.
+    [TestCase("wake_sound", "on", true)]
+    [TestCase("notice_sounds", "on", true)]
+    [TestCase("notice_sounds", "off", false)]
+    [TestCase("ring_sound", "on", false)]
+    [TestCase("notification_sound", "off", true)]
+    public async Task AnUntouchedSoundWithTheVoiceSilencedIsWhatTheAppPlays(string setting, string value, bool changed)
+    {
+        FieldSettingsStore.Write(_root, new JsonObject { ["voiceMuted"] = true });
+
+        JsonElement observed = Observed(await Set(setting, value), out string status);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(status, Is.EqualTo("completed"));
+            Assert.That(observed.GetProperty("changed").GetBoolean(), Is.EqualTo(changed));
+            Assert.That((bool?)Read()["voiceMuted"], Is.True);
         });
     }
 

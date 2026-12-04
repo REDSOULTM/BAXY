@@ -63,7 +63,11 @@ test('ajustes: cada interruptor guarda en el host y vuelve', async () => {
   }
   for (const [tab, label, key] of [
     ['General', 'Al cerrar la ventana, seguir en la bandeja', 'closeToTray'], ['Voz', 'Sonido al despertar', 'wakeSound'],
+    ['Voz', 'Sonidos de aviso', 'noticeSounds'], ['Voz', 'Sonido de alarmas y recordatorios', 'ringSound'],
+    ['Voz', 'Sonido de los avisos de Windows', 'toastSound'],
     ['Voz', 'Ignorar lo que suena en el PC', 'echoCancel'], ['Voz', 'Decir «Un momento»', 'waitNotice'],
+    ['Voz', 'Interrumpir diciendo «Baxy»', 'bargeIn'], ['Voz', 'Contestar sin decir «Baxy»', 'followUp'],
+    ['Voz', 'Conversación continua', 'keepListening'],
     ['Voz', 'Silenciar su voz', 'voiceMuted'], ['Privacidad', 'Búsqueda web', 'web'], ['Privacidad', 'Clima', 'weather'],
     ['Privacidad', 'Mirar la pantalla', 'screen'],
   ] as const) {

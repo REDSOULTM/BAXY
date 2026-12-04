@@ -6,11 +6,23 @@ internal enum MissionInputSource
     VoiceTranscript,
 }
 
+/// <summary>The window, opened when BAXY fell silent, a voice request was heard in (voice.transcript «continuous» and
+/// «follow»): none (after «Baxy», dictated or typed; a press of Sí or No too), followUp's alone, or «Conversación continua»'s (with followUp's or
+/// not). For the App's chain of continuous windows only (MainWindowViewModel.ContinuousQuestions); the model never
+/// gets it.</summary>
+internal enum HeardWindow
+{
+    None,
+    FollowUp,
+    Continuous,
+}
+
 // HeardUnsure (VIS3): words heard, some of which the ear was unsure of (voice.transcript «unsure»).
 internal sealed record MissionInput(
     string Text,
     MissionInputSource Source,
-    bool HeardUnsure = false)
+    bool HeardUnsure = false,
+    HeardWindow Window = HeardWindow.None)
 {
     public override string ToString() =>
         $"{nameof(MissionInput)} {{ Source = {Source}, Text = [REDACTED] }}";

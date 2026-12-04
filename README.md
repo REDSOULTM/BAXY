@@ -20,11 +20,11 @@ you turn that off in Settings.
 ### Download
 
 Get the installer from the [releases page](https://github.com/REDSOULTM/BAXY/releases) (the latest is
-[BAXY 1.5.10](https://github.com/REDSOULTM/BAXY/releases/tag/v1.5.10)): download `BAXY-Instalador.exe` and open it. It
+[BAXY 1.5.11](https://github.com/REDSOULTM/BAXY/releases/tag/v1.5.11)): download `BAXY-Instalador.exe` and open it. It
 checks your PC, downloads the list of parts (it refuses it unless it carries BAXY's signature), verifies each part's
 SHA-256 and leaves BAXY in the Start menu. The installer itself is not code-signed, so SmartScreen may warn you. If
-you have BAXY 1.5.0, 1.5.1, 1.5.2, 1.5.3, 1.5.4, 1.5.5, 1.5.6, 1.5.8 or 1.5.9, BAXY offers the update itself. If you have BAXY 1.3.1,
-its "Update" button does not take you to 1.5.10: download the new installer and run it over it (the release notes say which updates were tried
+you have BAXY 1.5.0, 1.5.1, 1.5.2, 1.5.3, 1.5.4, 1.5.5, 1.5.6, 1.5.8, 1.5.9 or 1.5.10, BAXY offers the update itself. If you have BAXY 1.3.1,
+its "Update" button does not take you to 1.5.11: download the new installer and run it over it (the release notes say which updates were tried
 without losing data).
 
 ### What you need to run it
@@ -129,11 +129,11 @@ en Ajustes.
 ### Descargar
 
 Baja el instalador de la [página de versiones](https://github.com/REDSOULTM/BAXY/releases) (la última es
-[BAXY 1.5.10](https://github.com/REDSOULTM/BAXY/releases/tag/v1.5.10)): descarga `BAXY-Instalador.exe` y ábrelo. Revisa
+[BAXY 1.5.11](https://github.com/REDSOULTM/BAXY/releases/tag/v1.5.11)): descarga `BAXY-Instalador.exe` y ábrelo. Revisa
 tu PC, baja la lista de partes (la rechaza si no lleva la firma de BAXY), comprueba el SHA-256 de cada parte y deja a
 BAXY en el menú Inicio. El instalador en sí no va firmado, así que SmartScreen puede avisar. Si tienes la BAXY 1.5.0,
-la 1.5.1, la 1.5.2, la 1.5.3, la 1.5.4, la 1.5.5, la 1.5.6, la 1.5.8 o la 1.5.9, la actualización te la ofrece la propia BAXY. Si tienes la BAXY
-1.3.1, su botón «Actualizar» no te lleva a la 1.5.10: baja el instalador nuevo y ejecútalo encima (las notas de la versión dicen qué saltos se probaron
+la 1.5.1, la 1.5.2, la 1.5.3, la 1.5.4, la 1.5.5, la 1.5.6, la 1.5.8, la 1.5.9 o la 1.5.10, la actualización te la ofrece la propia BAXY. Si tienes la BAXY
+1.3.1, su botón «Actualizar» no te lleva a la 1.5.11: baja el instalador nuevo y ejecútalo encima (las notas de la versión dicen qué saltos se probaron
 sin perder datos).
 
 ### Qué necesitas para usarlo

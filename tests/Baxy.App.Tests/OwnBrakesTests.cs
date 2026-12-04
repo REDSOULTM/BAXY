@@ -248,7 +248,8 @@ public sealed class OwnBrakesTests
             }));
             Assert.That(settings.Except(brakes), Is.EquivalentTo(new[]
             {
-                "accessible_mode", "close_to_tray", "echo_cancel", "language", "minimize_to_tray", "overlay",
+                "accessible_mode", "barge_in", "close_to_tray", "continuous_conversation", "echo_cancel", "follow_up", "language", "minimize_to_tray",
+                "notice_sounds", "notification_sound", "overlay", "ring_sound", "start_greeting",
                 "wait_notice", "wake_sound",
             }));
             // ING5: the language is a setting like these, and its card and step say it by the name Ajustes gives it.

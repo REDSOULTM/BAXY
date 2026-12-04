@@ -196,6 +196,9 @@ def test_voice_speak_s_language_reaches_the_synthesis(
         def __init__(self, *args, **kwargs) -> None:
             self.speech = speech
 
+        def say(self, text, notice=False, follow=False, listen=0.0) -> bool:  # Voice.say: the speak, with the window's mark
+            return self.speech.speak(text, notice=notice)
+
         def stop(self) -> None:
             pass
 
@@ -305,6 +308,14 @@ def test_turn_decide_and_turn_notice_tell_the_voice_their_language_and_never_the
     class FakeVoice:
         def __init__(self, *args, **kwargs) -> None:
             self.speech = speech
+
+        def say(self, text, notice=False, follow=False, listen=0.0) -> bool:  # Voice.say: the speak, with the window's mark
+            return self.speech.speak(text, notice=notice)
+
+        def followed(self, text: str) -> bool:
+
+            return False
+
 
         def unsure(self, text: str) -> list:
             return []

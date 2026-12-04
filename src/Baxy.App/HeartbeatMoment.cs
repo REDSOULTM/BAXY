@@ -458,7 +458,7 @@ internal static class HeartbeatMoment
         return [.. own];
     }
 
-    private static bool? MicrophoneHeldByAnotherProgram()
+    internal static bool? MicrophoneHeldByAnotherProgram()
     {
         const string store = @"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
         string[] ownPython = OwnInterpreters(Environment.GetEnvironmentVariable(MindSidecarClient.PythonEnvironmentVariable));

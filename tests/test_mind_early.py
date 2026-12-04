@@ -400,9 +400,14 @@ def test_the_sidecar_answers_the_app_with_the_decision_made_early_unless_the_ear
             pass
 
     class FakeVoice:
-        def __init__(self, write, spoken, on_early=None, early_s=0.0, on_wake=None) -> None:
+        def __init__(self, write, spoken, on_early=None, early_s=0.0, on_wake=None, on_cut=None) -> None:
             voice.update(on_early=on_early, early_s=early_s, on_wake=on_wake)
             self.speech = FakeSpeech()
+
+        def followed(self, text: str) -> bool:
+
+            return False
+
 
         def unsure(self, text: str) -> list:
             asked.append(text)

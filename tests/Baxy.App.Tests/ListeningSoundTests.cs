@@ -71,21 +71,32 @@ public sealed class ListeningSoundTests
         }
     }
 
-    [Test]
-    public async Task ASilencedVoiceSoundsNeitherWithTheSwitchOn()
+    // Dueño, 03-12 («activar o desactivar el sonido del beep y de todo»): «Sonido al despertar» governs these two on its
+    // own. Untouched, it follows the voice as before, so a BAXY whose voice was silenced does not start beeping after the
+    // update; switched on by hand, it sounds with the voice silenced.
+    [TestCase(false, 0)]
+    [TestCase(true, 2)]
+    public async Task ASilencedVoiceSoundsThemOnlyWhenThePersonSwitchedThemOn(bool switchedOn, int expected)
     {
         using var fake = new FakeMind();
         var sounds = new ConcurrentQueue<Chime>();
         MainWindowViewModel viewModel = await ViewModelHarness.WithMindAsync(sounds.Enqueue);
         await using (viewModel)
         {
-            viewModel.Settings.ApplyGeneral(new JsonObject { ["voiceMuted"] = true, ["wakeSound"] = true });
+            var settings = new JsonObject { ["voiceMuted"] = true };
+            if (switchedOn)
+            {
+                settings["wakeSound"] = true;
+            }
+
+            viewModel.Settings.ApplyGeneral(settings);
             Assert.That(await viewModel.SetWakeVoiceAsync(true, CancellationToken.None), Is.True);
 
             await HearAsync(fake, viewModel, Voice("wake_detected"), () => viewModel.StatusDescription == "Te escucho…");
             await HearAsync(fake, viewModel, Voice("transcribing"), () => viewModel.StatusDescription == "Transcribiendo…");
 
-            Assert.That(sounds, Is.Empty);
+            Assert.That(await ViewModelHarness.UntilAsync(() => sounds.Count == expected), Is.True);
+            Assert.That(sounds, Is.EqualTo(expected == 0 ? Array.Empty<Chime>() : new[] { Chime.Wake, Chime.Heard }));
         }
     }
 

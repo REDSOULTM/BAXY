@@ -177,6 +177,7 @@ def _listening_quietly(speech: bool):
     listening._mode, listening._detector, listening._vad = "wake", _CountingWake(), _Marks()
     listening._on_early, listening._on_wake, listening._heard = None, None, 0
     listening._wake_peak, listening._write = _voice.WAKE_TARGET, lambda message: None
+    listening.speech = SimpleNamespace(speaking=False)  # BAXY silent
     listening._reset()
     return listening
 

@@ -92,7 +92,13 @@ internal sealed class PresenceTrayIcon : IDisposable
         }
     }
 
-    internal bool Notify(string text) => IsRegistered && ShellNotifyIcon.Notify(_hwnd, text);
+    /// <summary>A notification from the tray icon; <paramref name="silent"/>: the person's «Sonido de los avisos de
+    /// Windows» is off (dueño, 03-12).</summary>
+    internal bool Notify(string text, bool silent) => IsRegistered && ShellNotifyIcon.Notify(_hwnd, text, InfoFlags(silent));
+
+    /// <summary>The balloon's dwInfoFlags: NIIF_INFO, and NIIF_NOSOUND when it is silent (Shell_NotifyIcon,
+    /// NOTIFYICONDATA: «NIIF_NOSOUND 0x00000010. Do not play the associated sound»).</summary>
+    internal static uint InfoFlags(bool silent) => silent ? 0x00000011u : 0x00000001u;
 
     public void Dispose()
     {
@@ -207,7 +213,7 @@ internal sealed class PresenceTrayIcon : IDisposable
         }
 
         // A notification on screen from the tray icon (the heartbeat's words when they are not spoken).
-        public static bool Notify(nint hwnd, string text)
+        public static bool Notify(nint hwnd, string text, uint infoFlags)
         {
             var data = new NotifyIconData
             {
@@ -217,7 +223,7 @@ internal sealed class PresenceTrayIcon : IDisposable
                 UFlags = 0x00000010,
                 SzInfo = text.Length > 255 ? text[..254] + "…" : text,
                 SzInfoTitle = "BAXY",
-                DwInfoFlags = 0x00000001,
+                DwInfoFlags = infoFlags,
                 SzTip = string.Empty,
             };
             return NativeMethods.Shell_NotifyIcon(1, ref data);

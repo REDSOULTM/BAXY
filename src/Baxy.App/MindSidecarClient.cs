@@ -320,7 +320,7 @@ internal sealed class MindSidecarClient : IAsyncDisposable
 
     /// <summary>Transcripción de voz emitida por el sidecar (hilo del pump).</summary>
     /// <summary>The person's words heard, and whether the ear was unsure of any of them (VIS3).</summary>
-    public event Action<string, bool>? TranscriptReceived;
+    public event Action<string, bool, HeardWindow>? TranscriptReceived;
 
     // Ronda final 18-19 (regla 3): the mind stopped being ready, so whoever shows it ready (or listening) is told why:
     // its process ended (its output pump returned, and its voice with it), or a failed request invalidated it with the
@@ -1118,11 +1118,14 @@ internal sealed class MindSidecarClient : IAsyncDisposable
 
     /// <param name="echoCancel">The owner's «Quitar lo que suena en el PC» (<see cref="FieldSettings.EchoCancel"/>):
     /// whether the mind takes what the PC plays out of the microphone.</param>
+    /// <param name="bargeIn">The owner's «Interrumpir diciendo "Baxy"» (<see cref="FieldSettings.BargeIn"/>): whether the
+    /// mind listens for the wake word while BAXY speaks.</param>
     public async Task<bool> VoiceStartAsync(
         string mode,
         TimeSpan timeout,
         CancellationToken cancellationToken,
-        bool echoCancel = true)
+        bool echoCancel = true,
+        bool bargeIn = true)
     {
         if (mode is not ("direct" or "wake"))
         {
@@ -1136,7 +1139,7 @@ internal sealed class MindSidecarClient : IAsyncDisposable
         try
         {
             reply = await RequestAsync(
-                new JsonObject { ["type"] = "voice.start", ["mode"] = mode, ["echoCancel"] = echoCancel },
+                new JsonObject { ["type"] = "voice.start", ["mode"] = mode, ["echoCancel"] = echoCancel, ["bargeIn"] = bargeIn },
                 timeout,
                 cancellationToken,
                 returnProtocolError: true).ConfigureAwait(false);
@@ -1205,7 +1208,9 @@ internal sealed class MindSidecarClient : IAsyncDisposable
         string text,
         TimeSpan timeout,
         CancellationToken cancellationToken,
-        bool notice = false)
+        bool notice = false,
+        bool follow = false,
+        int listen = 0)
     {
         if (string.IsNullOrWhiteSpace(text) || text.Length > 8_192)
         {
@@ -1219,6 +1224,20 @@ internal sealed class MindSidecarClient : IAsyncDisposable
         {
             // The voice tells the silence notice (SilenceNotice) by this mark, not by its words.
             request["notice"] = true;
+        }
+
+        if (follow)
+        {
+            // B: the words ask the person something; once BAXY falls silent the ear listens a few seconds without
+            // «Baxy» (Voice.follow). The App marks it by the line's route, never by its words.
+            request["follow"] = true;
+        }
+
+        if (listen > 0)
+        {
+            // Conversación continua: once BAXY falls silent the ear listens these seconds without «Baxy», and what is
+            // said is a request as any other (the App sends it by the line's route, never by its words).
+            request["listen"] = listen;
         }
 
         JsonObject? reply = await RequestAsync(
@@ -1248,6 +1267,11 @@ internal sealed class MindSidecarClient : IAsyncDisposable
         return reply is not null && Str(reply["type"]) == "voice.cancelled";
     }
 
+    /// <summary>Reparo 1 (revisión de cand-1511c): the window after BAXY's answer closes if nobody has started to speak
+    /// in it (an alarm due, a line of the App's own, «Conversación continua» turned off); what BAXY says goes on.</summary>
+    public Task VoiceCancelListenAsync(TimeSpan timeout, CancellationToken cancellationToken) =>
+        RequestAsync(new JsonObject { ["type"] = "voice.cancel_listen" }, timeout, cancellationToken);
+
     private async Task<JsonObject?> RequestAsync(
         JsonObject request,
         TimeSpan timeout,
@@ -1262,8 +1286,8 @@ internal sealed class MindSidecarClient : IAsyncDisposable
         // it within 50 ms of another request waiting (Mind.title_of, gives_way; measured 0.036 s against 5.6 s), but the
         // typed turn waited here and never reached the mind's queue, so the name ran to its end (6 s on an RX 7600). The
         // mind still works one request at a time, in the order they are written; the name carries its own conversation.
-        if (Str(request["type"]) is "voice.cancel" or "voice.speak" or "voice.release" or "voice.status"
-            or "session.title")
+        if (Str(request["type"]) is "voice.cancel" or "voice.cancel_listen" or "voice.speak" or "voice.release"
+            or "voice.status" or "session.title")
         {
             return await SendRequestAsync(request, timeout, returnProtocolError, ceiling,
                 cancellationToken).ConfigureAwait(false);
@@ -1480,7 +1504,11 @@ internal sealed class MindSidecarClient : IAsyncDisposable
                         if (Str(message["text"]) is { Length: > 0 } transcript)
                         {
                             TranscriptReceived?.Invoke(transcript,
-                                message["unsure"] is JsonValue unsure && unsure.TryGetValue(out bool doubted) && doubted);
+                                message["unsure"] is JsonValue unsure && unsure.TryGetValue(out bool doubted) && doubted,
+                                message["continuous"] is JsonValue continuous && continuous.TryGetValue(out bool inChain)
+                                    && inChain ? HeardWindow.Continuous
+                                    : message["follow"] is JsonValue follow && follow.TryGetValue(out bool answered)
+                                        && answered ? HeardWindow.FollowUp : HeardWindow.None);
                         }
 
                         continue;

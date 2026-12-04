@@ -204,9 +204,23 @@ export interface GeneralSettings {
   minimizeToTray?: boolean;
   voiceMuted: boolean;
   wakeSound: boolean;
+  /** «Sonidos de aviso»: the chimes of a failed turn, of the ear that failed and of «wait» (dueño, 03-12) */
+  noticeSounds?: boolean;
+  /** «Sonido de alarmas y recordatorios»: the ring's tone, also with BAXY closed */
+  ringSound?: boolean;
+  /** «Sonido de los avisos de Windows»: BAXY's notifications in Windows (a proposal's, the tray's) */
+  toastSound?: boolean;
   waitNotice: boolean;
   /** «Ignorar lo que suena en el PC»: the mind takes what the PC plays out of the microphone (voice_echo.py) */
   echoCancel: boolean;
+  /** «Interrumpir diciendo "Baxy"»: with the echo stage, a «Baxy» heard while BAXY speaks silences it (voice.start bargeIn) */
+  bargeIn: boolean;
+  /** «Contestar sin decir "Baxy"»: after BAXY asks something, a few seconds to answer without the wake word (voice.speak follow) */
+  followUp: boolean;
+  /** «Conversación continua»: after every answer said aloud, the ear stays open keepListeningSeconds without the wake word (voice.speak listen) */
+  keepListening?: boolean;
+  /** 5, 8, 10, 15, 20 or 30; 8 until the person chooses */
+  keepListeningSeconds?: number;
   web: boolean;
   weather: boolean;
   screen: boolean;

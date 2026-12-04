@@ -2306,18 +2306,16 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
     {
         Stopwatch clock = Stopwatch.StartNew();
         byte[]? previous = null;
-        byte[]? read = null;
+        var read = new List<byte[]>();
         while (true)
         {
             byte[] bitmap = CaptureRegion(recipient.WindowHandle, CaptureArea.ComposerText, recipient.Channel, layout: layout);
             // Past the horizon the frame is read once more whether or not it held still: a read that outlasted the
             // horizon must not leave the text that landed meanwhile unseen.
             bool expired = clock.ElapsedMilliseconds >= TypedDraftHorizonMs;
-            if (previous is not null && ContentChanged(before, bitmap)
-                && (expired || !ContentChanged(previous, bitmap))
-                && (read is null || ContentChanged(read, bitmap)))
+            if (TypedFrameToRead(before, previous, bitmap, expired, read))
             {
-                read = bitmap;
+                read.Add(bitmap);
                 OcrText observed = await ReadTextAsync(bitmap, cancellationToken).ConfigureAwait(false);
                 if (TextMatch(observed, text) is { } match)
                 {
@@ -2334,6 +2332,21 @@ internal sealed partial class WindowsDesktopMessagingAutomation : IDesktopMessag
             await Task.Delay(TypedDraftPollMs, cancellationToken).ConfigureAwait(false);
         }
     }
+
+    // Whether the typed draft's band, as just captured (frame), is read with OCR: it differs from the empty composer
+    // (before) by more than a caret, it held still since the last capture (or the horizon is up), and this very picture
+    // was not read yet. Feria 2026-12-03 (Discord, notebook): the caret shown and the caret hidden are two pictures of
+    // one draft and OCR can read one right and the other wrong, so the caret twin of a read that failed is read too;
+    // a blink alone still starts no read of a picture already read (G1: an OCR pass holds the CPU the client needs).
+    internal static bool TypedFrameToRead(
+        byte[] before,
+        byte[]? previous,
+        byte[] frame,
+        bool expired,
+        IReadOnlyList<byte[]> read) =>
+        previous is not null && ContentChanged(before, frame)
+        && (expired || !ContentChanged(previous, frame))
+        && !read.Any(seen => seen.AsSpan().SequenceEqual(frame));
 
     private const int TypedDraftHorizonMs = 3000;
     private const int TypedDraftPollMs = 50;

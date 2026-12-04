@@ -90,6 +90,51 @@ public sealed class FailedTurnSoundTests
         }
     }
 
+    // Dueño, 03-12: «activar o desactivar el sonido del beep y de todo». «Sonidos de aviso» governs this sound on its own:
+    // off, a failed turn is silent with the voice on; switched on by hand, it sounds with the voice silenced.
+    [TestCase(false, false, 0)]
+    [TestCase(true, true, 1)]
+    public async Task TheNoticeSoundsSwitchGovernsTheFailedTurnSound(bool noticeSounds, bool voiceMuted, int expected)
+    {
+        using var fake = new FakeMind();
+        int sounded = 0;
+        var viewModel = new MainWindowViewModel { Sound = chime => sounded += chime == Chime.TurnFailed ? 1 : 0 };
+        await using (viewModel)
+        {
+            viewModel.Settings.ApplyGeneral(new JsonObject { ["voiceMuted"] = voiceMuted, ["noticeSounds"] = noticeSounds });
+            var loop = (NativeTurnLoop)typeof(MainWindowViewModel).GetField("_loop", Private)!.GetValue(viewModel)!;
+
+            await RunTurnAsync(viewModel, () => loop.RunAsync("abre la calculadora", Stopwatch.GetTimestamp(),
+                CancellationToken.None));
+            Assert.Multiple(() =>
+            {
+                Assert.That(viewModel.LastTurnFailure, Is.EqualTo("mind_unavailable"));
+                Assert.That(sounded, Is.EqualTo(expected));
+            });
+        }
+    }
+
+    // Reparo 6 (revisión de cand-1511c): the sound of a model still reading is a notice: «Sonidos de aviso» governs it,
+    // not the voice, so with every sound off nothing sounds, and switched on by hand it sounds with the voice silenced.
+    [TestCase(false, false, 0)]
+    [TestCase(true, true, 1)]
+    public async Task TheNoticeSoundsSwitchGovernsTheStillReadingSound(bool noticeSounds, bool voiceMuted, int expected)
+    {
+        using var fake = new FakeMind(); // its own data root: the settings written here are this test's
+        int sounded = 0;
+        var viewModel = new MainWindowViewModel { Sound = chime => sounded += chime == Chime.StillReading ? 1 : 0 };
+        await using (viewModel)
+        {
+            viewModel.Settings.ApplyGeneral(new JsonObject { ["voiceMuted"] = voiceMuted, ["noticeSounds"] = noticeSounds });
+            var loop = (NativeTurnLoop)typeof(MainWindowViewModel).GetField("_loop", Private)!.GetValue(viewModel)!;
+            var host = (NativeTurnLoop.Host)typeof(NativeTurnLoop).GetField("_host", Private)!.GetValue(loop)!;
+
+            host.StillReading!();
+
+            Assert.That(sounded, Is.EqualTo(expected));
+        }
+    }
+
     [Test]
     public void TheFailedTurnToneIsShortAndNotTheWakeTone()
     {

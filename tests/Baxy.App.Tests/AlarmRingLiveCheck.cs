@@ -41,7 +41,7 @@ public sealed class AlarmRingLiveCheck
                     static () => { },
                     static _ => { },
                     static () => false,
-                    RingToast.RingInWindows),
+                    static ring => RingToast.RingInWindows(ring, silent: false)), // the alarm's sound, as the check says
                 static () => false,
                 static () => false,
                 failed: failure => kept.Add(failure.GetType().Name));

@@ -1262,6 +1262,9 @@ internal sealed class NativeTurnLoop
     // words answer BAXY's question waits for it too (TPV4 K02, «sale, va» after «¿La activo?» → baxy_exit 3 of 3): who has
     // no hands cannot open it again, it cannot open itself back (BaxyExitHandler), and a request to close it said on its
     // own still closes it at once. Only shapes are compared: the call against the offer, the last line against «?».
+    // DEF2 (orden del dueño 03-12: «no debería de pedir porque estoy en sin frenos»; vivo del notebook: «ciérrate» after a
+    // turn ending in «?» was held, BAXY said goodbye and stayed open, 0 baxy.exit sent): closing BAXY waits so only in
+    // normal mode; in Bypass it goes at once. A mode file that cannot be read holds it (InBypass is false there).
     internal const string OfferedCause = "offered_not_asked";
     internal const string ExitCause = "exit_answering_baxy";
 
@@ -1346,7 +1349,7 @@ internal sealed class NativeTurnLoop
             ? UnnamedCause
             : !takingOffer && _offeredNow is { } offered && SameCall(offered, (operation, arguments))
             ? OfferedCause
-            : operation == "baxy.exit" && _answersBaxy
+            : operation == "baxy.exit" && _answersBaxy && !InBypass()
             ? ExitCause
             : InBypass()
             ? (Unasked(operation, arguments) ? OwnBrakes.Cause : null)
